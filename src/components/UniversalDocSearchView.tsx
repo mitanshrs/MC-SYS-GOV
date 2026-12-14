@@ -1,0 +1,1067 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowUpRight,
+  Copy,
+  FileSearch,
+  Search,
+  X,
+} from 'lucide-react';
+import { useCivic } from '../context/CivicContext';
+import { formatMat } from '../lib/currency';
+import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
+
+type SearchCategory =
+  | 'all'
+  | 'citizens'
+  | 'passes'
+  | 'plots'
+  | 'finance'
+  | 'staff'
+  | 'network';
+
+export type GovTargetTab =
+  | 'overview'
+  | 'doc_search'
+  | 'vip_lane'
+  | 'routes'
+  | 'citizens'
+  | 'plots'
+  | 'transit'
+  | 'passes'
+  | 'queue_staff'
+  | 'bank';
+
+interface IndexedDocument {
+  key: string;
+  docId: string;
+  prefix: string;
+  typeLabel: string;
+  category: Exclude<SearchCategory, 'all'>;
+  title: string;
+  subtitle: string;
+  status?: string;
+  statusTone?: 'emerald' | 'amber' | 'red' | 'slate';
+  amountIon?: number;
+  madeByMark?: string;
+  approvedByMark?: string;
+  approvalStatus?: string;
+  targetTab?: GovTargetTab;
+  searchTokens: string;
+  details: { label: string; value: string; mono?: boolean; jumpDocId?: string }[];
+  notes?: string[];
+}
+
+interface UniversalDocSearchViewProps {
+  initialQuery?: string;
+  onNavigateTab?: (tab: GovTargetTab) => void;
+}
+
+export function UniversalDocSearchView({
+  initialQuery = '',
+  onNavigateTab,
+}: UniversalDocSearchViewProps) {
+  const {
+    registry,
+    roles,
+    territories,
+    citizens,
+    plots,
+    stations,
+    railLines,
+    highways,
+    passes,
+    buildings,
+    workers,
+    shops,
+    approvals,
+    bankAccounts,
+    taxBills,
+    scanLogs,
+    hasTool,
+    notify,
+  } = useCivic();
+
+  const emrPerIon = registry?.emrPerIon ?? 1;
+  const [query, setQuery] = useState(initialQuery);
+  const [category, setCategory] = useState<SearchCategory>('all');
+  const [selectedKey, setSelectedKey] = useState<string>('');
+
+  useEffect(() => {
+    if (initialQuery) {
+      setQuery(initialQuery);
+      setCategory('all');
+    }
+  }, [initialQuery]);
+
+  // Build unified index of EVERY Doc ID and registry code across Firestore
+  const allDocs = useMemo<IndexedDocument[]>(() => {
+    const items: IndexedDocument[] = [];
+
+    // 1. Citizens (CZ) & Embedded Civic Records (CR)
+    for (const c of citizens) {
+      items.push({
+        key: `cz:${c.id}`,
+        docId: c.docId,
+        prefix: 'CZ',
+        typeLabel: 'Citizen ID',
+        category: 'citizens',
+        title: c.username,
+        subtitle: `Home ${c.homeAreaCode} · ${c.standing}${c.bannedCityCodes.length > 0 ? ` · Barred: ${c.bannedCityCodes.join(', ')}` : ''}`,
+        status: c.standing,
+        statusTone:
+          c.standing === 'Good Standing'
+            ? 'emerald'
+            : c.standing === 'Restricted'
+            ? 'red'
+            : 'amber',
+        madeByMark: c.madeByMark,
+        approvedByMark: c.approvedByMark,
+        approvalStatus: c.approvalStatus,
+        targetTab: 'citizens',
+        searchTokens: [
+          c.docId,
+          c.username,
+          c.homeAreaCode,
+          c.setupCode,
+          c.agentAccessCode || '',
+          c.standing,
+          c.bannedCityCodes.join(' '),
+          c.madeByMark,
+          c.approvedByMark,
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Citizen Doc ID', value: c.docId, mono: true },
+          { label: 'Minecraft Username', value: c.username, mono: true },
+          { label: 'Home Area', value: c.homeAreaCode, mono: true },
+          { label: 'Civic Standing', value: c.standing },
+          { label: 'Setup Code', value: `${c.setupCode} (${c.setupClaimed ? 'Claimed' : 'Unclaimed'})`, mono: true },
+          { label: 'Fixed Agent Access Code', value: c.agentAccessCode || 'Not generated', mono: true },
+          {
+            label: 'City Entry Bans',
+            value: c.bannedCityCodes.length > 0 ? c.bannedCityCodes.join(', ') : 'None (All Cities Cleared)',
+            mono: true,
+          },
+          {
+            label: 'Linked Holdings',
+            value: `${plots.filter((p) => p.citizenDocId === c.docId).length} plots · ${passes.filter((p) => p.citizenDocId === c.docId).length} passes · ${bankAccounts.find((b) => b.citizenDocId === c.docId)?.docId || 'No BK'}`,
+            mono: true,
+          },
+        ],
+        notes: c.civicRecords.map(
+          (r) => `${r.docId} [${r.date}] ${r.type}${r.cityCode ? ` (${r.cityCode})` : ''}: ${r.reason}`
+        ),
+      });
+
+      for (const rec of c.civicRecords) {
+        items.push({
+          key: `cr:${c.id}:${rec.docId}`,
+          docId: rec.docId,
+          prefix: 'CR',
+          typeLabel: `Civic Record (${rec.type})`,
+          category: 'citizens',
+          title: `${rec.type}${rec.cityCode ? ` — ${rec.cityCode}` : ''} · ${c.username}`,
+          subtitle: rec.reason,
+          status: rec.type,
+          statusTone: rec.type === 'Ban' ? 'red' : rec.type === 'Clearance' ? 'emerald' : 'amber',
+          madeByMark: rec.madeByMark,
+          approvedByMark: rec.approvedByMark,
+          targetTab: 'citizens',
+          searchTokens: [
+            rec.docId,
+            rec.type,
+            rec.cityCode || '',
+            rec.reason,
+            rec.date,
+            c.docId,
+            c.username,
+            rec.madeByMark,
+            rec.approvedByMark,
+          ]
+            .join(' ')
+            .toLowerCase(),
+          details: [
+            { label: 'Record Doc ID', value: rec.docId, mono: true },
+            { label: 'Subject Citizen', value: `${c.username} (${c.docId})`, mono: true, jumpDocId: c.docId },
+            { label: 'Record Type', value: rec.type },
+            { label: 'City Code', value: rec.cityCode || 'All / General', mono: true },
+            { label: 'Date Logged', value: rec.date, mono: true },
+            { label: 'Details', value: rec.reason },
+          ],
+        });
+      }
+    }
+
+    // 2. Plots (PL)
+    for (const p of plots) {
+      const owner = citizens.find((c) => c.docId === p.citizenDocId);
+      items.push({
+        key: `pl:${p.id}`,
+        docId: p.docId,
+        prefix: 'PL',
+        typeLabel: 'Plot Deed',
+        category: 'plots',
+        title: p.name,
+        subtitle: `${p.areaCode} · Owner ${owner ? `${owner.username} (${p.citizenDocId})` : p.citizenDocId} · ${p.blocks.length} blocks`,
+        status: p.approvalStatus.replace(/_/g, ' '),
+        statusTone:
+          p.approvalStatus === 'Approved'
+            ? 'emerald'
+            : p.approvalStatus === 'Declined'
+            ? 'red'
+            : 'amber',
+        amountIon: p.totalIon,
+        madeByMark: p.madeByMark,
+        approvedByMark: p.approvedByMark,
+        approvalStatus: p.approvalStatus,
+        targetTab: 'plots',
+        searchTokens: [
+          p.docId,
+          p.name,
+          p.areaCode,
+          p.citizenDocId,
+          owner?.username || '',
+          `${p.minX} ${p.maxX} ${p.minY} ${p.minZ} ${p.maxZ}`,
+          p.madeByMark,
+          p.approvedByMark,
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Plot Doc ID', value: p.docId, mono: true },
+          { label: 'Plot Name', value: p.name },
+          { label: 'Area Code', value: p.areaCode, mono: true },
+          {
+            label: 'Owner Citizen',
+            value: owner ? `${owner.username} (${p.citizenDocId})` : p.citizenDocId,
+            mono: true,
+            jumpDocId: p.citizenDocId,
+          },
+          {
+            label: 'Bounding Box',
+            value: `X[${p.minX}..${p.maxX}] Y[${p.minY}..${p.maxY}] Z[${p.minZ}..${p.maxZ}]`,
+            mono: true,
+          },
+          { label: 'Total Purchased Blocks', value: `${p.blocks.length} blocks (default ${p.defaultRateIon} ION/blk)`, mono: true },
+        ],
+      });
+    }
+
+    // 3. Transit Passes, Postpaid & Memberships (TR / HW / IC / PP / MB)
+    for (const ps of passes) {
+      const prefix = ps.docId.split('-')[0] || 'PS';
+      const typeLabel =
+        ps.kind === 'postpaid'
+          ? 'Postpaid Account'
+          : ps.kind === 'membership'
+          ? 'Recurring Membership'
+          : prefix === 'IC'
+          ? 'Inter-City Pass'
+          : prefix === 'TR'
+          ? 'Train / Cart Pass'
+          : 'Walking Highway Pass';
+      const unpaidTripsIon = (ps.trips || [])
+        .filter((t) => !t.settled)
+        .reduce((s, t) => s + t.feeIon, 0);
+
+      items.push({
+        key: `ps:${ps.id}`,
+        docId: ps.docId,
+        prefix,
+        typeLabel,
+        category: 'passes',
+        title: `${ps.citizenUsername} — ${ps.originAreaCode || 'ANY'} → ${ps.destinationAreaCode || 'ANY'}`,
+        subtitle:
+          ps.kind === 'postpaid'
+            ? `Credit Limit ${(ps.creditLimitIon ?? 2000).toLocaleString()} ION · Unpaid ${unpaidTripsIon} ION (${(ps.trips || []).length} trips)`
+            : ps.kind === 'membership'
+            ? `${ps.ticketsPerCycle} ticket(s)/${ps.scheduleDay || ps.cadence} · ${ps.ticketsUsed ?? 0}/${ps.totalTickets ?? 0} used${ps.laneName ? ` · ${ps.laneName}` : ''}`
+            : `${ps.mode === 'train' ? 'Train/Cart' : 'Highway'}${ps.laneName ? ` · ${ps.laneName}` : ''}${ps.coveredCheckpointCodes?.length ? ` · CP: ${ps.coveredCheckpointCodes.join(', ')}` : ''}`,
+        status: ps.status,
+        statusTone:
+          ps.status === 'Active'
+            ? 'emerald'
+            : ps.status === 'Declined' || ps.status === 'Revoked'
+            ? 'red'
+            : 'amber',
+        amountIon: ps.kind === 'postpaid' ? unpaidTripsIon : ps.priceIon,
+        madeByMark: ps.madeByMark,
+        approvedByMark: ps.approvedByMark,
+        approvalStatus: ps.approvalStatus,
+        targetTab: 'passes',
+        searchTokens: [
+          ps.docId,
+          ps.kind,
+          ps.citizenDocId,
+          ps.citizenUsername,
+          ps.mode,
+          ps.tier || '',
+          ps.laneCode || '',
+          ps.laneName || '',
+          ps.originAreaCode || '',
+          ps.destinationAreaCode || '',
+          (ps.coveredCheckpointCodes || []).join(' '),
+          (ps.homeCityExemptCheckpoints || []).join(' '),
+          ps.status,
+          ps.madeByMark,
+          ps.approvedByMark,
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Pass Doc ID', value: ps.docId, mono: true },
+          {
+            label: 'Holder Citizen',
+            value: `${ps.citizenUsername} (${ps.citizenDocId})`,
+            mono: true,
+            jumpDocId: ps.citizenDocId,
+          },
+          { label: 'Mode & Tier', value: `${ps.mode.toUpperCase()} · ${ps.tier || 'Standard'}` },
+          { label: 'Route', value: `${ps.originAreaCode || 'ANY'} → ${ps.destinationAreaCode || 'ANY'}`, mono: true },
+          {
+            label: 'Highway Lane',
+            value: ps.laneName ? `${ps.laneName} (${ps.laneCode || ''})` : 'N/A',
+            mono: true,
+          },
+          {
+            label: 'Checkpoints Covered',
+            value:
+              ps.coveredCheckpointCodes && ps.coveredCheckpointCodes.length > 0
+                ? ps.coveredCheckpointCodes.join(', ')
+                : ps.kind === 'postpaid'
+                ? 'All Network Checkpoints'
+                : 'Rail / Direct',
+            mono: true,
+          },
+          {
+            label: 'Home-City Free Checkpoints',
+            value:
+              ps.homeCityExemptCheckpoints && ps.homeCityExemptCheckpoints.length > 0
+                ? ps.homeCityExemptCheckpoints.join(', ')
+                : 'None',
+            mono: true,
+          },
+          { label: 'Payment & Status', value: `${ps.paidCurrency} · ${ps.status}` },
+        ],
+        notes:
+          ps.kind === 'postpaid' && ps.trips?.length
+            ? ps.trips.slice(0, 8).map(
+                (t) =>
+                  `${t.timestamp} · ${t.checkpointCode} (${t.fromArea}→${t.toArea}) · ${t.feeIon} ION · ${t.settled ? 'Settled' : 'Unpaid'} · Worker ${t.workerMark}`
+              )
+            : ps.declineReason
+            ? [`Declined Reason: ${ps.declineReason}`]
+            : undefined,
+      });
+    }
+
+    // 4. Civic Bank Accounts (BK)
+    for (const bk of bankAccounts) {
+      const owner = citizens.find((c) => c.docId === bk.citizenDocId);
+      items.push({
+        key: `bk:${bk.id}`,
+        docId: bk.docId,
+        prefix: 'BK',
+        typeLabel: 'Civic Bank Account',
+        category: 'finance',
+        title: owner ? `${owner.username} (${bk.citizenDocId})` : bk.citizenDocId || bk.docId,
+        subtitle: `${(bk.emeraldBalance ?? 0).toLocaleString()} EMR · Mat Vault ${formatMat(bk.matVaultIon ?? 0)}`,
+        status: bk.status || 'Active',
+        statusTone: 'emerald',
+        amountIon: bk.matVaultIon ?? 0,
+        madeByMark: bk.madeByMark,
+        approvedByMark: bk.approvedByMark,
+        approvalStatus: bk.approvalStatus,
+        targetTab: 'bank',
+        searchTokens: [
+          bk.docId,
+          bk.citizenDocId || '',
+          owner?.username || '',
+          bk.status || '',
+          bk.madeByMark || '',
+          bk.approvedByMark || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Bank Doc ID', value: bk.docId, mono: true },
+          {
+            label: 'Account Holder',
+            value: owner ? `${owner.username} (${bk.citizenDocId})` : bk.citizenDocId || '—',
+            mono: true,
+            jumpDocId: bk.citizenDocId,
+          },
+          { label: 'Emerald Balance', value: `${(bk.emeraldBalance ?? 0).toLocaleString()} EMR`, mono: true },
+          { label: 'Mat Currency Vault', value: `${formatMat(bk.matVaultIon ?? 0)} (${(bk.matVaultIon ?? 0).toLocaleString()} ION)`, mono: true },
+          { label: 'Ledger Entries', value: `${(bk.transactions || []).length} transactions` },
+        ],
+        notes: (bk.transactions || []).slice(0, 8).map(
+          (tx) =>
+            `${tx.timestamp} · ${tx.type} · ${tx.amountEmr !== undefined ? `${tx.amountEmr >= 0 ? '+' : ''}${tx.amountEmr} EMR ` : ''}${tx.amountIon !== undefined ? `${tx.amountIon >= 0 ? '+' : ''}${tx.amountIon} ION ` : ''}— ${tx.note}`
+        ),
+      });
+    }
+
+    // 5. Tax Bills (TX)
+    for (const tx of taxBills) {
+      const owner = citizens.find((c) => c.docId === tx.citizenDocId);
+      items.push({
+        key: `tx:${tx.id}`,
+        docId: tx.docId,
+        prefix: 'TX',
+        typeLabel: `${tx.category || 'Civic'} Tax Bill`,
+        category: 'finance',
+        title: `${tx.category || 'Civic'} Tax · ${owner ? owner.username : tx.citizenDocId || ''}`,
+        subtitle: `${tx.citizenDocId || ''}${tx.linkedPlotDocId ? ` · Plot ${tx.linkedPlotDocId}` : ''} · ${tx.status || 'Unpaid'}`,
+        status: tx.status || 'Unpaid',
+        statusTone: tx.status === 'Paid' ? 'emerald' : tx.status === 'Overdue' ? 'red' : 'amber',
+        amountIon: tx.amountIon ?? 0,
+        madeByMark: tx.madeByMark,
+        approvedByMark: tx.approvedByMark,
+        approvalStatus: tx.approvalStatus,
+        targetTab: 'bank',
+        searchTokens: [
+          tx.docId,
+          tx.citizenDocId || '',
+          owner?.username || '',
+          tx.category || '',
+          tx.linkedPlotDocId || '',
+          tx.status || '',
+          tx.madeByMark || '',
+          tx.approvedByMark || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Tax Doc ID', value: tx.docId, mono: true },
+          {
+            label: 'Taxpayer',
+            value: owner ? `${owner.username} (${tx.citizenDocId})` : tx.citizenDocId || '—',
+            mono: true,
+            jumpDocId: tx.citizenDocId,
+          },
+          { label: 'Category', value: tx.category || 'Civic' },
+          {
+            label: 'Linked Plot',
+            value: tx.linkedPlotDocId || 'N/A',
+            mono: true,
+            jumpDocId: tx.linkedPlotDocId,
+          },
+          { label: 'Status', value: `${tx.status || 'Unpaid'}${tx.paidCurrency ? ` via ${tx.paidCurrency}` : ''}` },
+        ],
+      });
+    }
+
+    // 6. Checkpoint Scan Logs (SC)
+    for (const sc of scanLogs) {
+      items.push({
+        key: `sc:${sc.id}`,
+        docId: sc.docId,
+        prefix: 'SC',
+        typeLabel: 'Checkpoint Scan Log',
+        category: 'finance',
+        title: `${sc.travelerUsername || 'Unknown'} at ${sc.checkpointCode || '—'}`,
+        subtitle: `${sc.passCode || 'No Ticket'} · ${sc.lane || 'Standard'} · ${sc.verdict || ''}`,
+        status: (sc.verdict || '').startsWith('ALLOW') || (sc.verdict || '').startsWith('CLEAR') ? 'Allowed' : 'Refused',
+        statusTone:
+          (sc.verdict || '').startsWith('ALLOW') || (sc.verdict || '').startsWith('CLEAR')
+            ? 'emerald'
+            : 'red',
+        madeByMark: sc.workerMark,
+        targetTab: 'vip_lane',
+        searchTokens: [
+          sc.docId,
+          sc.checkpointCode || '',
+          sc.lane || '',
+          sc.travelerUsername || '',
+          sc.passCode || '',
+          sc.workerUsername || '',
+          sc.workerMark || '',
+          sc.fromArea || '',
+          sc.toArea || '',
+          sc.verdict || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Scan Doc ID', value: sc.docId, mono: true },
+          { label: 'Checkpoint', value: `${sc.checkpointCode || '—'} (${sc.fromArea || ''} → ${sc.toArea || ''})`, mono: true },
+          { label: 'Working Lane', value: sc.lane || '—' },
+          { label: 'Traveler', value: sc.travelerUsername || '—', mono: true },
+          {
+            label: 'Ticket / Pass Checked',
+            value: sc.passCode || 'None',
+            mono: true,
+            jumpDocId: sc.passCode && sc.passCode !== 'None' && sc.passCode !== 'HOME-CITIZEN-FREE' ? sc.passCode : undefined,
+          },
+          {
+            label: 'Inspecting Worker',
+            value: `${sc.workerUsername || ''} (${sc.workerMark || ''})`,
+            mono: true,
+            jumpDocId: sc.workerMark,
+          },
+          { label: 'Verdict', value: sc.verdict || '—' },
+        ],
+      });
+    }
+
+    // 7. Gov Buildings (GO), Gov Workers (WK), Agent Shops (SH) & Approval Requests (APR)
+    for (const b of buildings) {
+      items.push({
+        key: `go:${b.id}`,
+        docId: b.docId,
+        prefix: 'GO',
+        typeLabel: 'Gov Office Building',
+        category: 'staff',
+        title: b.name,
+        subtitle: `${b.officialMark} · Area ${b.areaCode}${b.instantApproval ? ' · Instant Approval' : ''}`,
+        status: b.active ? 'Active' : 'Inactive',
+        statusTone: b.active ? 'emerald' : 'slate',
+        targetTab: 'queue_staff',
+        searchTokens: [b.docId, b.officialMark, b.name, b.areaCode, b.code].join(' ').toLowerCase(),
+        details: [
+          { label: 'Building Doc ID', value: b.docId, mono: true },
+          { label: 'Official Stamp Prefix', value: b.officialMark, mono: true },
+          { label: 'Building Name', value: b.name },
+          { label: 'City Area', value: b.areaCode, mono: true },
+          { label: 'Instant Approval', value: b.instantApproval ? 'Yes' : 'No' },
+          { label: 'Inter-City Clearance', value: b.handlesIntercity ? 'Authorized' : 'Local Only' },
+        ],
+      });
+    }
+
+    for (const w of workers) {
+      const roleObj = roles.find((r) => r.id === w.roleId);
+      items.push({
+        key: `wk:${w.id}`,
+        docId: w.docId,
+        prefix: 'WK',
+        typeLabel: 'Gov Worker',
+        category: 'staff',
+        title: `${w.name} (${w.username || ''})`,
+        subtitle: `${w.officialMark} · ${roleObj?.name || w.rank}${w.assignedCheckpointCode ? ` · CP ${w.assignedCheckpointCode}` : ''}`,
+        status: w.active ? 'Active' : 'Inactive',
+        statusTone: w.active ? 'emerald' : 'slate',
+        targetTab: 'queue_staff',
+        searchTokens: [
+          w.docId,
+          w.officialMark,
+          w.name,
+          w.username || '',
+          w.rank || '',
+          w.linkedCitizenDocId || '',
+          w.assignedCheckpointCode || '',
+          roleObj?.name || '',
+          roleObj?.code || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Worker Doc ID', value: w.docId, mono: true },
+          { label: 'Official Mark', value: w.officialMark, mono: true },
+          { label: 'Name / Username', value: `${w.name} · ${w.username || ''}` },
+          {
+            label: 'Linked Citizen CZ',
+            value: w.linkedCitizenDocId || 'Not linked',
+            mono: true,
+            jumpDocId: w.linkedCitizenDocId,
+          },
+          { label: 'Assigned Role', value: roleObj ? `${roleObj.name} (${roleObj.code})` : w.rank || 'Gov Worker' },
+          { label: 'Assigned Checkpoint', value: w.assignedCheckpointCode || 'Unrestricted / Office', mono: true },
+        ],
+      });
+    }
+
+    for (const s of shops) {
+      items.push({
+        key: `sh:${s.id}`,
+        docId: s.docId,
+        prefix: 'SH',
+        typeLabel: 'Agent Shop',
+        category: 'staff',
+        title: s.name,
+        subtitle: `${s.officialMark} · Owner ${s.ownerCitizenDocId || '—'} · ${(s.sellers || []).length} sellers`,
+        status: s.active ? 'Active' : 'Inactive',
+        statusTone: s.active ? 'emerald' : 'slate',
+        amountIon: s.commissionEarnedIon ?? 0,
+        targetTab: 'queue_staff',
+        searchTokens: [
+          s.docId,
+          s.officialMark,
+          s.name,
+          s.areaCode,
+          s.ownerCitizenDocId || '',
+          ...(s.sellers || []).flatMap((sl) => [sl.officialMark, sl.username, sl.linkedCitizenDocId || '']),
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Shop Doc ID', value: s.docId, mono: true },
+          { label: 'Shop Official Mark', value: s.officialMark, mono: true },
+          {
+            label: 'Owner Citizen CZ',
+            value: s.ownerCitizenDocId || '—',
+            mono: true,
+            jumpDocId: s.ownerCitizenDocId,
+          },
+          { label: 'Commission Earned / Paid', value: `${s.commissionEarnedIon ?? 0} ION earned · ${s.commissionPaidIon ?? 0} ION paid`, mono: true },
+        ],
+        notes: (s.sellers || []).map(
+          (sl) => `${sl.officialMark} · ${sl.username}${sl.linkedCitizenDocId ? ` (CZ ${sl.linkedCitizenDocId})` : ''}`
+        ),
+      });
+    }
+
+    for (const a of approvals) {
+      items.push({
+        key: `apr:${a.id}`,
+        docId: `APR-${a.targetDocId}`,
+        prefix: 'APR',
+        typeLabel: `Approval (${a.docType})`,
+        category: 'staff',
+        title: a.summary,
+        subtitle: `Target ${a.targetDocId} · Citizen ${a.citizenDocId} · Requires ${a.requiredRank}`,
+        status: a.status,
+        statusTone: a.status === 'Approved' ? 'emerald' : a.status === 'Declined' ? 'red' : 'amber',
+        amountIon: a.amountIon,
+        madeByMark: a.madeByMark,
+        approvedByMark: a.approvedByMark || `Pending ${a.requiredRank}`,
+        targetTab: 'queue_staff',
+        searchTokens: [
+          a.id,
+          a.targetDocId,
+          a.docType,
+          a.citizenDocId,
+          a.summary,
+          a.madeByMark,
+          a.approvedByMark || '',
+          a.status,
+          a.requiredRank,
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Target Document ID', value: a.targetDocId, mono: true, jumpDocId: a.targetDocId },
+          { label: 'Subject Citizen', value: a.citizenDocId, mono: true, jumpDocId: a.citizenDocId },
+          { label: 'Required Authority', value: a.requiredRank },
+          { label: 'Review Status', value: a.status },
+          { label: 'Summary', value: a.summary },
+        ],
+      });
+    }
+
+    // 8. Network Infrastructure (Territories, Stations, Rail Lines, Highways)
+    for (const t of territories) {
+      items.push({
+        key: `ter:${t.id}`,
+        docId: t.fullCode,
+        prefix: 'AREA',
+        typeLabel: `Territory (${t.kind})`,
+        category: 'network',
+        title: t.name,
+        subtitle: `${t.fullCode}${t.parentCode ? ` · Part of ${t.parentCode}` : ''}`,
+        targetTab: 'transit',
+        searchTokens: [t.fullCode, t.code, t.name, t.kind, t.parentCode || '', t.notes || ''].join(' ').toLowerCase(),
+        details: [
+          { label: 'Official Area Code', value: t.fullCode, mono: true },
+          { label: 'Name', value: t.name },
+          { label: 'Hierarchy Level', value: t.kind },
+          { label: 'Parent Territory', value: t.parentCode || 'Root', mono: true },
+          { label: 'Notes', value: t.notes || '—' },
+        ],
+      });
+    }
+
+    for (const st of stations) {
+      items.push({
+        key: `st:${st.id}`,
+        docId: st.code,
+        prefix: 'ST',
+        typeLabel: 'Transit Station',
+        category: 'network',
+        title: st.name,
+        subtitle: `${st.code} · Area ${st.areaCode} · ${st.tiersServed.join(', ')}`,
+        targetTab: 'transit',
+        searchTokens: [st.code, st.name, st.areaCode, st.tiersServed.join(' ')].join(' ').toLowerCase(),
+        details: [
+          { label: 'Station Code', value: st.code, mono: true },
+          { label: 'Station Name', value: st.name },
+          { label: 'City Area', value: st.areaCode, mono: true },
+          { label: 'Tiers Served', value: st.tiersServed.join(', ') },
+        ],
+      });
+    }
+
+    for (const rl of railLines) {
+      items.push({
+        key: `rl:${rl.id}`,
+        docId: rl.code,
+        prefix: 'RL',
+        typeLabel: 'Rail / Cart Line',
+        category: 'network',
+        title: rl.name,
+        subtitle: `${rl.code} · ${rl.tier} · ${rl.status}`,
+        status: rl.status,
+        statusTone: rl.status === 'Active' ? 'emerald' : rl.status === 'Digging' ? 'amber' : 'slate',
+        targetTab: 'transit',
+        searchTokens: [rl.code, rl.name, rl.tier, rl.status, rl.governingBody].join(' ').toLowerCase(),
+        details: [
+          { label: 'Line Code', value: rl.code, mono: true },
+          { label: 'Line Name', value: rl.name },
+          { label: 'Network Tier', value: rl.tier },
+          { label: 'Operational Status', value: rl.status },
+          { label: 'Governing Body', value: rl.governingBody },
+          {
+            label: 'Entry Tier Prices',
+            value: rl.entryTierPrices.map((e) => `${e.tierLabel}: ${e.priceIon} ION`).join(' · '),
+            mono: true,
+          },
+        ],
+      });
+    }
+
+    for (const hw of highways) {
+      items.push({
+        key: `hw:${hw.id}`,
+        docId: hw.code,
+        prefix: 'HWY',
+        typeLabel: 'Walking Highway',
+        category: 'network',
+        title: hw.name,
+        subtitle: `${hw.code} · ${hw.orderedStops.join(' → ')} · ${hw.checkpoints.length} checkpoints`,
+        targetTab: 'transit',
+        searchTokens: [
+          hw.code,
+          hw.name,
+          hw.tier,
+          hw.governingBody,
+          hw.orderedStops.join(' '),
+          hw.checkpoints.map((c) => c.code).join(' '),
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Highway Code', value: hw.code, mono: true },
+          { label: 'Highway Name', value: hw.name },
+          { label: 'Tier', value: hw.tier },
+          { label: 'Ordered Stops', value: hw.orderedStops.join(' → '), mono: true },
+          {
+            label: 'Checkpoints',
+            value: hw.checkpoints.map((c) => `${c.code} (${c.segmentPriceIon} ION)`).join(', '),
+            mono: true,
+          },
+        ],
+      });
+    }
+
+    return items;
+  }, [
+    citizens,
+    plots,
+    passes,
+    bankAccounts,
+    taxBills,
+    scanLogs,
+    buildings,
+    workers,
+    shops,
+    approvals,
+    territories,
+    stations,
+    railLines,
+    highways,
+    roles,
+  ]);
+
+  const results = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const byCat = category === 'all' ? allDocs : allDocs.filter((d) => d.category === category);
+    if (!q) return byCat;
+
+    const matched = byCat.filter(
+      (d) =>
+        d.docId.toLowerCase().includes(q) ||
+        d.title.toLowerCase().includes(q) ||
+        d.searchTokens.includes(q)
+    );
+
+    // Float exact Doc ID matches, then prefix Doc ID matches, then everything else
+    return matched.sort((a, b) => {
+      const aExact = a.docId.toLowerCase() === q ? 0 : a.docId.toLowerCase().startsWith(q) ? 1 : 2;
+      const bExact = b.docId.toLowerCase() === q ? 0 : b.docId.toLowerCase().startsWith(q) ? 1 : 2;
+      return aExact - bExact;
+    });
+  }, [allDocs, query, category]);
+
+  const selectedDoc =
+    results.find((d) => d.key === selectedKey) || results[0] || null;
+
+  const canJumpTo = (tab?: GovTargetTab): boolean => {
+    if (!tab || !onNavigateTab) return false;
+    if (tab === 'queue_staff') {
+      return hasTool('approvals') || hasTool('staff_roles') || hasTool('shops');
+    }
+    if (tab === 'bank') {
+      return hasTool('bank') || hasTool('taxes');
+    }
+    return hasTool(tab);
+  };
+
+  const categories: { id: SearchCategory; label: string }[] = [
+    { id: 'all', label: `All (${allDocs.length})` },
+    { id: 'citizens', label: 'CZ / CR' },
+    { id: 'passes', label: 'TR / HW / IC / PP / MB' },
+    { id: 'plots', label: 'Plots (PL)' },
+    { id: 'finance', label: 'BK / TX / SC' },
+    { id: 'staff', label: 'GO / WK / SH / APR' },
+    { id: 'network', label: 'Network' },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-xl font-bold text-slate-900">
+          Universal Document ID Searcher
+        </h2>
+        <p className="text-sm text-slate-600 mt-0.5">
+          Admin, Management &amp; City Office lookup across every official document ID (CZ, CR, PL, TR, HW, IC, PP, MB, BK, TX, SC, GO, WK, SH), staff mark, or citizen username.
+        </p>
+      </div>
+
+      {/* Prominent Universal Search Bar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="relative">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5 pointer-events-none" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="Enter any Doc ID (e.g. CZ-MC03-1002, HW-MC302-4001, PL-MC02-2001, TX-2026-7001, MC-01-ATS-02) or username..."
+            className="w-full pl-10 pr-10 py-3 text-sm font-mono bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              aria-label="Clear universal search"
+              className="absolute right-3 top-3 text-slate-400 hover:text-slate-700 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
+            {categories.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setCategory(c.id)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  category === c.id
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+
+          <span className="text-xs font-mono text-slate-500 tabular-nums">
+            {results.length} matching document{results.length === 1 ? '' : 's'}
+          </span>
+        </div>
+      </div>
+
+      {/* Results List + Document Dossier Inspector */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-5 space-y-2.5 max-h-[680px] overflow-y-auto pr-1">
+          {results.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
+              <FileSearch className="w-6 h-6 text-slate-300 mx-auto" />
+              <p className="text-sm font-semibold text-slate-900">No Matching Documents</p>
+              <p className="text-xs text-slate-500">
+                Try a 2-letter prefix like <span className="font-mono">CZ-</span>,{' '}
+                <span className="font-mono">HW-</span>, <span className="font-mono">PL-</span>,{' '}
+                <span className="font-mono">BK-</span>, or a Minecraft username.
+              </p>
+            </div>
+          ) : (
+            results.map((docItem) => {
+              const active = selectedDoc?.key === docItem.key;
+              const isExact =
+                query.trim().length > 0 &&
+                docItem.docId.toLowerCase() === query.trim().toLowerCase();
+              return (
+                <button
+                  key={docItem.key}
+                  type="button"
+                  onClick={() => setSelectedKey(docItem.key)}
+                  className={`w-full text-left bg-white border rounded-xl p-4 transition-colors cursor-pointer ${
+                    active
+                      ? 'border-blue-700 ring-1 ring-blue-700/15'
+                      : 'border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-xs font-mono">
+                        <span className="font-bold text-blue-700">{docItem.docId}</span>
+                        <span className="text-slate-400">·</span>
+                        <span className="font-sans text-slate-500 truncate">{docItem.typeLabel}</span>
+                      </div>
+                      <p className="text-sm font-semibold text-slate-900 mt-1 truncate">
+                        {docItem.title}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      {isExact && (
+                        <span className="block text-[10px] font-mono font-semibold text-blue-700">
+                          EXACT MATCH
+                        </span>
+                      )}
+                      {docItem.status && (
+                        <span
+                          className={`text-[11px] font-medium ${
+                            docItem.statusTone === 'emerald'
+                              ? 'text-emerald-700'
+                              : docItem.statusTone === 'red'
+                              ? 'text-red-700'
+                              : docItem.statusTone === 'amber'
+                              ? 'text-amber-700'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {docItem.status}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1 line-clamp-2">{docItem.subtitle}</p>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="lg:col-span-7">
+          {selectedDoc ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5 sticky top-20">
+              <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100">
+                <div>
+                  <p className="text-xs font-mono font-semibold text-blue-700">
+                    {selectedDoc.prefix} · {selectedDoc.typeLabel}
+                  </p>
+                  <h3 className="text-lg font-bold text-slate-900 mt-0.5 font-mono">
+                    {selectedDoc.docId}
+                  </h3>
+                  <p className="text-sm font-medium text-slate-700 mt-0.5">{selectedDoc.title}</p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedDoc.amountIon !== undefined && selectedDoc.amountIon > 0 && (
+                    <div className="mr-2">
+                      <DualCurrencyDisplay ion={selectedDoc.amountIon} emrPerIon={emrPerIon} />
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(selectedDoc.docId);
+                      notify(`Copied Doc ID ${selectedDoc.docId}`, 'info');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 cursor-pointer whitespace-nowrap"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copy ID</span>
+                  </button>
+                  {canJumpTo(selectedDoc.targetTab) && selectedDoc.targetTab && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab?.(selectedDoc.targetTab!)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer whitespace-nowrap"
+                    >
+                      <span>Open Module</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Structured Document Fields with Cross-Reference Links */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                {selectedDoc.details.map((row) => (
+                  <div
+                    key={row.label}
+                    className="bg-slate-50 border border-slate-200/80 rounded-lg p-3"
+                  >
+                    <p className="text-[11px] text-slate-500">{row.label}</p>
+                    {row.jumpDocId ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCategory('all');
+                          setQuery(row.jumpDocId!);
+                        }}
+                        className={`mt-1 text-left font-semibold text-blue-700 hover:underline cursor-pointer ${
+                          row.mono ? 'font-mono' : ''
+                        }`}
+                      >
+                        {row.value} →
+                      </button>
+                    ) : (
+                      <p
+                        className={`mt-1 font-semibold text-slate-900 break-words ${
+                          row.mono ? 'font-mono' : ''
+                        }`}
+                      >
+                        {row.value}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {/* Embedded Logs / Sub-records */}
+              {selectedDoc.notes && selectedDoc.notes.length > 0 && (
+                <div className="space-y-2 pt-3 border-t border-slate-100">
+                  <p className="text-xs font-semibold text-slate-900">
+                    Linked Entries &amp; Activity ({selectedDoc.notes.length})
+                  </p>
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                    {selectedDoc.notes.map((line, i) => (
+                      <div
+                        key={i}
+                        className="text-xs font-mono text-slate-700 bg-slate-50 border border-slate-200/70 rounded-md px-3 py-2"
+                      >
+                        {line}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(selectedDoc.madeByMark || selectedDoc.approvedByMark) && (
+                <ProvenanceStamp
+                  docId={selectedDoc.docId}
+                  madeByMark={selectedDoc.madeByMark}
+                  approvedByMark={selectedDoc.approvedByMark}
+                  approvalStatus={selectedDoc.approvalStatus}
+                />
+              )}
+            </div>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
+              Enter any document ID or select a result on the left to inspect its full government record.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

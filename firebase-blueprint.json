@@ -1,0 +1,355 @@
+{
+  "entities": {
+    "Registry": {
+      "title": "Registry",
+      "description": "Root server government registry settings, live exchange rate, tier pricing configs, and membership discount curves.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "openAccess": { "type": "boolean" },
+        "emrPerIon": { "type": "number" },
+        "seeded": { "type": "boolean" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tierConfigs": { "type": "array" },
+        "discountConfig": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "openAccess", "emrPerIon", "seeded", "ownerId", "tierConfigs", "discountConfig", "createdAt", "updatedAt"]
+    },
+    "RegistryMember": {
+      "title": "RegistryMember",
+      "description": "Verified collaborative member of a civic registry workspace.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["owner", "official_gov", "gov_worker", "editor"] },
+        "linkedCzDocId": { "type": "string", "maxLength": 40 },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "joinedAt"]
+    },
+    "CivicRole": {
+      "title": "CivicRole",
+      "description": "Custom government and agent role controlling exact tool permissions, checkpoint locks, lane locks, and approval rights.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 240 },
+        "allowedTools": { "type": "array" },
+        "allowedCheckpointCodes": { "type": "array" },
+        "allowedLaneCodes": { "type": "array" },
+        "canApproveGovWorker": { "type": "boolean" },
+        "canApproveOfficialGov": { "type": "boolean" },
+        "canDeleteOrTransfer": { "type": "boolean" },
+        "instantApproval": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "allowedTools", "allowedCheckpointCodes", "allowedLaneCodes", "canApproveGovWorker", "canApproveOfficialGov", "canDeleteOrTransfer", "instantApproval", "createdAt", "updatedAt"]
+    },
+    "Territory": {
+      "title": "Territory",
+      "description": "Dynamic Nation, State, City, or Special Area record in the {STATE}-{CITY} area code system.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["nation", "state", "city", "special"] },
+        "code": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "fullCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "parentCode": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kind", "code", "fullCode", "name", "createdAt", "updatedAt"]
+    },
+    "Citizen": {
+      "title": "Citizen",
+      "description": "Citizen ID (CZ) linked to every civic document, with CZ-Maker Setup Code, Fixed Agent Access Code, city entry bans, and Made By / Approved By provenance.",
+      "type": "object",
+      "properties": {
+        "docId": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "setupCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "setupClaimed": { "type": "boolean" },
+        "agentAccessCode": { "type": "string", "maxLength": 32 },
+        "homeAreaCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "standing": { "type": "string", "enum": ["Good Standing", "Flagged", "Restricted"] },
+        "bannedCityCodes": { "type": "array" },
+        "civicRecords": { "type": "array" },
+        "madeByMark": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "approvedByMark": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "approvalStatus": { "type": "string", "enum": ["Pending_Gov_Worker", "Pending_Official_Gov", "Approved", "Declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docId", "username", "setupCode", "setupClaimed", "homeAreaCode", "standing", "bannedCityCodes", "civicRecords", "madeByMark", "approvedByMark", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "Plot": {
+      "title": "Plot",
+      "description": "Land Plot Deed (PL) recording bounding X/Y/Z coordinates, every individual purchased block coordinate, and per-block rates.",
+      "type": "object",
+      "properties": {
+        "docId": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "citizenDocId": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "areaCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "minX": { "type": "number" },
+        "maxX": { "type": "number" },
+        "minY": { "type": "number" },
+        "maxY": { "type": "number" },
+        "minZ": { "type": "number" },
+        "maxZ": { "type": "number" },
+        "defaultRateIon": { "type": "number" },
+        "blocks": { "type": "array" },
+        "totalIon": { "type": "number" },
+        "madeByMark": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "approvedByMark": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "approvalStatus": { "type": "string", "enum": ["Pending_Gov_Worker", "Pending_Official_Gov", "Approved", "Declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docId", "citizenDocId", "areaCode", "name", "minX", "maxX", "minY", "maxY", "minZ", "maxZ", "defaultRateIon", "blocks", "totalIon", "madeByMark", "approvedByMark", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "Station": {
+      "title": "Station",
+      "description": "Named transit station connecting personal cart / train network tiers via transfer links.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "areaCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "tiersServed": { "type": "array" },
+        "transferStationIds": { "type": "array" },
+        "accessMode": { "type": "string", "enum": ["separate_lines", "shared_line_multi_tier"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "areaCode", "tiersServed", "transferStationIds", "accessMode", "createdAt", "updatedAt"]
+    },
+    "RailLine": {
+      "title": "RailLine",
+      "description": "Train / personal fixed road cart line operating within one of the 4 governance tiers.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tier": { "type": "string", "enum": ["Inter-District", "Inter-City", "Inter-State", "International"] },
+        "status": { "type": "string", "enum": ["Active", "Digging", "Maintenance", "Planned"] },
+        "stationIds": { "type": "array" },
+        "governingBody": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "entryTierPrices": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "tier", "status", "stationIds", "governingBody", "entryTierPrices", "createdAt", "updatedAt"]
+    },
+    "Highway": {
+      "title": "Highway",
+      "description": "Walking highway corridor with ordered stops, directional toll checkpoints, and configurable speed/citizen lanes.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tier": { "type": "string", "enum": ["Inter-District", "Inter-City", "Inter-State", "International"] },
+        "governingBody": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "orderedStops": { "type": "array" },
+        "checkpoints": { "type": "array" },
+        "lanes": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "tier", "governingBody", "orderedStops", "checkpoints", "createdAt", "updatedAt"]
+    },
+    "TransitPass": {
+      "title": "TransitPass",
+      "description": "Prepaid pass (TR/HW/IC), Postpaid travel account (PP), or Recurring Membership (MB) with lane and route stop metadata.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["prepaid", "postpaid", "membership"] },
+        "docId": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "citizenDocId": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "citizenUsername": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "mode": { "type": "string", "enum": ["train", "highway", "all"] },
+        "includesIntercity": { "type": "boolean" },
+        "tier": { "type": "string", "maxLength": 40 },
+        "laneCode": { "type": "string", "maxLength": 32 },
+        "laneName": { "type": "string", "maxLength": 60 },
+        "laneSurchargeIon": { "type": "number" },
+        "originAreaCode": { "type": "string", "maxLength": 40 },
+        "destinationAreaCode": { "type": "string", "maxLength": 40 },
+        "routeStops": { "type": "array" },
+        "coveredCheckpointCodes": { "type": "array" },
+        "homeCityExemptCheckpoints": { "type": "array" },
+        "coveredLineIds": { "type": "array" },
+        "priceIon": { "type": "number" },
+        "paidCurrency": { "type": "string", "enum": ["MAT", "EMR", "POSTPAID"] },
+        "status": { "type": "string", "enum": ["Pending", "Active", "Expired", "Revoked", "Declined", "Suspended"] },
+        "declineReason": { "type": "string", "maxLength": 240 },
+        "creditLimitIon": { "type": "number" },
+        "trips": { "type": "array" },
+        "ticketsPerCycle": { "type": "number" },
+        "cadence": { "type": "string", "maxLength": 30 },
+        "scheduleDay": { "type": "string", "maxLength": 30 },
+        "durationMonths": { "type": "number" },
+        "totalTickets": { "type": "number" },
+        "ticketsUsed": { "type": "number" },
+        "durationDiscountPct": { "type": "number" },
+        "scheduleDiscountPct": { "type": "number" },
+        "madeByMark": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "approvedByMark": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "approvalStatus": { "type": "string", "enum": ["Pending_Gov_Worker", "Pending_Official_Gov", "Approved", "Declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kind", "docId", "citizenDocId", "citizenUsername", "mode", "includesIntercity", "priceIon", "paidCurrency", "status", "madeByMark", "approvedByMark", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "StaffRecord": {
+      "title": "StaffRecord",
+      "description": "Government Document Management Building (GO), Government Worker (linked to CZ, Role, and Checkpoint), or Agent Shop with sellers.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["building", "worker", "shop"] },
+        "docId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "areaCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "officialMark": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "workerNumber": { "type": "number" },
+        "username": { "type": "string", "maxLength": 40 },
+        "rank": { "type": "string", "maxLength": 40 },
+        "buildingId": { "type": "string", "maxLength": 128 },
+        "linkedCitizenDocId": { "type": "string", "maxLength": 40 },
+        "roleId": { "type": "string", "maxLength": 128 },
+        "assignedCheckpointCode": { "type": "string", "maxLength": 40 },
+        "accessPin": { "type": "string", "maxLength": 32 },
+        "instantApproval": { "type": "boolean" },
+        "handlesIntercity": { "type": "boolean" },
+        "ownerCitizenDocId": { "type": "string", "maxLength": 40 },
+        "commissionRate": { "type": "number" },
+        "commissionEarnedIon": { "type": "number" },
+        "commissionPaidIon": { "type": "number" },
+        "sellers": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kind", "docId", "areaCode", "code", "name", "officialMark", "active", "createdAt", "updatedAt"]
+    },
+    "ApprovalRequest": {
+      "title": "ApprovalRequest",
+      "description": "Document approval queue item routed to Gov Worker or Official Gov with 5% commission tracking.",
+      "type": "object",
+      "properties": {
+        "docType": { "type": "string", "minLength": 2, "maxLength": 4 },
+        "targetCollection": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "targetDocKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetDocId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "citizenDocId": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "amountIon": { "type": "number" },
+        "madeByMark": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "isAgentSubmission": { "type": "boolean" },
+        "shopId": { "type": "string", "maxLength": 128 },
+        "requiredRank": { "type": "string", "enum": ["Gov Worker", "Official Gov"] },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Declined"] },
+        "approvedByMark": { "type": "string", "maxLength": 80 },
+        "reviewNote": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docType", "targetCollection", "targetDocKey", "targetDocId", "summary", "citizenDocId", "amountIon", "madeByMark", "isAgentSubmission", "requiredRank", "status", "createdAt", "updatedAt"]
+    },
+    "FinanceRecord": {
+      "title": "FinanceRecord",
+      "description": "Civic Bank Account (BK), Tax Bill (TX), or Checkpoint Lane Scan Log.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["bank", "tax", "scan"] },
+        "docId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "citizenDocId": { "type": "string", "maxLength": 40 },
+        "emeraldBalance": { "type": "number" },
+        "matVaultIon": { "type": "number" },
+        "transactions": { "type": "array" },
+        "category": { "type": "string", "maxLength": 40 },
+        "linkedPlotDocId": { "type": "string", "maxLength": 40 },
+        "amountIon": { "type": "number" },
+        "status": { "type": "string", "maxLength": 40 },
+        "paidCurrency": { "type": "string", "maxLength": 20 },
+        "checkpointCode": { "type": "string", "maxLength": 40 },
+        "lane": { "type": "string", "maxLength": 60 },
+        "workerUsername": { "type": "string", "maxLength": 40 },
+        "workerMark": { "type": "string", "maxLength": 80 },
+        "travelerUsername": { "type": "string", "maxLength": 40 },
+        "passCode": { "type": "string", "maxLength": 40 },
+        "fromArea": { "type": "string", "maxLength": 40 },
+        "toArea": { "type": "string", "maxLength": 40 },
+        "verdict": { "type": "string", "maxLength": 160 },
+        "madeByMark": { "type": "string", "maxLength": 80 },
+        "approvedByMark": { "type": "string", "maxLength": 80 },
+        "approvalStatus": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kind", "docId", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/registries/{registryId}": {
+      "schema": { "$ref": "#/entities/Registry" },
+      "description": "Root civic registry configuration, live exchange rate, and pricing rules."
+    },
+    "/registries/{registryId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/RegistryMember" },
+      "description": "Authenticated members permitted to read and collaborate on the civic registry."
+    },
+    "/registries/{registryId}/roles/{roleId}": {
+      "schema": { "$ref": "#/entities/CivicRole" },
+      "description": "Custom roles controlling exact tool, checkpoint, lane, and approval permissions."
+    },
+    "/registries/{registryId}/territories/{territoryId}": {
+      "schema": { "$ref": "#/entities/Territory" },
+      "description": "Dynamic Nation, State, City, and Special Area hierarchy."
+    },
+    "/registries/{registryId}/citizens/{citizenId}": {
+      "schema": { "$ref": "#/entities/Citizen" },
+      "description": "Citizen IDs (CZ), setup codes, fixed agent access codes, city entry bans, and civic records."
+    },
+    "/registries/{registryId}/plots/{plotId}": {
+      "schema": { "$ref": "#/entities/Plot" },
+      "description": "Plot Deeds (PL) with X/Y/Z bounds and individual block coordinates and rates."
+    },
+    "/registries/{registryId}/stations/{stationId}": {
+      "schema": { "$ref": "#/entities/Station" },
+      "description": "Named transit stations and multi-tier transfer links."
+    },
+    "/registries/{registryId}/railLines/{lineId}": {
+      "schema": { "$ref": "#/entities/RailLine" },
+      "description": "4-tier train and personal cart lines with active/digging statuses and tier prices."
+    },
+    "/registries/{registryId}/highways/{highwayId}": {
+      "schema": { "$ref": "#/entities/Highway" },
+      "description": "Walking highways with ordered stops, directional toll checkpoints, and speed/citizen lanes."
+    },
+    "/registries/{registryId}/passes/{passId}": {
+      "schema": { "$ref": "#/entities/TransitPass" },
+      "description": "Prepaid passes (TR/HW/IC), Postpaid accounts (PP), and Recurring Memberships (MB)."
+    },
+    "/registries/{registryId}/staff/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffRecord" },
+      "description": "Gov Doc Management Buildings (GO), Gov Workers (with linked CZ and Role), and Agent Shops."
+    },
+    "/registries/{registryId}/approvals/{approvalId}": {
+      "schema": { "$ref": "#/entities/ApprovalRequest" },
+      "description": "Gov Worker and Official Gov document approval queue."
+    },
+    "/registries/{registryId}/finance/{financeId}": {
+      "schema": { "$ref": "#/entities/FinanceRecord" },
+      "description": "Civic Bank Accounts (BK), Tax Bills (TX), and Checkpoint Lane scan logs."
+    }
+  }
+}

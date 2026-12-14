@@ -1,0 +1,925 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  Ban,
+  Building2,
+  CheckCircle2,
+  Footprints,
+  Layers,
+  Lock,
+  Play,
+  ScanLine,
+  ShieldAlert,
+  ShieldCheck,
+  Square,
+  TrainFront,
+} from 'lucide-react';
+import { useCivic } from '../context/CivicContext';
+import {
+  DEFAULT_HIGHWAY_LANES,
+  getHighwayLanes,
+  verifyAtCheckpoint,
+  verifyAtStation,
+  verifyCityEntry,
+} from '../lib/transit';
+import { generateDocId } from '../lib/currency';
+import { Highway, HighwayCheckpoint } from '../types/civic';
+import { FindBar } from './FindBar';
+
+interface CheckpointWithHighway extends HighwayCheckpoint {
+  highway: Highway;
+}
+
+type CheckerMode = 'highway' | 'station' | 'city_entry';
+
+export function WorkerVipLaneView() {
+  const {
+    territories,
+    stations,
+    railLines,
+    highways,
+    citizens,
+    passes,
+    scanLogs,
+    operatorSession,
+    upsertDoc,
+    notify,
+  } = useCivic();
+
+  const lockedMode: CheckerMode | null =
+    operatorSession?.rank === 'Station Checker'
+      ? 'station'
+      : operatorSession?.rank === 'City Entry Checker'
+      ? 'city_entry'
+      : operatorSession?.rank === 'Highway Checker' ||
+        operatorSession?.rank === 'Checkpoint Worker'
+      ? 'highway'
+      : null;
+
+  const [mode, setMode] = useState<CheckerMode>(lockedMode || 'highway');
+
+  useEffect(() => {
+    if (lockedMode) setMode(lockedMode);
+  }, [lockedMode]);
+
+  const allCheckpoints = useMemo<CheckpointWithHighway[]>(
+    () =>
+      highways.flatMap((hw) =>
+        hw.checkpoints.map((cp) => ({
+          ...cp,
+          highway: hw,
+        }))
+      ),
+    [highways]
+  );
+
+  const cityAreas = useMemo(
+    () => territories.filter((t) => t.kind === 'city' || t.kind === 'special'),
+    [territories]
+  );
+
+  // Strict Role / Assigned Post Filtering per mode
+  const allowedUpper = useMemo(
+    () => (operatorSession?.allowedCheckpointCodes || []).map((c) => c.toUpperCase()),
+    [operatorSession?.allowedCheckpointCodes]
+  );
+
+  const permittedCheckpoints = useMemo(() => {
+    if (allowedUpper.length > 0) {
+      const matched = allCheckpoints.filter((cp) => allowedUpper.includes(cp.code.toUpperCase()));
+      if (matched.length > 0 || lockedMode === 'highway') return matched;
+    }
+    return allCheckpoints;
+  }, [allCheckpoints, allowedUpper, lockedMode]);
+
+  const permittedStations = useMemo(() => {
+    if (allowedUpper.length > 0) {
+      const matched = stations.filter((st) => allowedUpper.includes(st.code.toUpperCase()));
+      if (matched.length > 0 || lockedMode === 'station') return matched;
+    }
+    return stations;
+  }, [stations, allowedUpper, lockedMode]);
+
+  const permittedCities = useMemo(() => {
+    if (allowedUpper.length > 0) {
+      const matched = cityAreas.filter((a) => allowedUpper.includes(a.fullCode.toUpperCase()));
+      if (matched.length > 0 || lockedMode === 'city_entry') return matched;
+    }
+    return cityAreas;
+  }, [cityAreas, allowedUpper, lockedMode]);
+
+  const isCheckpointLocked = allowedUpper.length > 0 && permittedCheckpoints.length <= 1;
+  const isStationLocked = allowedUpper.length > 0 && permittedStations.length <= 1;
+  const isCityLocked = allowedUpper.length > 0 && permittedCities.length <= 1;
+
+  const [selectedCheckpointCode, setSelectedCheckpointCode] = useState(
+    operatorSession?.allowedCheckpointCodes?.[0] ||
+      operatorSession?.assignedCheckpointCode ||
+      permittedCheckpoints[0]?.code ||
+      ''
+  );
+  const [selectedStationCode, setSelectedStationCode] = useState(
+    operatorSession?.allowedCheckpointCodes?.[0] ||
+      operatorSession?.assignedCheckpointCode ||
+      permittedStations[0]?.code ||
+      ''
+  );
+  const [selectedCityCode, setSelectedCityCode] = useState(
+    operatorSession?.allowedCheckpointCodes?.[0] ||
+      operatorSession?.assignedCheckpointCode ||
+      permittedCities[0]?.fullCode ||
+      ''
+  );
+
+  useEffect(() => {
+    if (
+      permittedCheckpoints.length > 0 &&
+      !permittedCheckpoints.some((c) => c.code === selectedCheckpointCode)
+    ) {
+      setSelectedCheckpointCode(permittedCheckpoints[0].code);
+    }
+  }, [permittedCheckpoints, selectedCheckpointCode]);
+
+  useEffect(() => {
+    if (
+      permittedStations.length > 0 &&
+      !permittedStations.some((s) => s.code === selectedStationCode)
+    ) {
+      setSelectedStationCode(permittedStations[0].code);
+    }
+  }, [permittedStations, selectedStationCode]);
+
+  useEffect(() => {
+    if (
+      permittedCities.length > 0 &&
+      !permittedCities.some((a) => a.fullCode === selectedCityCode)
+    ) {
+      setSelectedCityCode(permittedCities[0].fullCode);
+    }
+  }, [permittedCities, selectedCityCode]);
+
+  const activeCheckpoint =
+    permittedCheckpoints.find((c) => c.code === selectedCheckpointCode) ||
+    permittedCheckpoints[0];
+  const activeStation =
+    permittedStations.find((s) => s.code === selectedStationCode) ||
+    permittedStations[0];
+  const activeCity =
+    permittedCities.find((a) => a.fullCode === selectedCityCode) ||
+    permittedCities[0];
+
+  const permittedLanes = useMemo(() => {
+    const hwLanes = activeCheckpoint
+      ? getHighwayLanes(activeCheckpoint.highway)
+      : DEFAULT_HIGHWAY_LANES;
+    const allowedLaneCodes = operatorSession?.allowedLaneCodes || [];
+    if (allowedLaneCodes.length > 0) {
+      const upper = allowedLaneCodes.map((l) => l.toUpperCase());
+      const filtered = hwLanes.filter((l) => upper.includes(l.code.toUpperCase()));
+      if (filtered.length > 0) return filtered;
+    }
+    return hwLanes;
+  }, [activeCheckpoint, operatorSession?.allowedLaneCodes]);
+
+  // Shift Start Lane Gate for Highway Checkers
+  const [selectedLaneCode, setSelectedLaneCode] = useState<string>(
+    permittedLanes[0]?.code || 'STD'
+  );
+  const [shiftStarted, setShiftStarted] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (
+      permittedLanes.length > 0 &&
+      !permittedLanes.some((l) => l.code === selectedLaneCode)
+    ) {
+      setSelectedLaneCode(permittedLanes[0].code);
+      setShiftStarted(false);
+    }
+  }, [permittedLanes, selectedLaneCode]);
+
+  const activeLane =
+    permittedLanes.find((l) => l.code === selectedLaneCode) ||
+    permittedLanes[0] ||
+    DEFAULT_HIGHWAY_LANES[0];
+
+  const [scanInput, setScanInput] = useState('');
+  const [submittedQuery, setSubmittedQuery] = useState('');
+  const [logFind, setLogFind] = useState('');
+
+  const activePostCode =
+    mode === 'highway'
+      ? activeCheckpoint?.code || ''
+      : mode === 'station'
+      ? activeStation?.code || ''
+      : activeCity?.fullCode || '';
+
+  const isTerminalReady =
+    mode === 'highway'
+      ? Boolean(shiftStarted && activeCheckpoint)
+      : mode === 'station'
+      ? Boolean(activeStation)
+      : Boolean(activeCity);
+
+  const verdict = useMemo(() => {
+    if (!isTerminalReady || !submittedQuery.trim()) return null;
+    if (mode === 'highway' && activeCheckpoint) {
+      return verifyAtCheckpoint(
+        submittedQuery,
+        activeCheckpoint,
+        activeLane,
+        activeCheckpoint.highway,
+        citizens,
+        passes
+      );
+    }
+    if (mode === 'station' && activeStation) {
+      return verifyAtStation(submittedQuery, activeStation, railLines, citizens, passes);
+    }
+    if (mode === 'city_entry' && activeCity) {
+      return verifyCityEntry(
+        submittedQuery,
+        activeCity.fullCode,
+        activeCity.name,
+        citizens,
+        passes
+      );
+    }
+    return null;
+  }, [
+    isTerminalReady,
+    submittedQuery,
+    mode,
+    activeCheckpoint,
+    activeLane,
+    activeStation,
+    activeCity,
+    railLines,
+    citizens,
+    passes,
+  ]);
+
+  const postLogs = useMemo(
+    () => scanLogs.filter((l) => l.checkpointCode === activePostCode),
+    [scanLogs, activePostCode]
+  );
+
+  const filteredPostLogs = useMemo(() => {
+    const q = logFind.trim().toLowerCase();
+    const list = q
+      ? postLogs.filter((log) =>
+          [
+            log.docId,
+            log.travelerUsername || '',
+            log.passCode || '',
+            log.lane || '',
+            log.fromArea || '',
+            log.toArea || '',
+            log.verdict || '',
+          ]
+            .join(' ')
+            .toLowerCase()
+            .includes(q)
+        )
+      : postLogs;
+    return list.slice(0, 30);
+  }, [postLogs, logFind]);
+
+  const handleRunCheck = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (mode === 'highway' && !shiftStarted) {
+      notify('Select your working lane and click Start Shift first.', 'error');
+      return;
+    }
+    setSubmittedQuery(scanInput.trim());
+  };
+
+  const logScanAndAct = async (
+    action: 'prepaid' | 'home_citizen' | 'membership' | 'postpaid' | 'refusal'
+  ) => {
+    if (!verdict || !activePostCode) return;
+    const workerMark = operatorSession?.officialMark || 'WRK-MC-01-00001';
+    const workerUsername = operatorSession?.username || 'FieldChecker';
+    const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+
+    if (action === 'membership' && verdict.matchedPass) {
+      await upsertDoc(
+        'passes',
+        verdict.matchedPass.id,
+        {
+          ticketsUsed: (verdict.matchedPass.ticketsUsed ?? 0) + 1,
+        },
+        false
+      );
+    }
+
+    if (action === 'postpaid' && verdict.matchedPass) {
+      const tripMode: 'train' | 'highway' = mode === 'station' ? 'train' : 'highway';
+      const nextTrips = [
+        {
+          id: `trp_${Date.now()}`,
+          timestamp: now,
+          mode: tripMode,
+          checkpointCode: activePostCode,
+          laneCode: mode === 'highway' ? activeLane.code : mode === 'station' ? 'RAIL' : 'CITY',
+          laneName:
+            mode === 'highway'
+              ? activeLane.name
+              : mode === 'station'
+              ? `Station ${activeStation?.code || ''}`
+              : `City Entry ${activeCity?.fullCode || ''}`,
+          fromArea: verdict.fromArea,
+          toArea: verdict.toArea,
+          feeIon: verdict.postpaidFeeIon,
+          workerUsername,
+          workerMark,
+          settled: false,
+        },
+        ...(verdict.matchedPass.trips || []),
+      ].slice(0, 100);
+      await upsertDoc('passes', verdict.matchedPass.id, { trips: nextTrips }, false);
+    }
+
+    await upsertDoc(
+      'finance',
+      `fin_sc_${Date.now()}`,
+      {
+        kind: 'scan',
+        docId: generateDocId('SC', activePostCode),
+        checkpointCode: activePostCode,
+        lane:
+          mode === 'highway'
+            ? `${activeLane.name} (${activeLane.code})`
+            : mode === 'station'
+            ? `Station Platform (${activeStation?.code || ''})`
+            : `City Entry Gate (${activeCity?.fullCode || ''})`,
+        workerUsername,
+        workerMark,
+        travelerUsername: verdict.travelerUsername,
+        passCode: verdict.passCode,
+        fromArea: verdict.fromArea,
+        toArea: verdict.toArea,
+        verdict: verdict.headline,
+      },
+      true
+    );
+
+    notify(
+      action === 'postpaid'
+        ? `Postpaid passage logged at ${activePostCode} (+${verdict.postpaidFeeIon} ION billed)`
+        : action === 'membership'
+        ? `Membership ticket redeemed & logged at ${activePostCode}`
+        : action === 'home_citizen'
+        ? `Home resident free entry logged at ${activePostCode}`
+        : `Verification logged at ${activePostCode}`,
+      action === 'refusal' ? 'info' : 'success'
+    );
+    setScanInput('');
+    setSubmittedQuery('');
+  };
+
+  const titleByMode: Record<CheckerMode, string> = {
+    highway: 'Highway Ticket Checker Terminal',
+    station: 'Station Ticket Checker Terminal',
+    city_entry: 'City Entry Checker Terminal',
+  };
+
+  const subtitleByMode: Record<CheckerMode, string> = {
+    highway:
+      'Scoped highway gate control: verify payment, checkpoint coverage, and active shift lane. Shows only ticket stops immediately before and after this checkpoint.',
+    station:
+      'Verify Train / Personal Cart passes (TR-, IC-), recurring rail memberships, postpaid accounts, and city bans before boarding at your assigned station.',
+    city_entry:
+      'Verify city entry clearance, registered home residency, active city bans, and valid Inter-City / postpaid authorization at your assigned city border.',
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">{titleByMode[mode]}</h2>
+          <p className="text-sm text-slate-600 mt-0.5">{subtitleByMode[mode]}</p>
+        </div>
+
+        {/* Linked Worker Job Identity */}
+        <div className="bg-white border border-slate-200 rounded-lg px-4 py-2.5 text-xs space-y-0.5">
+          <p className="font-mono font-semibold text-blue-700">
+            {operatorSession?.officialMark} · {operatorSession?.username}
+          </p>
+          <p className="text-slate-600">
+            Role: <strong className="text-slate-900">{operatorSession?.roleName}</strong>
+            {operatorSession?.linkedCitizenDocId && (
+              <span className="font-mono"> · Linked CZ: {operatorSession.linkedCitizenDocId}</span>
+            )}
+          </p>
+        </div>
+      </div>
+
+      {/* Mode Switcher (Visible only for unrestricted Gov admins / multi-role users) */}
+      {!lockedMode && (
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200 w-fit">
+          {(
+            [
+              ['highway', 'Highway Checker', Footprints],
+              ['station', 'Station Checker', TrainFront],
+              ['city_entry', 'City Entry Checker', Building2],
+            ] as const
+          ).map(([key, label, Icon]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => {
+                setMode(key);
+                setSubmittedQuery('');
+                setScanInput('');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                mode === key
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* POST ASSIGNMENT PANEL */}
+      {mode === 'highway' && (
+        !activeCheckpoint ? (
+          <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
+            No highway checkpoints are assigned to your role ({operatorSession?.roleName}). Ask an Official Gov Director to link a checkpoint to your job.
+          </div>
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+              <div>
+                <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1.5">
+                  {isCheckpointLocked && <Lock className="w-3.5 h-3.5 text-blue-700" />}
+                  <span>
+                    {isCheckpointLocked ? 'Locked Highway Checkpoint' : 'Assigned Highway Checkpoint'}
+                  </span>
+                </label>
+                {isCheckpointLocked ? (
+                  <div className="w-full px-3.5 py-2.5 text-sm font-mono font-semibold text-slate-900 bg-slate-50 border border-slate-300 rounded-lg flex items-center justify-between">
+                    <span>
+                      {activeCheckpoint.code} ({activeCheckpoint.fromAreaCode} →{' '}
+                      {activeCheckpoint.toAreaCode})
+                    </span>
+                    <span className="text-[11px] font-sans font-medium text-blue-700">
+                      Post Locked
+                    </span>
+                  </div>
+                ) : (
+                  <select
+                    value={selectedCheckpointCode}
+                    disabled={shiftStarted}
+                    onChange={(e) => {
+                      setSelectedCheckpointCode(e.target.value);
+                      setSubmittedQuery('');
+                    }}
+                    className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg disabled:bg-slate-100"
+                  >
+                    {permittedCheckpoints.map((cp) => (
+                      <option key={cp.code} value={cp.code}>
+                        {cp.code} ({cp.fromAreaCode} → {cp.toAreaCode} · {cp.highway.code})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div>
+                <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1.5">
+                  <Layers className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Working Lane for This Shift</span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={selectedLaneCode}
+                    disabled={shiftStarted}
+                    onChange={(e) => {
+                      setSelectedLaneCode(e.target.value);
+                      setSubmittedQuery('');
+                    }}
+                    className="flex-1 px-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg disabled:bg-slate-100"
+                  >
+                    {permittedLanes.map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.name} ({l.code}) —{' '}
+                        {l.citizenHomeFree
+                          ? '0 ION Home Arrival'
+                          : l.surchargeIon > 0
+                          ? `+${l.surchargeIon} ION`
+                          : 'Base Toll'}
+                      </option>
+                    ))}
+                  </select>
+                  {!shiftStarted ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShiftStarted(true);
+                        setSubmittedQuery('');
+                        notify(
+                          `Shift started at ${activeCheckpoint.code} on ${activeLane.name}`,
+                          'success'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      <span>Start Shift</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShiftStarted(false);
+                        setSubmittedQuery('');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 cursor-pointer whitespace-nowrap"
+                    >
+                      <Square className="w-3.5 h-3.5" />
+                      <span>Change Lane</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {!shiftStarted && (
+              <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-xs text-amber-900">
+                Select the exact lane you are staffing at checkpoint{' '}
+                <strong className="font-mono">{activeCheckpoint.code}</strong> and click{' '}
+                <strong>Start Shift</strong> to open the ticket checker.
+              </div>
+            )}
+          </div>
+        )
+      )}
+
+      {mode === 'station' && (
+        !activeStation ? (
+          <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
+            No rail station is assigned to your role ({operatorSession?.roleName}). Ask an Official Gov Director to link a station code to your job.
+          </div>
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex-1 min-w-[240px]">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1.5">
+                {isStationLocked && <Lock className="w-3.5 h-3.5 text-blue-700" />}
+                <span>{isStationLocked ? 'Locked Assigned Rail Station' : 'Assigned Rail Station'}</span>
+              </label>
+              {isStationLocked ? (
+                <div className="px-3.5 py-2.5 text-sm font-mono font-semibold text-slate-900 bg-slate-50 border border-slate-300 rounded-lg flex items-center justify-between">
+                  <span>
+                    {activeStation.code} — {activeStation.name} ({activeStation.areaCode})
+                  </span>
+                  <span className="text-[11px] font-sans font-medium text-blue-700">Post Locked</span>
+                </div>
+              ) : (
+                <select
+                  value={selectedStationCode}
+                  onChange={(e) => {
+                    setSelectedStationCode(e.target.value);
+                    setSubmittedQuery('');
+                  }}
+                  className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                >
+                  {permittedStations.map((st) => (
+                    <option key={st.code} value={st.code}>
+                      {st.code} — {st.name} ({st.areaCode})
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+            <div className="text-xs text-slate-600 font-mono">
+              <p className="text-slate-400 font-sans">Tiers Served</p>
+              <p className="font-semibold text-slate-900 mt-0.5">
+                {activeStation.tiersServed.join(' · ')}
+              </p>
+            </div>
+          </div>
+        )
+      )}
+
+      {mode === 'city_entry' && (
+        !activeCity ? (
+          <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
+            No city area is assigned to your role ({operatorSession?.roleName}). Ask an Official Gov Director to link a city area code to your job.
+          </div>
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex-1 min-w-[240px]">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1.5">
+                {isCityLocked && <Lock className="w-3.5 h-3.5 text-blue-700" />}
+                <span>{isCityLocked ? 'Locked City Entry Border' : 'Assigned City Entry Border'}</span>
+              </label>
+              {isCityLocked ? (
+                <div className="px-3.5 py-2.5 text-sm font-mono font-semibold text-slate-900 bg-slate-50 border border-slate-300 rounded-lg flex items-center justify-between">
+                  <span>
+                    {activeCity.fullCode} — {activeCity.name}
+                  </span>
+                  <span className="text-[11px] font-sans font-medium text-blue-700">Post Locked</span>
+                </div>
+              ) : (
+                <select
+                  value={selectedCityCode}
+                  onChange={(e) => {
+                    setSelectedCityCode(e.target.value);
+                    setSubmittedQuery('');
+                  }}
+                  className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                >
+                  {permittedCities.map((a) => (
+                    <option key={a.fullCode} value={a.fullCode}>
+                      {a.fullCode} — {a.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+            <div className="text-xs text-slate-600">
+              <p className="text-slate-400">Entry Verification Rules</p>
+              <p className="font-medium text-slate-800 mt-0.5">
+                City Ban Check · Home Resident Free · Active Pass / Postpaid
+              </p>
+            </div>
+          </div>
+        )
+      )}
+
+      {/* PLAIN-TEXT VERIFICATION BOX (NO OPTIONS / NO DROPDOWN) */}
+      {isTerminalReady && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 text-xs">
+            <span className="font-semibold text-slate-900">
+              Active Post:{' '}
+              <span className="font-mono text-blue-700">{activePostCode}</span>
+              {mode === 'highway' && activeCheckpoint && (
+                <span>
+                  {' '}({activeCheckpoint.fromAreaCode} → {activeCheckpoint.toAreaCode})
+                </span>
+              )}
+              {mode === 'station' && activeStation && <span> — {activeStation.name}</span>}
+              {mode === 'city_entry' && activeCity && <span> — {activeCity.name} Border</span>}
+            </span>
+            {mode === 'highway' && (
+              <span className="font-mono font-semibold text-emerald-700">
+                Shift Lane: {activeLane.name} ({activeLane.code})
+              </span>
+            )}
+          </div>
+
+          <form onSubmit={handleRunCheck} className="flex flex-col sm:flex-row gap-3">
+            <div className="relative flex-1">
+              <ScanLine className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+              <input
+                type="text"
+                value={scanInput}
+                onChange={(e) => setScanInput(e.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={
+                  mode === 'city_entry'
+                    ? 'Enter Traveler Username, CZ ID, or Ticket Number (no list options)'
+                    : 'Enter exact Ticket Number or Traveler Username (no list options)'
+                }
+                className="w-full pl-10 pr-4 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+              />
+            </div>
+            <button
+              type="submit"
+              className="px-5 py-2.5 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Verify Clearance
+            </button>
+          </form>
+
+          {/* Strict Privacy-Scoped Ticket Data Card */}
+          {verdict && (
+            <div
+              className={`border rounded-xl p-6 ${
+                verdict.status.startsWith('CLEAR')
+                  ? 'bg-emerald-50/60 border-emerald-200'
+                  : 'bg-red-50/70 border-red-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  {verdict.status.startsWith('CLEAR') ? (
+                    <CheckCircle2 className="w-6 h-6 text-emerald-700 shrink-0 mt-0.5" />
+                  ) : verdict.status === 'DECLINED_BAN' ? (
+                    <Ban className="w-6 h-6 text-red-700 shrink-0 mt-0.5" />
+                  ) : (
+                    <ShieldAlert className="w-6 h-6 text-red-700 shrink-0 mt-0.5" />
+                  )}
+                  <div>
+                    <h3
+                      className={`text-lg font-bold ${
+                        verdict.status.startsWith('CLEAR') ? 'text-emerald-900' : 'text-red-900'
+                      }`}
+                    >
+                      {verdict.headline}
+                    </h3>
+                    <p className="text-xs text-slate-700 mt-1">{verdict.detail}</p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {verdict.status === 'CLEAR_PREPAID' && (
+                    <button
+                      type="button"
+                      onClick={() => void logScanAndAct('prepaid')}
+                      className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
+                    >
+                      Allow &amp; Log
+                    </button>
+                  )}
+                  {verdict.status === 'CLEAR_HOME_CITIZEN' && (
+                    <button
+                      type="button"
+                      onClick={() => void logScanAndAct('home_citizen')}
+                      className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
+                    >
+                      Allow Home Resident &amp; Log
+                    </button>
+                  )}
+                  {verdict.status === 'CLEAR_MEMBERSHIP' && (
+                    <button
+                      type="button"
+                      onClick={() => void logScanAndAct('membership')}
+                      className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
+                    >
+                      Redeem 1 Ticket &amp; Allow
+                    </button>
+                  )}
+                  {verdict.status === 'CLEAR_POSTPAID' && (
+                    <button
+                      type="button"
+                      onClick={() => void logScanAndAct('postpaid')}
+                      className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer whitespace-nowrap"
+                    >
+                      Log Postpaid (+{verdict.postpaidFeeIon} ION) &amp; Allow
+                    </button>
+                  )}
+                  {!verdict.status.startsWith('CLEAR') && (
+                    <button
+                      type="button"
+                      onClick={() => void logScanAndAct('refusal')}
+                      className="px-4 py-2 text-xs font-medium text-white bg-red-700 rounded-lg hover:bg-red-800 cursor-pointer whitespace-nowrap"
+                    >
+                      Log Refusal
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-5 pt-4 border-t border-slate-200/80 grid grid-cols-2 md:grid-cols-4 gap-4 text-xs">
+                <div>
+                  <p className="text-slate-500">Traveler Username</p>
+                  <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                    {verdict.travelerUsername}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Ticket / Doc Number</p>
+                  <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                    {verdict.passCode}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Payment / Clearance</p>
+                  <p className="font-semibold text-slate-900 mt-0.5">
+                    {verdict.paymentStatus}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">
+                    {mode === 'highway' ? 'Ticket Lane / Shift Lane' : 'Post / Category'}
+                  </p>
+                  <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                    {mode === 'highway'
+                      ? `${verdict.ticketLaneName} / ${verdict.activeLaneName}`
+                      : verdict.ticketLaneName}
+                  </p>
+                </div>
+
+                <div>
+                  <p className="text-slate-500">First Stop → Last Stop</p>
+                  <p className="font-mono font-semibold text-slate-900 mt-0.5 inline-flex items-center gap-1">
+                    <span>{verdict.firstStop}</span>
+                    <ArrowRight className="w-3 h-3" />
+                    <span>{verdict.lastStop}</span>
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">
+                    {mode === 'highway' ? 'Checkpoint Before This' : 'Previous Scope'}
+                  </p>
+                  <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                    {verdict.previousCheckpointCode}
+                  </p>
+                  <p className="font-mono text-[11px] text-slate-500">
+                    Prev: {verdict.previousStop}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Current Post</p>
+                  <p className="font-mono font-semibold text-blue-800 mt-0.5">
+                    {activePostCode} ({verdict.fromArea} → {verdict.toArea})
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">
+                    {mode === 'highway' ? 'Checkpoint After This' : 'Next Scope'}
+                  </p>
+                  <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                    {verdict.nextCheckpointCode}
+                  </p>
+                  <p className="font-mono text-[11px] text-slate-500">
+                    Next: {verdict.nextStop}
+                  </p>
+                </div>
+              </div>
+
+              <p className="mt-4 text-[11px] text-slate-500 flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-slate-400" />
+                <span>
+                  Scoped Field Visibility: Only traveler username, ticket number, clearance status, and immediate stops for {activePostCode} are shown.
+                </span>
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Scoped Scan Log */}
+      {activePostCode && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+          <h3 className="text-sm font-semibold text-slate-900">
+            Recent Checks at {activePostCode}
+          </h3>
+          <FindBar
+            value={logFind}
+            onChange={setLogFind}
+            placeholder="Find logs at this post by Scan ID, traveler, ticket #, lane, or verdict..."
+            matchCount={filteredPostLogs.length}
+            totalCount={postLogs.length}
+            compact
+          />
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-slate-50 border-y border-slate-200 text-slate-500">
+                <tr>
+                  <th className="py-2 px-3">Scan ID</th>
+                  <th className="py-2 px-3">Traveler</th>
+                  <th className="py-2 px-3">Ticket / Doc #</th>
+                  <th className="py-2 px-3">Lane / Gate</th>
+                  <th className="py-2 px-3">From → To</th>
+                  <th className="py-2 px-3">Verdict</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-mono">
+                {filteredPostLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-5 px-3 text-center font-sans text-slate-400">
+                      {postLogs.length === 0
+                        ? `No checks logged at ${activePostCode} yet.`
+                        : 'No scan logs match your search.'}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredPostLogs.map((log) => (
+                    <tr key={log.id}>
+                      <td className="py-2 px-3 text-slate-500">{log.docId}</td>
+                      <td className="py-2 px-3 font-semibold text-slate-900">{log.travelerUsername}</td>
+                      <td className="py-2 px-3 text-slate-700">{log.passCode}</td>
+                      <td className="py-2 px-3 text-slate-600">{log.lane || '—'}</td>
+                      <td className="py-2 px-3 text-slate-700">
+                        {log.fromArea} → {log.toArea}
+                      </td>
+                      <td
+                        className={`py-2 px-3 font-sans font-medium ${
+                          (log.verdict || '').startsWith('ALLOW') ||
+                          (log.verdict || '').startsWith('CLEAR')
+                            ? 'text-emerald-700'
+                            : 'text-red-700'
+                        }`}
+                      >
+                        {log.verdict}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

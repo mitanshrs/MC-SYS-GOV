@@ -1,0 +1,381 @@
+export type ApprovalStatus =
+  | 'Pending_Gov_Worker'
+  | 'Pending_Official_Gov'
+  | 'Approved'
+  | 'Declined';
+
+export type NetworkTier =
+  | 'Inter-District'
+  | 'Inter-City'
+  | 'Inter-State'
+  | 'International';
+
+export type RailLineStatus = 'Active' | 'Digging' | 'Maintenance' | 'Planned';
+
+export type CurrencyChoice = 'MAT' | 'EMR' | 'POSTPAID';
+
+export type StaffRank =
+  | 'Highway Checker'
+  | 'Station Checker'
+  | 'City Entry Checker'
+  | 'Checkpoint Worker'
+  | 'Doc Office Worker'
+  | 'Gov Worker'
+  | 'Official Gov';
+
+export type ToolPermission =
+  | 'overview'
+  | 'doc_search'
+  | 'vip_lane'
+  | 'routes'
+  | 'citizens'
+  | 'plots'
+  | 'transit'
+  | 'passes'
+  | 'approvals'
+  | 'staff_roles'
+  | 'shops'
+  | 'bank'
+  | 'taxes'
+  | 'settings';
+
+export interface CivicRole {
+  id: string;
+  code: string; // e.g. 'CP-MC0103', 'GOV-ADMIN', 'AGENT-SELLER'
+  name: string;
+  description?: string;
+  allowedTools: ToolPermission[];
+  allowedCheckpointCodes: string[]; // empty = unrestricted (or worker's assignedCheckpointCode)
+  allowedLaneCodes: string[]; // empty = worker picks any lane on shift start
+  canApproveGovWorker: boolean;
+  canApproveOfficialGov: boolean;
+  canDeleteOrTransfer: boolean;
+  instantApproval: boolean;
+}
+
+export interface TierConfig {
+  tier: NetworkTier;
+  basePriceIon: number;
+  governingLevel: string;
+  description: string;
+}
+
+export interface DiscountConfig {
+  durationDiscounts: Record<string, number>;
+  cadenceBonuses: Record<string, number>;
+  volumeBonusPerTicket: number;
+  maxDiscountPct: number;
+}
+
+export interface RegistryMeta {
+  id: string;
+  name: string;
+  openAccess: boolean;
+  emrPerIon: number;
+  seeded: boolean;
+  ownerId: string;
+  tierConfigs: TierConfig[];
+  discountConfig: DiscountConfig;
+}
+
+export type TerritoryKind = 'nation' | 'state' | 'city' | 'special';
+
+export interface Territory {
+  id: string;
+  kind: TerritoryKind;
+  code: string;
+  fullCode: string; // e.g., MC, MC-01, MC-CK
+  name: string;
+  parentId?: string;
+  parentCode?: string;
+  notes?: string;
+}
+
+export interface CivicRecordEntry {
+  docId: string; // CR-xxxx
+  date: string;
+  type: 'Ban' | 'Clearance' | 'Warning' | 'Note';
+  cityCode?: string;
+  reason: string;
+  madeByMark: string;
+  approvedByMark: string;
+}
+
+export interface Citizen {
+  id: string;
+  docId: string; // CZ-xxxx
+  username: string;
+  setupCode: string;
+  setupClaimed: boolean;
+  agentAccessCode?: string; // Fixed code given to Agents to create/manage under this CZ (no delete/ownership change)
+  homeAreaCode: string;
+  standing: 'Good Standing' | 'Flagged' | 'Restricted';
+  bannedCityCodes: string[];
+  civicRecords: CivicRecordEntry[];
+  madeByMark: string;
+  approvedByMark: string;
+  approvalStatus: ApprovalStatus;
+}
+
+export interface PlotBlock {
+  x: number;
+  y: number;
+  z: number;
+  rateIon: number;
+}
+
+export interface Plot {
+  id: string;
+  docId: string; // PL-xxxx
+  citizenDocId: string;
+  areaCode: string;
+  name: string;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  defaultRateIon: number;
+  blocks: PlotBlock[];
+  totalIon: number;
+  madeByMark: string;
+  approvedByMark: string;
+  approvalStatus: ApprovalStatus;
+}
+
+export interface Station {
+  id: string;
+  code: string;
+  name: string;
+  areaCode: string;
+  tiersServed: NetworkTier[];
+  transferStationIds: string[];
+  accessMode: 'separate_lines' | 'shared_line_multi_tier';
+}
+
+export interface EntryTierPrice {
+  tierLabel: string;
+  priceIon: number;
+}
+
+export interface RailLine {
+  id: string;
+  code: string;
+  name: string;
+  tier: NetworkTier;
+  status: RailLineStatus;
+  stationIds: string[];
+  governingBody: string;
+  entryTierPrices: EntryTierPrice[];
+}
+
+export interface HighwayLane {
+  code: string; // e.g. 'STD', 'FAST', 'VIP', 'HOME'
+  name: string; // e.g. 'Standard Lane', 'Fast Express Lane', 'VIP Checking Lane', 'Citizen Last-Stop Arrival Lane'
+  surchargeIon: number; // extra ION per checkpoint (0 for standard / citizen arrival)
+  citizenHomeFree?: boolean; // dedicated lane for citizens entering their home city at last stop
+}
+
+export interface HighwayCheckpoint {
+  code: string; // e.g., MC-03-01, MC-01-03
+  fromAreaCode: string;
+  toAreaCode: string;
+  segmentPriceIon: number;
+  vipLaneEnabled: boolean;
+}
+
+export interface Highway {
+  id: string;
+  code: string; // e.g., MC-302-HW
+  name: string;
+  tier: NetworkTier;
+  governingBody: string;
+  orderedStops: string[]; // e.g., ['MC-03', 'MC-01', 'MC-02', 'MC-CK']
+  checkpoints: HighwayCheckpoint[];
+  lanes?: HighwayLane[];
+}
+
+export interface PostpaidTrip {
+  id: string;
+  timestamp: string;
+  mode: 'train' | 'highway';
+  checkpointCode: string;
+  laneCode?: string;
+  laneName?: string;
+  fromArea: string;
+  toArea: string;
+  feeIon: number;
+  workerUsername: string;
+  workerMark: string;
+  settled: boolean;
+}
+
+export interface TransitPass {
+  id: string;
+  kind: 'prepaid' | 'postpaid' | 'membership';
+  docId: string; // TR-, HW-, IC-, PP-, MB-
+  citizenDocId: string;
+  citizenUsername: string;
+  mode: 'train' | 'highway' | 'all';
+  includesIntercity: boolean;
+  tier?: string;
+  laneCode?: string;
+  laneName?: string;
+  laneSurchargeIon?: number;
+  originAreaCode?: string;
+  destinationAreaCode?: string;
+  routeStops?: string[]; // Ordered stops e.g. ['MC-02', 'MC-01', 'MC-03']
+  coveredCheckpointCodes?: string[];
+  homeCityExemptCheckpoints?: string[];
+  coveredLineIds?: string[];
+  priceIon: number;
+  paidCurrency: CurrencyChoice;
+  status: 'Pending' | 'Active' | 'Expired' | 'Revoked' | 'Declined' | 'Suspended';
+  declineReason?: string;
+  // Postpaid fields
+  creditLimitIon?: number;
+  trips?: PostpaidTrip[];
+  // Membership fields
+  ticketsPerCycle?: number;
+  cadence?: 'Daily' | 'Weekly' | 'Bi-Weekly' | 'Monthly';
+  scheduleDay?: string;
+  durationMonths?: number;
+  totalTickets?: number;
+  ticketsUsed?: number;
+  durationDiscountPct?: number;
+  scheduleDiscountPct?: number;
+  // Provenance
+  madeByMark: string;
+  approvedByMark: string;
+  approvalStatus: ApprovalStatus;
+}
+
+export interface ShopSeller {
+  sellerNumber: string; // e.g., '01', '02'
+  officialMark: string; // e.g., MC-01-ATS-02
+  username: string;
+  linkedCitizenDocId?: string;
+  roleId?: string;
+  accessPin: string;
+  active: boolean;
+}
+
+export interface StaffRecord {
+  id: string;
+  kind: 'building' | 'worker' | 'shop';
+  docId: string; // GO-xxxx, WK-xxxx, SH-xxxx
+  areaCode: string; // e.g., MC-01
+  code: string; // buildingCode e.g. D3, or shopCode e.g. ATS
+  name: string;
+  officialMark: string; // MC-01-GOV-D3 or MC-01-GOV-D3 (028) or MC-01-ATS
+  // Worker fields
+  workerNumber?: number;
+  username?: string;
+  rank?: StaffRank;
+  buildingId?: string;
+  linkedCitizenDocId?: string; // Gov worker's CZ linked to their job
+  roleId?: string; // Assigned CivicRole ID controlling tool & checkpoint access
+  assignedCheckpointCode?: string;
+  accessPin?: string;
+  // Building fields
+  instantApproval?: boolean;
+  handlesIntercity?: boolean;
+  // Shop fields
+  ownerCitizenDocId?: string;
+  commissionRate?: number; // 0.05
+  commissionEarnedIon?: number;
+  commissionPaidIon?: number;
+  sellers?: ShopSeller[];
+  active: boolean;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  docType: string;
+  targetCollection: string;
+  targetDocKey: string;
+  targetDocId: string;
+  summary: string;
+  citizenDocId: string;
+  amountIon: number;
+  madeByMark: string;
+  isAgentSubmission: boolean;
+  shopId?: string;
+  requiredRank: 'Gov Worker' | 'Official Gov';
+  status: 'Pending' | 'Approved' | 'Declined';
+  approvedByMark?: string;
+  reviewNote?: string;
+}
+
+export interface BankTransaction {
+  id: string;
+  timestamp: string;
+  type:
+    | 'Deposit'
+    | 'Withdrawal'
+    | 'Transfer'
+    | 'Exchange'
+    | 'TaxPayment'
+    | 'PostpaidSettlement'
+    | 'PassPurchase'
+    | 'CommissionPayout';
+  amountEmr?: number;
+  amountIon?: number;
+  counterparty?: string;
+  note: string;
+}
+
+export interface FinanceRecord {
+  id: string;
+  kind: 'bank' | 'tax' | 'scan';
+  docId: string; // BK-xxxx, TX-xxxx, SC-xxxx
+  citizenDocId?: string;
+  // Bank fields
+  emeraldBalance?: number;
+  matVaultIon?: number;
+  transactions?: BankTransaction[];
+  // Tax fields
+  category?: 'Land' | 'Civic' | 'Transit';
+  linkedPlotDocId?: string;
+  amountIon?: number;
+  status?: 'Unpaid' | 'Paid' | 'Overdue' | 'Waived' | 'Active' | 'Pending';
+  paidCurrency?: string;
+  // Scan fields
+  checkpointCode?: string;
+  lane?: string;
+  workerUsername?: string;
+  workerMark?: string;
+  travelerUsername?: string;
+  passCode?: string;
+  fromArea?: string;
+  toArea?: string;
+  verdict?: string;
+  // Provenance
+  madeByMark?: string;
+  approvedByMark?: string;
+  approvalStatus?: ApprovalStatus;
+}
+
+export interface OperatorSession {
+  type: 'worker' | 'agent';
+  staffId?: string;
+  officialMark: string; // e.g., MC-01-GOV-D3 (028) or MC-01-ATS-02
+  username: string;
+  displayName: string;
+  rank: StaffRank | 'Agent Seller';
+  linkedCitizenDocId?: string;
+  roleId?: string;
+  roleName?: string;
+  allowedTools: ToolPermission[];
+  allowedCheckpointCodes: string[];
+  allowedLaneCodes: string[];
+  canApproveGovWorker: boolean;
+  canApproveOfficialGov: boolean;
+  canDeleteOrTransfer: boolean;
+  buildingId?: string;
+  shopId?: string;
+  instantApproval: boolean;
+  handlesIntercity: boolean;
+  assignedCheckpointCode?: string;
+}

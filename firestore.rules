@@ -1,0 +1,590 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Primitives
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'mitanshrs@gmail.com'
+      );
+    }
+
+    function isRegistryMember(registryId) {
+      return isSignedIn() && exists(/databases/$(database)/documents/registries/$(registryId)/members/$(request.auth.uid));
+    }
+
+    function isRegistryOwner(registryId) {
+      return isSignedIn() && (
+        isAdmin() ||
+        get(/databases/$(database)/documents/registries/$(registryId)).data.ownerId == request.auth.uid
+      );
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalNumber(data, field) {
+      return !(field in data) || (data[field] is number);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || (data[field] is bool);
+    }
+
+    function isValidBoundedList(data, field, maxItems) {
+      return !(field in data) || (data[field] is list && data[field].size() <= maxItems);
+    }
+
+    function isValidApprovalStatus(val) {
+      return val in ['Pending_Gov_Worker', 'Pending_Official_Gov', 'Approved', 'Declined'];
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidRegistry(data) {
+      return data.keys().hasAll(['name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.openAccess is bool
+        && data.emrPerIon is number && data.emrPerIon > 0 && data.emrPerIon <= 100000
+        && data.seeded is bool
+        && isValidId(data.ownerId)
+        && data.tierConfigs is list && data.tierConfigs.size() <= 10
+        && data.discountConfig is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'linkedCzDocId', 'joinedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.role in ['owner', 'official_gov', 'gov_worker', 'editor']
+        && isValidOptionalString(data, 'linkedCzDocId', 40)
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidRole(data) {
+      return data.keys().hasAll(['code', 'name', 'allowedTools', 'allowedCheckpointCodes', 'allowedLaneCodes', 'canApproveGovWorker', 'canApproveOfficialGov', 'canDeleteOrTransfer', 'instantApproval', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'name', 'description', 'allowedTools', 'allowedCheckpointCodes', 'allowedLaneCodes', 'canApproveGovWorker', 'canApproveOfficialGov', 'canDeleteOrTransfer', 'instantApproval', 'createdAt', 'updatedAt'])
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && isValidOptionalString(data, 'description', 240)
+        && data.allowedTools is list && data.allowedTools.size() <= 20
+        && data.allowedCheckpointCodes is list && data.allowedCheckpointCodes.size() <= 40
+        && data.allowedLaneCodes is list && data.allowedLaneCodes.size() <= 20
+        && data.canApproveGovWorker is bool
+        && data.canApproveOfficialGov is bool
+        && data.canDeleteOrTransfer is bool
+        && data.instantApproval is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTerritory(data) {
+      return data.keys().hasAll(['kind', 'code', 'fullCode', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['kind', 'code', 'fullCode', 'name', 'parentId', 'parentCode', 'notes', 'createdAt', 'updatedAt'])
+        && data.kind in ['nation', 'state', 'city', 'special']
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 20
+        && data.fullCode is string && data.fullCode.size() >= 1 && data.fullCode.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && isValidOptionalString(data, 'parentId', 128)
+        && isValidOptionalString(data, 'parentCode', 40)
+        && isValidOptionalString(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCitizen(data) {
+      return data.keys().hasAll(['docId', 'username', 'setupCode', 'setupClaimed', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'agentAccessCode', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
+        && data.setupCode is string && data.setupCode.size() >= 4 && data.setupCode.size() <= 32
+        && data.setupClaimed is bool
+        && isValidOptionalString(data, 'agentAccessCode', 32)
+        && data.homeAreaCode is string && data.homeAreaCode.size() >= 1 && data.homeAreaCode.size() <= 40
+        && data.standing in ['Good Standing', 'Flagged', 'Restricted']
+        && data.bannedCityCodes is list && data.bannedCityCodes.size() <= 50
+        && data.civicRecords is list && data.civicRecords.size() <= 50
+        && data.madeByMark is string && data.madeByMark.size() >= 1 && data.madeByMark.size() <= 80
+        && data.approvedByMark is string && data.approvedByMark.size() >= 1 && data.approvedByMark.size() <= 80
+        && isValidApprovalStatus(data.approvalStatus)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlot(data) {
+      return data.keys().hasAll(['docId', 'citizenDocId', 'areaCode', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['docId', 'citizenDocId', 'areaCode', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
+        && data.citizenDocId is string && data.citizenDocId.size() >= 3 && data.citizenDocId.size() <= 40
+        && data.areaCode is string && data.areaCode.size() >= 1 && data.areaCode.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.minX is number && data.maxX is number
+        && data.minY is number && data.maxY is number
+        && data.minZ is number && data.maxZ is number
+        && data.defaultRateIon is number && data.defaultRateIon >= 0
+        && data.blocks is list && data.blocks.size() <= 400
+        && data.totalIon is number && data.totalIon >= 0
+        && data.madeByMark is string && data.madeByMark.size() >= 1 && data.madeByMark.size() <= 80
+        && data.approvedByMark is string && data.approvedByMark.size() >= 1 && data.approvedByMark.size() <= 80
+        && isValidApprovalStatus(data.approvalStatus)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStation(data) {
+      return data.keys().hasAll(['code', 'name', 'areaCode', 'tiersServed', 'transferStationIds', 'accessMode', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'name', 'areaCode', 'tiersServed', 'transferStationIds', 'accessMode', 'createdAt', 'updatedAt'])
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.areaCode is string && data.areaCode.size() >= 1 && data.areaCode.size() <= 40
+        && data.tiersServed is list && data.tiersServed.size() <= 10
+        && data.transferStationIds is list && data.transferStationIds.size() <= 30
+        && data.accessMode in ['separate_lines', 'shared_line_multi_tier']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRailLine(data) {
+      return data.keys().hasAll(['code', 'name', 'tier', 'status', 'stationIds', 'governingBody', 'entryTierPrices', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'name', 'tier', 'status', 'stationIds', 'governingBody', 'entryTierPrices', 'createdAt', 'updatedAt'])
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.tier in ['Inter-District', 'Inter-City', 'Inter-State', 'International']
+        && data.status in ['Active', 'Digging', 'Maintenance', 'Planned']
+        && data.stationIds is list && data.stationIds.size() <= 30
+        && data.governingBody is string && data.governingBody.size() >= 1 && data.governingBody.size() <= 120
+        && data.entryTierPrices is list && data.entryTierPrices.size() <= 10
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHighway(data) {
+      return data.keys().hasAll(['code', 'name', 'tier', 'governingBody', 'orderedStops', 'checkpoints', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'name', 'tier', 'governingBody', 'orderedStops', 'checkpoints', 'lanes', 'createdAt', 'updatedAt'])
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.tier in ['Inter-District', 'Inter-City', 'Inter-State', 'International']
+        && data.governingBody is string && data.governingBody.size() >= 1 && data.governingBody.size() <= 120
+        && data.orderedStops is list && data.orderedStops.size() <= 30
+        && data.checkpoints is list && data.checkpoints.size() <= 60
+        && isValidBoundedList(data, 'lanes', 12)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransitPass(data) {
+      return data.keys().hasAll(['kind', 'docId', 'citizenDocId', 'citizenUsername', 'mode', 'includesIntercity', 'priceIon', 'paidCurrency', 'status', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['kind', 'docId', 'citizenDocId', 'citizenUsername', 'mode', 'includesIntercity', 'tier', 'laneCode', 'laneName', 'laneSurchargeIon', 'originAreaCode', 'destinationAreaCode', 'routeStops', 'coveredCheckpointCodes', 'homeCityExemptCheckpoints', 'coveredLineIds', 'priceIon', 'paidCurrency', 'status', 'declineReason', 'creditLimitIon', 'trips', 'ticketsPerCycle', 'cadence', 'scheduleDay', 'durationMonths', 'totalTickets', 'ticketsUsed', 'durationDiscountPct', 'scheduleDiscountPct', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.kind in ['prepaid', 'postpaid', 'membership']
+        && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
+        && data.citizenDocId is string && data.citizenDocId.size() >= 3 && data.citizenDocId.size() <= 40
+        && data.citizenUsername is string && data.citizenUsername.size() >= 1 && data.citizenUsername.size() <= 40
+        && data.mode in ['train', 'highway', 'all']
+        && data.includesIntercity is bool
+        && isValidOptionalString(data, 'tier', 40)
+        && isValidOptionalString(data, 'laneCode', 32)
+        && isValidOptionalString(data, 'laneName', 60)
+        && isValidOptionalNumber(data, 'laneSurchargeIon')
+        && isValidOptionalString(data, 'originAreaCode', 40)
+        && isValidOptionalString(data, 'destinationAreaCode', 40)
+        && isValidBoundedList(data, 'routeStops', 30)
+        && isValidBoundedList(data, 'coveredCheckpointCodes', 40)
+        && isValidBoundedList(data, 'homeCityExemptCheckpoints', 20)
+        && isValidBoundedList(data, 'coveredLineIds', 40)
+        && data.priceIon is number && data.priceIon >= 0
+        && data.paidCurrency in ['MAT', 'EMR', 'POSTPAID']
+        && data.status in ['Pending', 'Active', 'Expired', 'Revoked', 'Declined', 'Suspended']
+        && isValidOptionalString(data, 'declineReason', 240)
+        && isValidOptionalNumber(data, 'creditLimitIon')
+        && isValidBoundedList(data, 'trips', 120)
+        && isValidOptionalNumber(data, 'ticketsPerCycle')
+        && isValidOptionalString(data, 'cadence', 30)
+        && isValidOptionalString(data, 'scheduleDay', 30)
+        && isValidOptionalNumber(data, 'durationMonths')
+        && isValidOptionalNumber(data, 'totalTickets')
+        && isValidOptionalNumber(data, 'ticketsUsed')
+        && isValidOptionalNumber(data, 'durationDiscountPct')
+        && isValidOptionalNumber(data, 'scheduleDiscountPct')
+        && data.madeByMark is string && data.madeByMark.size() >= 1 && data.madeByMark.size() <= 80
+        && data.approvedByMark is string && data.approvedByMark.size() >= 1 && data.approvedByMark.size() <= 80
+        && isValidApprovalStatus(data.approvalStatus)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffRecord(data) {
+      return data.keys().hasAll(['kind', 'docId', 'areaCode', 'code', 'name', 'officialMark', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['kind', 'docId', 'areaCode', 'code', 'name', 'officialMark', 'workerNumber', 'username', 'rank', 'buildingId', 'linkedCitizenDocId', 'roleId', 'assignedCheckpointCode', 'accessPin', 'instantApproval', 'handlesIntercity', 'ownerCitizenDocId', 'commissionRate', 'commissionEarnedIon', 'commissionPaidIon', 'sellers', 'active', 'createdAt', 'updatedAt'])
+        && data.kind in ['building', 'worker', 'shop']
+        && data.docId is string && data.docId.size() >= 2 && data.docId.size() <= 40
+        && data.areaCode is string && data.areaCode.size() >= 1 && data.areaCode.size() <= 40
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.officialMark is string && data.officialMark.size() >= 1 && data.officialMark.size() <= 80
+        && isValidOptionalNumber(data, 'workerNumber')
+        && isValidOptionalString(data, 'username', 40)
+        && isValidOptionalString(data, 'rank', 40)
+        && isValidOptionalString(data, 'buildingId', 128)
+        && isValidOptionalString(data, 'linkedCitizenDocId', 40)
+        && isValidOptionalString(data, 'roleId', 128)
+        && isValidOptionalString(data, 'assignedCheckpointCode', 40)
+        && isValidOptionalString(data, 'accessPin', 32)
+        && isValidOptionalBool(data, 'instantApproval')
+        && isValidOptionalBool(data, 'handlesIntercity')
+        && isValidOptionalString(data, 'ownerCitizenDocId', 40)
+        && isValidOptionalNumber(data, 'commissionRate')
+        && isValidOptionalNumber(data, 'commissionEarnedIon')
+        && isValidOptionalNumber(data, 'commissionPaidIon')
+        && isValidBoundedList(data, 'sellers', 30)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidApprovalRequest(data) {
+      return data.keys().hasAll(['docType', 'targetCollection', 'targetDocKey', 'targetDocId', 'summary', 'citizenDocId', 'amountIon', 'madeByMark', 'isAgentSubmission', 'requiredRank', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['docType', 'targetCollection', 'targetDocKey', 'targetDocId', 'summary', 'citizenDocId', 'amountIon', 'madeByMark', 'isAgentSubmission', 'shopId', 'requiredRank', 'status', 'approvedByMark', 'reviewNote', 'createdAt', 'updatedAt'])
+        && data.docType is string && data.docType.size() >= 2 && data.docType.size() <= 4
+        && data.targetCollection is string && data.targetCollection.size() >= 1 && data.targetCollection.size() <= 40
+        && data.targetDocKey is string && data.targetDocKey.size() >= 1 && data.targetDocKey.size() <= 128
+        && data.targetDocId is string && data.targetDocId.size() >= 2 && data.targetDocId.size() <= 40
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240
+        && data.citizenDocId is string && data.citizenDocId.size() >= 3 && data.citizenDocId.size() <= 40
+        && data.amountIon is number && data.amountIon >= 0
+        && data.madeByMark is string && data.madeByMark.size() >= 1 && data.madeByMark.size() <= 80
+        && data.isAgentSubmission is bool
+        && isValidOptionalString(data, 'shopId', 128)
+        && data.requiredRank in ['Gov Worker', 'Official Gov']
+        && data.status in ['Pending', 'Approved', 'Declined']
+        && isValidOptionalString(data, 'approvedByMark', 80)
+        && isValidOptionalString(data, 'reviewNote', 240)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFinanceRecord(data) {
+      return data.keys().hasAll(['kind', 'docId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['kind', 'docId', 'citizenDocId', 'emeraldBalance', 'matVaultIon', 'transactions', 'category', 'linkedPlotDocId', 'amountIon', 'status', 'paidCurrency', 'checkpointCode', 'lane', 'workerUsername', 'workerMark', 'travelerUsername', 'passCode', 'fromArea', 'toArea', 'verdict', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.kind in ['bank', 'tax', 'scan']
+        && data.docId is string && data.docId.size() >= 2 && data.docId.size() <= 40
+        && isValidOptionalString(data, 'citizenDocId', 40)
+        && isValidOptionalNumber(data, 'emeraldBalance')
+        && isValidOptionalNumber(data, 'matVaultIon')
+        && isValidBoundedList(data, 'transactions', 120)
+        && isValidOptionalString(data, 'category', 40)
+        && isValidOptionalString(data, 'linkedPlotDocId', 40)
+        && isValidOptionalNumber(data, 'amountIon')
+        && isValidOptionalString(data, 'status', 40)
+        && isValidOptionalString(data, 'paidCurrency', 20)
+        && isValidOptionalString(data, 'checkpointCode', 40)
+        && isValidOptionalString(data, 'lane', 60)
+        && isValidOptionalString(data, 'workerUsername', 40)
+        && isValidOptionalString(data, 'workerMark', 80)
+        && isValidOptionalString(data, 'travelerUsername', 40)
+        && isValidOptionalString(data, 'passCode', 40)
+        && isValidOptionalString(data, 'fromArea', 40)
+        && isValidOptionalString(data, 'toArea', 40)
+        && isValidOptionalString(data, 'verdict', 160)
+        && isValidOptionalString(data, 'madeByMark', 80)
+        && isValidOptionalString(data, 'approvedByMark', 80)
+        && isValidOptionalString(data, 'approvalStatus', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Root Registry & Master Gate Members
+    // -------------------------------------------------------------------------
+    match /registries/{registryId} {
+      allow get: if isSignedIn() && isValidId(registryId) && (
+        existing().openAccess == true || existing().ownerId == request.auth.uid || isRegistryMember(registryId) || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.openAccess == true || resource.data.ownerId == request.auth.uid || isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(registryId)
+        && isValidRegistry(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(registryId)
+        && isValidRegistry(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isRegistryOwner(registryId) ||
+          (isRegistryMember(registryId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'emrPerIon', 'seeded', 'tierConfigs', 'discountConfig', 'updatedAt']))
+        );
+      allow delete: if isRegistryOwner(registryId) && isValidId(registryId);
+
+      match /members/{memberUid} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(memberUid) && (
+          request.auth.uid == memberUid || isRegistryMember(registryId) || isAdmin()
+        );
+        allow list: if isSignedIn() && (
+          isRegistryMember(registryId) || isAdmin()
+        );
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(memberUid)
+          && isValidMember(incoming())
+          && incoming().uid == memberUid
+          && incoming().joinedAt == request.time
+          && (
+            (isRegistryOwner(registryId)) ||
+            (
+              memberUid == request.auth.uid
+              && incoming().role == 'editor'
+              && get(/databases/$(database)/documents/registries/$(registryId)).data.openAccess == true
+            )
+          );
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(memberUid)
+          && isValidMember(incoming())
+          && incoming().uid == existing().uid
+          && incoming().joinedAt == existing().joinedAt
+          && (
+            isRegistryOwner(registryId) ||
+            (
+              memberUid == request.auth.uid
+              && incoming().role == existing().role
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'linkedCzDocId'])
+            )
+          );
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(memberUid) && (
+          isRegistryOwner(registryId) || memberUid == request.auth.uid
+        );
+      }
+
+      match /roles/{roleId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(roleId) && (isRegistryMember(registryId) || isAdmin());
+        allow list: if isSignedIn() && (isRegistryMember(registryId) || isAdmin());
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(roleId)
+          && isValidRole(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isRegistryMember(registryId) || isAdmin());
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(roleId)
+          && isValidRole(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'description', 'allowedTools', 'allowedCheckpointCodes', 'allowedLaneCodes', 'canApproveGovWorker', 'canApproveOfficialGov', 'canDeleteOrTransfer', 'instantApproval', 'updatedAt'])
+          && (isRegistryMember(registryId) || isAdmin());
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(roleId) && (isRegistryMember(registryId) || isAdmin());
+      }
+
+      match /territories/{territoryId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(territoryId) && (isRegistryMember(registryId) || isAdmin());
+        allow list: if isSignedIn() && (isRegistryMember(registryId) || isAdmin());
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(territoryId)
+          && isValidTerritory(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isRegistryMember(registryId) || isAdmin());
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(territoryId)
+          && isValidTerritory(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'fullCode', 'name', 'parentId', 'parentCode', 'notes', 'updatedAt'])
+          && (isRegistryMember(registryId) || isAdmin());
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(territoryId) && (isRegistryMember(registryId) || isAdmin());
+      }
+
+      match /citizens/{citizenId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(citizenId) && (isRegistryMember(registryId) || isAdmin());
+        allow list: if isSignedIn() && (isRegistryMember(registryId) || isAdmin());
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(citizenId)
+          && isValidCitizen(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isRegistryMember(registryId) || isAdmin());
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(citizenId)
+          && isValidCitizen(incoming())
+          && incoming().docId == existing().docId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'agentAccessCode', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'updatedAt'])
+          && (isRegistryMember(registryId) || isAdmin());
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(citizenId) && (isRegistryMember(registryId) || isAdmin());
+      }
+
+      match /plots/{plotId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(plotId) && (isRegistryMember(registryId) || isAdmin());
+        allow list: if isSignedIn() && (isRegistryMember(registryId) || isAdmin());
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(plotId)
+          && isValidPlot(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isRegistryMember(registryId) || isAdmin());
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(plotId)
+          && isValidPlot(incoming())
+          && incoming().docId == existing().docId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['citizenDocId', 'areaCode', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon', 'approvedByMark', 'approvalStatus', 'updatedAt'])
+          && (isRegistryMember(registryId) || isAdmin());
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(plotId) && (isRegistryMember(registryId) || isAdmin());
+      }
+
+      match /stations/{stationId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(stationId) && (isRegistryMember(registryId) || isAdmin());
+        allow list: if isSignedIn() && (isRegistryMember(registryId) || isAdmin());
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(stationId)
+          && isValidStation(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isRegistryMember(registryId) || isAdmin());
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(stationId)
+          && isValidStation(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'areaCode', 'tiersServed', 'transferStationIds', 'accessMode', 'updatedAt'])
+          && (isRegistryMember(registryId) || isAdmin());
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(stationId) && (isRegistryMember(registryId) || isAdmin());
+      }
+
+      match /railLines/{lineId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(lineId) && (isRegistryMember(registryId) || isAdmin());
+        allow list: if isSignedIn() && (isRegistryMember(registryId) || isAdmin());
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(lineId)
+          && isValidRailLine(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isRegistryMember(registryId) || isAdmin());
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(lineId)
+          && isValidRailLine(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'tier', 'status', 'stationIds', 'governingBody', 'entryTierPrices', 'updatedAt'])
+          && (isRegistryMember(registryId) || isAdmin());
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(lineId) && (isRegistryMember(registryId) || isAdmin());
+      }
+
+      match /highways/{highwayId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(highwayId) && (isRegistryMember(registryId) || isAdmin());
+        allow list: if isSignedIn() && (isRegistryMember(registryId) || isAdmin());
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(highwayId)
+          && isValidHighway(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isRegistryMember(registryId) || isAdmin());
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(highwayId)
+          && isValidHighway(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'tier', 'governingBody', 'orderedStops', 'checkpoints', 'lanes', 'updatedAt'])
+          && (isRegistryMember(registryId) || isAdmin());
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(highwayId) && (isRegistryMember(registryId) || isAdmin());
+      }
+
+      match /passes/{passId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(passId) && (isRegistryMember(registryId) || isAdmin());
+        allow list: if isSignedIn() && (isRegistryMember(registryId) || isAdmin());
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(passId)
+          && isValidTransitPass(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isRegistryMember(registryId) || isAdmin());
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(passId)
+          && isValidTransitPass(incoming())
+          && incoming().docId == existing().docId
+          && incoming().kind == existing().kind
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'declineReason', 'creditLimitIon', 'trips', 'ticketsUsed', 'approvedByMark', 'approvalStatus', 'updatedAt'])
+          && (isRegistryMember(registryId) || isAdmin());
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(passId) && (isRegistryMember(registryId) || isAdmin());
+      }
+
+      match /staff/{staffId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(staffId) && (isRegistryMember(registryId) || isAdmin());
+        allow list: if isSignedIn() && (isRegistryMember(registryId) || isAdmin());
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(staffId)
+          && isValidStaffRecord(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isRegistryMember(registryId) || isAdmin());
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(staffId)
+          && isValidStaffRecord(incoming())
+          && incoming().docId == existing().docId
+          && incoming().kind == existing().kind
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['areaCode', 'code', 'name', 'officialMark', 'workerNumber', 'username', 'rank', 'buildingId', 'linkedCitizenDocId', 'roleId', 'assignedCheckpointCode', 'accessPin', 'instantApproval', 'handlesIntercity', 'ownerCitizenDocId', 'commissionRate', 'commissionEarnedIon', 'commissionPaidIon', 'sellers', 'active', 'updatedAt'])
+          && (isRegistryMember(registryId) || isAdmin());
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(staffId) && (isRegistryMember(registryId) || isAdmin());
+      }
+
+      match /approvals/{approvalId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(approvalId) && (isRegistryMember(registryId) || isAdmin());
+        allow list: if isSignedIn() && (isRegistryMember(registryId) || isAdmin());
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(approvalId)
+          && isValidApprovalRequest(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isRegistryMember(registryId) || isAdmin());
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(approvalId)
+          && isValidApprovalRequest(incoming())
+          && incoming().madeByMark == existing().madeByMark
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (
+              existing().status == 'Pending'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByMark', 'reviewNote', 'updatedAt'])
+              && isRegistryMember(registryId)
+            )
+          );
+        allow delete: if isRegistryOwner(registryId) && isValidId(registryId) && isValidId(approvalId);
+      }
+
+      match /finance/{financeId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(financeId) && (isRegistryMember(registryId) || isAdmin());
+        allow list: if isSignedIn() && (isRegistryMember(registryId) || isAdmin());
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(financeId)
+          && isValidFinanceRecord(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isRegistryMember(registryId) || isAdmin());
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(financeId)
+          && isValidFinanceRecord(incoming())
+          && incoming().docId == existing().docId
+          && incoming().kind == existing().kind
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['emeraldBalance', 'matVaultIon', 'transactions', 'status', 'paidCurrency', 'amountIon', 'approvedByMark', 'approvalStatus', 'updatedAt'])
+          && (isRegistryMember(registryId) || isAdmin());
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(financeId) && (isRegistryMember(registryId) || isAdmin());
+      }
+    }
+  }
+}

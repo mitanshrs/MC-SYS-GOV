@@ -1,0 +1,884 @@
+import React, { useMemo, useState } from 'react';
+import { CalendarClock, CreditCard, Ticket, Wallet } from 'lucide-react';
+import { useCivic } from '../context/CivicContext';
+import {
+  calculateMembershipQuote,
+  DEFAULT_HIGHWAY_LANES,
+  findHighwayRoute,
+  findTrainRoute,
+  getHighwayLanes,
+} from '../lib/transit';
+import { generateDocId, ionToEmr } from '../lib/currency';
+import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
+import { DEFAULT_DISCOUNT_CONFIG } from '../lib/seedData';
+import { TransitPass } from '../types/civic';
+import { CitizenCodeInput } from './CitizenCodeInput';
+import { FindBar } from './FindBar';
+
+export function PassesPostpaidMembershipView({
+  scopedCitizenDocId,
+  readOnly = false,
+}: {
+  scopedCitizenDocId?: string;
+  readOnly?: boolean;
+}) {
+  const {
+    registry,
+    territories,
+    citizens,
+    stations,
+    railLines,
+    highways,
+    passes,
+    bankAccounts,
+    operatorSession,
+    upsertDoc,
+    notify,
+  } = useCivic();
+
+  const emrPerIon = registry?.emrPerIon ?? 1;
+  const discountConfig = registry?.discountConfig || DEFAULT_DISCOUNT_CONFIG;
+  const areas = territories.filter((t) => t.kind === 'city' || t.kind === 'special');
+
+  const [tab, setTab] = useState<'prepaid' | 'postpaid' | 'membership'>('prepaid');
+
+  // Membership Builder State
+  const [mbCitizenDocId, setMbCitizenDocId] = useState(scopedCitizenDocId || '');
+  const [mbAgentAuthorized, setMbAgentAuthorized] = useState(true);
+  const [mbMode, setMbMode] = useState<'highway' | 'train'>('highway');
+  const [mbLaneCode, setMbLaneCode] = useState('STD');
+  const [mbOrigin, setMbOrigin] = useState('MC-03');
+  const [mbDest, setMbDest] = useState('MC-01');
+  const [mbTicketsPerCycle, setMbTicketsPerCycle] = useState(2);
+  const [mbCadence, setMbCadence] = useState<'Daily' | 'Weekly' | 'Bi-Weekly' | 'Monthly'>('Weekly');
+  const [mbDay, setMbDay] = useState('Sunday');
+  const [mbDurationMonths, setMbDurationMonths] = useState(2);
+  const [mbCurrency, setMbCurrency] = useState<'EMR' | 'MAT'>('EMR');
+
+  // Postpaid Enroll State
+  const [ppCitizenDocId, setPpCitizenDocId] = useState(scopedCitizenDocId || '');
+  const [ppAgentAuthorized, setPpAgentAuthorized] = useState(true);
+  const [ppCreditLimit, setPpCreditLimit] = useState(2000);
+
+  const [passFind, setPassFind] = useState('');
+
+  const visiblePasses = scopedCitizenDocId
+    ? passes.filter((p) => p.citizenDocId === scopedCitizenDocId)
+    : passes;
+
+  const prepaidList = visiblePasses.filter((p) => p.kind === 'prepaid');
+  const postpaidList = visiblePasses.filter((p) => p.kind === 'postpaid');
+  const membershipList = visiblePasses.filter((p) => p.kind === 'membership');
+
+  const matchesPassQuery = (p: TransitPass, rawQuery: string) => {
+    const q = rawQuery.trim().toLowerCase();
+    if (!q) return true;
+    return [
+      p.docId,
+      p.citizenDocId,
+      p.citizenUsername,
+      p.mode,
+      p.tier || '',
+      p.laneCode || '',
+      p.laneName || '',
+      p.originAreaCode || '',
+      p.destinationAreaCode || '',
+      (p.coveredCheckpointCodes || []).join(' '),
+      (p.homeCityExemptCheckpoints || []).join(' '),
+      p.status,
+      p.cadence || '',
+      p.scheduleDay || '',
+      p.madeByMark,
+      p.approvedByMark,
+      ...(p.trips || []).flatMap((t) => [t.checkpointCode, t.fromArea, t.toArea, t.workerUsername, t.workerMark]),
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(q);
+  };
+
+  const filteredPrepaid = useMemo(
+    () => prepaidList.filter((p) => matchesPassQuery(p, passFind)),
+    [prepaidList, passFind]
+  );
+  const filteredPostpaid = useMemo(
+    () => postpaidList.filter((p) => matchesPassQuery(p, passFind)),
+    [postpaidList, passFind]
+  );
+  const filteredMemberships = useMemo(
+    () => membershipList.filter((p) => matchesPassQuery(p, passFind)),
+    [membershipList, passFind]
+  );
+
+  const mbCitizen = citizens.find((c) => c.docId === (scopedCitizenDocId || mbCitizenDocId));
+
+  const routeSingleTrip = useMemo(() => {
+    if (mbMode === 'highway') {
+      const r = findHighwayRoute(mbOrigin, mbDest, highways, mbCitizen, mbLaneCode);
+      return {
+        ion: r.found ? r.totalIon : 10,
+        checkpoints: r.checkpoints.map((c) => c.code),
+        stops: r.visitedAreas,
+        exemptCheckpoints: r.homeCityExemptCheckpoints,
+        lane: r.selectedLane,
+        availableLanes: r.highway ? getHighwayLanes(r.highway) : DEFAULT_HIGHWAY_LANES,
+        lines: [] as string[],
+      };
+    }
+    const r = findTrainRoute(mbOrigin, mbDest, stations, railLines, registry?.tierConfigs || [], mbCitizen);
+    return {
+      ion: r.found ? r.totalIon : 15,
+      checkpoints: [] as string[],
+      stops: r.visitedAreas,
+      exemptCheckpoints: [] as string[],
+      lane: DEFAULT_HIGHWAY_LANES[0],
+      availableLanes: DEFAULT_HIGHWAY_LANES,
+      lines: r.coveredLineIds,
+    };
+  }, [mbMode, mbOrigin, mbDest, mbLaneCode, mbCitizen, highways, stations, railLines, registry?.tierConfigs]);
+
+  const mbQuote = useMemo(
+    () =>
+      calculateMembershipQuote(
+        routeSingleTrip.ion,
+        mbTicketsPerCycle,
+        mbCadence,
+        mbDurationMonths,
+        discountConfig
+      ),
+    [routeSingleTrip.ion, mbTicketsPerCycle, mbCadence, mbDurationMonths, discountConfig]
+  );
+
+  const handleCreateMembership = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cz = citizens.find((c) => c.docId === (scopedCitizenDocId || mbCitizenDocId));
+    if (!cz) {
+      notify('Enter a valid Citizen CZ ID or exact MC username.', 'error');
+      return;
+    }
+    if (!scopedCitizenDocId && operatorSession?.type === 'agent' && !mbAgentAuthorized) {
+      notify('Enter the citizen’s Fixed Agent Access Code to issue a membership under this CZ.', 'error');
+      return;
+    }
+    if (cz.bannedCityCodes.includes(mbDest)) {
+      notify(`DECLINED — ${cz.username} is barred from entering ${mbDest}.`, 'error');
+      return;
+    }
+
+    const docId = generateDocId('MB', mbOrigin);
+    const id = `ps_${Date.now()}`;
+    const isAgent = operatorSession?.type === 'agent';
+    const isInstant = Boolean(operatorSession?.instantApproval && operatorSession.handlesIntercity);
+    const madeByMark = operatorSession?.officialMark || `SELF-${cz.docId}`;
+    const approvalStatus = isInstant ? 'Approved' : 'Pending_Official_Gov';
+    const approvedByMark = isInstant ? operatorSession!.officialMark : 'Pending Official Gov';
+
+    await upsertDoc(
+      'passes',
+      id,
+      {
+        kind: 'membership',
+        docId,
+        citizenDocId: cz.docId,
+        citizenUsername: cz.username,
+        mode: mbMode,
+        includesIntercity: mbOrigin !== mbDest,
+        tier: 'Recurring Membership',
+        laneCode: mbMode === 'highway' ? routeSingleTrip.lane.code : undefined,
+        laneName: mbMode === 'highway' ? routeSingleTrip.lane.name : undefined,
+        laneSurchargeIon: mbMode === 'highway' ? routeSingleTrip.lane.surchargeIon : undefined,
+        originAreaCode: mbOrigin,
+        destinationAreaCode: mbDest,
+        routeStops: routeSingleTrip.stops,
+        coveredCheckpointCodes: routeSingleTrip.checkpoints,
+        homeCityExemptCheckpoints: routeSingleTrip.exemptCheckpoints,
+        coveredLineIds: routeSingleTrip.lines,
+        priceIon: mbQuote.finalPriceIon,
+        paidCurrency: mbCurrency,
+        status: isInstant ? 'Active' : 'Pending',
+        ticketsPerCycle: mbTicketsPerCycle,
+        cadence: mbCadence,
+        scheduleDay: mbCadence === 'Weekly' ? mbDay : undefined,
+        durationMonths: mbDurationMonths,
+        totalTickets: mbQuote.totalTickets,
+        ticketsUsed: 0,
+        durationDiscountPct: mbQuote.durationDiscountPct,
+        scheduleDiscountPct: mbQuote.scheduleDiscountPct,
+        madeByMark,
+        approvedByMark,
+        approvalStatus,
+      },
+      true
+    );
+
+    if (!isInstant) {
+      await upsertDoc(
+        'approvals',
+        `apr_${Date.now()}`,
+        {
+          docType: 'MB',
+          targetCollection: 'passes',
+          targetDocKey: id,
+          targetDocId: docId,
+          summary: `Membership: ${mbTicketsPerCycle} tickets every ${mbCadence === 'Weekly' ? mbDay : mbCadence} for ${mbDurationMonths}mo (${mbOrigin}→${mbDest} ${mbMode === 'highway' ? routeSingleTrip.lane.name : 'train'})`,
+          citizenDocId: cz.docId,
+          amountIon: mbQuote.finalPriceIon,
+          madeByMark,
+          isAgentSubmission: Boolean(isAgent),
+          shopId: operatorSession?.shopId,
+          requiredRank: 'Official Gov',
+          status: 'Pending',
+        },
+        true
+      );
+    }
+
+    notify(`Membership ${docId} created (${mbQuote.totalDiscountPct}% discount applied)`, 'success');
+  };
+
+  const handleEnrollPostpaid = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cz = citizens.find((c) => c.docId === (scopedCitizenDocId || ppCitizenDocId));
+    if (!cz) {
+      notify('Enter a valid Citizen CZ ID or exact MC username.', 'error');
+      return;
+    }
+    if (!scopedCitizenDocId && operatorSession?.type === 'agent' && !ppAgentAuthorized) {
+      notify('Enter the citizen’s Fixed Agent Access Code before enrolling Postpaid.', 'error');
+      return;
+    }
+    const existing = passes.find((p) => p.kind === 'postpaid' && p.citizenDocId === cz.docId);
+    if (existing) {
+      notify(`${cz.username} already holds Postpaid Account ${existing.docId}.`, 'info');
+      return;
+    }
+
+    const docId = generateDocId('PP', 'FED');
+    const id = `ps_${Date.now()}`;
+    const isAgent = operatorSession?.type === 'agent';
+    const isInstant = Boolean(operatorSession?.instantApproval);
+    const madeByMark = operatorSession?.officialMark || `SELF-${cz.docId}`;
+    const approvalStatus = isInstant ? 'Approved' : 'Pending_Gov_Worker';
+    const approvedByMark = isInstant ? operatorSession!.officialMark : 'Pending Gov Worker';
+
+    await upsertDoc(
+      'passes',
+      id,
+      {
+        kind: 'postpaid',
+        docId,
+        citizenDocId: cz.docId,
+        citizenUsername: cz.username,
+        mode: 'all',
+        includesIntercity: true,
+        tier: 'All Network Tiers',
+        originAreaCode: 'ANY',
+        destinationAreaCode: 'ANY',
+        coveredCheckpointCodes: [],
+        coveredLineIds: [],
+        priceIon: 0,
+        paidCurrency: 'POSTPAID',
+        status: isInstant ? 'Active' : 'Pending',
+        creditLimitIon: Math.max(100, ppCreditLimit),
+        trips: [],
+        madeByMark,
+        approvedByMark,
+        approvalStatus,
+      },
+      true
+    );
+
+    if (!isInstant) {
+      await upsertDoc(
+        'approvals',
+        `apr_${Date.now()}`,
+        {
+          docType: 'PP',
+          targetCollection: 'passes',
+          targetDocKey: id,
+          targetDocId: docId,
+          summary: `Postpaid Travel-Anywhere Account (${ppCreditLimit} ION limit) for ${cz.username}`,
+          citizenDocId: cz.docId,
+          amountIon: 50,
+          madeByMark,
+          isAgentSubmission: Boolean(isAgent),
+          shopId: operatorSession?.shopId,
+          requiredRank: 'Gov Worker',
+          status: 'Pending',
+        },
+        true
+      );
+    }
+
+    notify(`Postpaid account ${docId} registered for ${cz.username}`, 'success');
+  };
+
+  const handleSettlePostpaid = async (pp: TransitPass, via: 'EMR' | 'MAT') => {
+    const unpaidIon = (pp.trips || [])
+      .filter((t) => !t.settled)
+      .reduce((s, t) => s + t.feeIon, 0);
+    if (unpaidIon <= 0) {
+      notify('No unpaid postpaid balance to settle.', 'info');
+      return;
+    }
+
+    const bank = bankAccounts.find((b) => b.citizenDocId === pp.citizenDocId);
+    if (via === 'EMR' && bank) {
+      const neededEmr = ionToEmr(unpaidIon, emrPerIon);
+      if ((bank.emeraldBalance ?? 0) < neededEmr) {
+        notify(`Insufficient Bank Emerald balance (${bank.emeraldBalance ?? 0} EMR < ${neededEmr} EMR).`, 'error');
+        return;
+      }
+      await upsertDoc(
+        'finance',
+        bank.id,
+        {
+          emeraldBalance: Number(((bank.emeraldBalance ?? 0) - neededEmr).toFixed(2)),
+          transactions: [
+            {
+              id: `tx_${Date.now()}`,
+              timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
+              type: 'PostpaidSettlement',
+              amountEmr: -neededEmr,
+              note: `Settled Postpaid Tab ${pp.docId}`,
+            },
+            ...(bank.transactions || []),
+          ].slice(0, 100),
+        },
+        false
+      );
+    } else if (via === 'MAT' && bank) {
+      if ((bank.matVaultIon ?? 0) < unpaidIon) {
+        notify(`Insufficient Mat Vault balance (${bank.matVaultIon ?? 0} ION < ${unpaidIon} ION).`, 'error');
+        return;
+      }
+      await upsertDoc(
+        'finance',
+        bank.id,
+        {
+          matVaultIon: (bank.matVaultIon ?? 0) - unpaidIon,
+          transactions: [
+            {
+              id: `tx_${Date.now()}`,
+              timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
+              type: 'PostpaidSettlement',
+              amountIon: -unpaidIon,
+              note: `Settled Postpaid Tab ${pp.docId} via Mat Vault`,
+            },
+            ...(bank.transactions || []),
+          ].slice(0, 100),
+        },
+        false
+      );
+    }
+
+    const settledTrips = (pp.trips || []).map((t) => ({ ...t, settled: true }));
+    await upsertDoc('passes', pp.id, { trips: settledTrips }, false);
+    notify(`Settled ${unpaidIon} ION postpaid balance for ${pp.docId}`, 'success');
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">
+            Passes (TR / HW / IC), Postpaid (PP) &amp; Memberships (MB)
+          </h2>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Prepaid tickets, travel-anywhere pay-later Postpaid tabs, and recurring scheduled Memberships.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
+          {(
+            [
+              ['prepaid', `Prepaid (${prepaidList.length})`],
+              ['postpaid', `Postpaid (${postpaidList.length})`],
+              ['membership', `Memberships (${membershipList.length})`],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => setTab(key)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                tab === key
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* PREPAID TAB */}
+      {tab === 'prepaid' && (
+        <div className="space-y-3">
+          <FindBar
+            value={passFind}
+            onChange={setPassFind}
+            placeholder="Find prepaid passes by TR/HW/IC ID, username, CZ, route, lane, checkpoint, or status..."
+            matchCount={filteredPrepaid.length}
+            totalCount={prepaidList.length}
+          />
+          {filteredPrepaid.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+              {passFind.trim()
+                ? 'No prepaid passes match your search.'
+                : readOnly
+                ? 'No prepaid passes on file. Visit a Government Doc Office or Authorized Agent Shop to purchase a TR, HW, or IC pass.'
+                : 'No prepaid passes found. Use Route & Fare Planner or Agent/Gov Desk to issue a TR, HW, or IC pass.'}
+            </div>
+          ) : (
+            filteredPrepaid.map((p) => (
+              <div key={p.id} className="bg-white border border-slate-200 rounded-xl p-5">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                      <Ticket className="w-4 h-4 text-blue-700" />
+                      <span className="font-mono font-semibold text-slate-900">{p.docId}</span>
+                      <span>·</span>
+                      <span>{p.mode === 'train' ? 'Train / Cart' : 'Walking Highway'}</span>
+                      {p.laneName && (
+                        <>
+                          <span>·</span>
+                          <span className="font-mono text-emerald-700 font-medium">{p.laneName}</span>
+                        </>
+                      )}
+                      {p.includesIntercity && (
+                        <>
+                          <span>·</span>
+                          <span className="text-blue-700 font-medium">Inter-City Included</span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-sm font-semibold text-slate-900 mt-1">
+                      {p.citizenUsername} ({p.citizenDocId}) — {p.originAreaCode} → {p.destinationAreaCode}
+                    </p>
+                    {p.coveredCheckpointCodes && p.coveredCheckpointCodes.length > 0 && (
+                      <p className="text-xs font-mono text-slate-500 mt-1">
+                        Checkpoints covered: {p.coveredCheckpointCodes.join(', ')}
+                        {p.homeCityExemptCheckpoints && p.homeCityExemptCheckpoints.length > 0 && (
+                          <span className="text-emerald-700">
+                            {' '}· Home Free: {p.homeCityExemptCheckpoints.join(', ')}
+                          </span>
+                        )}
+                      </p>
+                    )}
+                    {p.declineReason && (
+                      <p className="text-xs text-red-700 mt-1">Decline reason: {p.declineReason}</p>
+                    )}
+                  </div>
+                  <div className="text-right">
+                    <DualCurrencyDisplay ion={p.priceIon} emrPerIon={emrPerIon} />
+                    <p className="text-xs text-slate-500 mt-1">
+                      Paid via {p.paidCurrency} · Status:{' '}
+                      <strong className={p.status === 'Active' ? 'text-emerald-700' : p.status === 'Declined' ? 'text-red-700' : 'text-amber-700'}>
+                        {p.status}
+                      </strong>
+                    </p>
+                  </div>
+                </div>
+                <ProvenanceStamp
+                  madeByMark={p.madeByMark}
+                  approvedByMark={p.approvedByMark}
+                  approvalStatus={p.approvalStatus}
+                />
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* POSTPAID TAB */}
+      {tab === 'postpaid' && (
+        <div className="space-y-6">
+          {!readOnly ? (
+            <form
+              onSubmit={(e) => void handleEnrollPostpaid(e)}
+              className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+            >
+              {!scopedCitizenDocId && (
+                <CitizenCodeInput
+                  label="Enroll Citizen in Postpaid (Type CZ ID or Exact MC Username)"
+                  value={ppCitizenDocId}
+                  onChange={(czId, _cz, auth) => {
+                    setPpCitizenDocId(czId);
+                    setPpAgentAuthorized(auth);
+                  }}
+                />
+              )}
+              <div className="flex flex-wrap items-end gap-4">
+                <div className="w-44">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Credit Limit (ION)
+                  </label>
+                  <input
+                    type="number"
+                    min={100}
+                    value={ppCreditLimit}
+                    onChange={(e) => setPpCreditLimit(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={!scopedCitizenDocId && (!ppCitizenDocId || (operatorSession?.type === 'agent' && !ppAgentAuthorized))}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                >
+                  <CreditCard className="w-4 h-4" />
+                  <span>Enroll Postpaid (PP)</span>
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs text-slate-600">
+              View-only Postpaid ledger — visit a <strong>Government Doc Office</strong> or <strong>Authorized Agent Shop</strong> to enroll in Postpaid or settle unpaid balances.
+            </div>
+          )}
+
+          <FindBar
+            value={passFind}
+            onChange={setPassFind}
+            placeholder="Find postpaid accounts by PP ID, username, CZ, checkpoint trip, or worker mark..."
+            matchCount={filteredPostpaid.length}
+            totalCount={postpaidList.length}
+          />
+
+          {filteredPostpaid.length === 0 && (
+            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+              {passFind.trim()
+                ? 'No postpaid accounts match your search.'
+                : 'No postpaid accounts enrolled yet.'}
+            </div>
+          )}
+
+          {filteredPostpaid.map((pp) => {
+            const unpaidTrips = (pp.trips || []).filter((t) => !t.settled);
+            const unpaidIon = unpaidTrips.reduce((s, t) => s + t.feeIon, 0);
+            return (
+              <div key={pp.id} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <p className="text-xs font-mono text-blue-700 font-semibold">
+                      {pp.docId} · Travel Anywhere Postpaid Account
+                    </p>
+                    <h3 className="text-base font-bold text-slate-900 mt-0.5">
+                      {pp.citizenUsername} ({pp.citizenDocId})
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
+                      Credit Limit: {(pp.creditLimitIon ?? 2000).toLocaleString()} ION · Status: {pp.status}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="text-right">
+                      <p className="text-[11px] text-slate-500">Unpaid Balance</p>
+                      <DualCurrencyDisplay ion={unpaidIon} emrPerIon={emrPerIon} />
+                    </div>
+                    {!readOnly && unpaidIon > 0 && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleSettlePostpaid(pp, 'EMR')}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
+                        >
+                          <Wallet className="w-3.5 h-3.5" />
+                          <span>Settle via Bank EMR</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleSettlePostpaid(pp, 'MAT')}
+                          className="px-3 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer whitespace-nowrap"
+                        >
+                          Settle via Mat
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Checkpoint-logged Postpaid Trips */}
+                <div className="border border-slate-200 rounded-lg overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                      <tr>
+                        <th className="py-2 px-3">Date / Time</th>
+                        <th className="py-2 px-3">Checkpoint</th>
+                        <th className="py-2 px-3">Route</th>
+                        <th className="py-2 px-3">Logged By Worker</th>
+                        <th className="py-2 px-3 text-right">Fee</th>
+                        <th className="py-2 px-3 text-right">State</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                      {(pp.trips || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-4 px-3 text-center font-sans text-slate-400">
+                            No passages logged yet. Checkpoint workers log postpaid passages from the VIP Checking Lane.
+                          </td>
+                        </tr>
+                      ) : (
+                        (pp.trips || []).map((t) => (
+                          <tr key={t.id}>
+                            <td className="py-2 px-3 text-slate-600">{t.timestamp}</td>
+                            <td className="py-2 px-3 font-medium text-slate-900">{t.checkpointCode}</td>
+                            <td className="py-2 px-3 text-slate-700">
+                              {t.fromArea} → {t.toArea}
+                            </td>
+                            <td className="py-2 px-3 text-slate-600">
+                              {t.workerUsername} ({t.workerMark})
+                            </td>
+                            <td className="py-2 px-3 text-right">
+                              <DualCurrencyDisplay compact ion={t.feeIon} emrPerIon={emrPerIon} />
+                            </td>
+                            <td className={`py-2 px-3 text-right font-sans font-medium ${t.settled ? 'text-emerald-700' : 'text-amber-700'}`}>
+                              {t.settled ? 'Settled' : 'Unpaid'}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <ProvenanceStamp
+                  madeByMark={pp.madeByMark}
+                  approvedByMark={pp.approvedByMark}
+                  approvalStatus={pp.approvalStatus}
+                />
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* MEMBERSHIP TAB */}
+      {tab === 'membership' && (
+        <div className="space-y-6">
+          {!readOnly ? (
+          <form
+            onSubmit={(e) => void handleCreateMembership(e)}
+            className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+          >
+            <div className="flex items-center gap-2">
+              <CalendarClock className="w-4 h-4 text-blue-700" />
+              <h3 className="text-sm font-semibold text-slate-900">
+                Configure Recurring Ticket Membership (Dynamic Duration + Schedule Discount)
+              </h3>
+            </div>
+
+            {!scopedCitizenDocId && (
+              <CitizenCodeInput
+                label="Citizen CZ ID or Exact MC Username"
+                value={mbCitizenDocId}
+                onChange={(czId, _cz, auth) => {
+                  setMbCitizenDocId(czId);
+                  setMbAgentAuthorized(auth);
+                }}
+              />
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div>
+                <label className="block text-xs text-slate-700 mb-1">Mode</label>
+                <select
+                  value={mbMode}
+                  onChange={(e) => setMbMode(e.target.value as 'highway' | 'train')}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="highway">Walking Highway</option>
+                  <option value="train">Train / Personal Cart</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-700 mb-1">From Area</label>
+                <select
+                  value={mbOrigin}
+                  onChange={(e) => setMbOrigin(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                >
+                  {areas.map((a) => (
+                    <option key={a.id} value={a.fullCode}>
+                      {a.fullCode}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-700 mb-1">To Destination</label>
+                <select
+                  value={mbDest}
+                  onChange={(e) => setMbDest(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                >
+                  {areas.map((a) => (
+                    <option key={a.id} value={a.fullCode}>
+                      {a.fullCode}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-700 mb-1">Highway Lane</label>
+                <select
+                  value={mbLaneCode}
+                  onChange={(e) => setMbLaneCode(e.target.value)}
+                  disabled={mbMode !== 'highway'}
+                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg disabled:opacity-50"
+                >
+                  {routeSingleTrip.availableLanes.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.name} ({l.citizenHomeFree ? '0 ION' : `+${l.surchargeIon} ION`})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+              <div>
+                <label className="block text-xs text-slate-700 mb-1">Tickets per Cycle</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={mbTicketsPerCycle}
+                  onChange={(e) => setMbTicketsPerCycle(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-700 mb-1">Every (Cadence)</label>
+                <select
+                  value={mbCadence}
+                  onChange={(e) => setMbCadence(e.target.value as 'Daily' | 'Weekly' | 'Bi-Weekly' | 'Monthly')}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="Daily">Daily</option>
+                  <option value="Weekly">Weekly (Day)</option>
+                  <option value="Bi-Weekly">Bi-Weekly</option>
+                  <option value="Monthly">Monthly</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-700 mb-1">Ticket Day</label>
+                <select
+                  value={mbDay}
+                  onChange={(e) => setMbDay(e.target.value)}
+                  disabled={mbCadence !== 'Weekly'}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg disabled:opacity-50"
+                >
+                  {['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map(
+                    (d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    )
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-700 mb-1">Duration (Months)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={12}
+                  value={mbDurationMonths}
+                  onChange={(e) => setMbDurationMonths(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-700 mb-1">Pay Currency</label>
+                <select
+                  value={mbCurrency}
+                  onChange={(e) => setMbCurrency(e.target.value as 'EMR' | 'MAT')}
+                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="EMR">EMR (Bank)</option>
+                  <option value="MAT">Mat Currency</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Live Dynamic Discount Quote */}
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1 text-xs">
+                <p className="font-semibold text-slate-900">
+                  Plan Summary: {mbTicketsPerCycle} ticket(s) every{' '}
+                  {mbCadence === 'Weekly' ? mbDay : mbCadence} for {mbDurationMonths} month(s) ({mbOrigin} → {mbDest} via {mbMode === 'highway' ? routeSingleTrip.lane.name : 'Train'})
+                </p>
+                <p className="font-mono text-slate-600 tabular-nums">
+                  Single Trip: {routeSingleTrip.ion} ION · Total Tickets: {mbQuote.totalTickets} · Duration Discount: {mbQuote.durationDiscountPct}% + Schedule/Volume: {mbQuote.scheduleDiscountPct}% ={' '}
+                  <strong className="text-emerald-700">{mbQuote.totalDiscountPct}% OFF</strong> (Save {mbQuote.savingsIon} ION)
+                </p>
+              </div>
+              <div className="flex items-center gap-4">
+                <DualCurrencyDisplay ion={mbQuote.finalPriceIon} emrPerIon={emrPerIon} />
+                <button
+                  type="submit"
+                  disabled={!scopedCitizenDocId && (!mbCitizenDocId || (operatorSession?.type === 'agent' && !mbAgentAuthorized))}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                >
+                  Issue Membership (MB)
+                </button>
+              </div>
+            </div>
+          </form>
+          ) : (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs text-slate-600">
+              View-only Membership list — visit a <strong>Government Doc Office</strong> or <strong>Authorized Agent Shop</strong> to set up a new recurring ticket membership.
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <FindBar
+              value={passFind}
+              onChange={setPassFind}
+              placeholder="Find memberships by MB ID, username, CZ, route, schedule day, lane, or mark..."
+              matchCount={filteredMemberships.length}
+              totalCount={membershipList.length}
+            />
+            {filteredMemberships.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+                {passFind.trim()
+                  ? 'No memberships match your search.'
+                  : 'No recurring memberships created yet.'}
+              </div>
+            ) : (
+              filteredMemberships.map((m) => (
+              <div key={m.id} className="bg-white border border-slate-200 rounded-xl p-5">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <p className="text-xs font-mono font-semibold text-blue-700">
+                      {m.docId} · {m.mode === 'train' ? 'Train' : 'Highway'} Membership
+                      {m.laneName && <span className="text-emerald-700"> · {m.laneName}</span>}
+                    </p>
+                    <p className="text-sm font-bold text-slate-900 mt-0.5">
+                      {m.citizenUsername} ({m.citizenDocId}) — {m.originAreaCode} → {m.destinationAreaCode}
+                    </p>
+                    <p className="text-xs text-slate-600 mt-1">
+                      {m.ticketsPerCycle} ticket(s) every {m.scheduleDay || m.cadence} for {m.durationMonths} month(s) · Used{' '}
+                      <strong className="font-mono text-slate-900">
+                        {m.ticketsUsed ?? 0} / {m.totalTickets ?? 0}
+                      </strong>{' '}
+                      tickets · Discount {(m.durationDiscountPct ?? 0) + (m.scheduleDiscountPct ?? 0)}%
+                    </p>
+                  </div>
+                  <DualCurrencyDisplay ion={m.priceIon} emrPerIon={emrPerIon} />
+                </div>
+                <ProvenanceStamp
+                  madeByMark={m.madeByMark}
+                  approvedByMark={m.approvedByMark}
+                  approvalStatus={m.approvalStatus}
+                />
+              </div>
+            ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

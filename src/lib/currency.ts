@@ -1,0 +1,120 @@
+export interface MatBreakdown {
+  net: number;
+  dia: number;
+  gol: number;
+  ion: number;
+}
+
+/**
+ * 1 NET = 10 DIA = 100 GOL = 1,000 ION
+ * 1 DIA = 10 GOL = 100 ION
+ * 1 GOL = 10 ION
+ */
+export function ionToMat(totalIon: number): MatBreakdown {
+  const safe = Math.max(0, Math.round(totalIon));
+  const net = Math.floor(safe / 1000);
+  const remNet = safe % 1000;
+  const dia = Math.floor(remNet / 100);
+  const remDia = remNet % 100;
+  const gol = Math.floor(remDia / 10);
+  const ion = remDia % 10;
+  return { net, dia, gol, ion };
+}
+
+export function matToIon(mat: Partial<MatBreakdown>): number {
+  return (
+    Math.max(0, Math.floor(mat.net || 0)) * 1000 +
+    Math.max(0, Math.floor(mat.dia || 0)) * 100 +
+    Math.max(0, Math.floor(mat.gol || 0)) * 10 +
+    Math.max(0, Math.floor(mat.ion || 0))
+  );
+}
+
+export function formatMat(totalIon: number): string {
+  const { net, dia, gol, ion } = ionToMat(totalIon);
+  const parts: string[] = [];
+  if (net > 0) parts.push(`${net} NET`);
+  if (dia > 0) parts.push(`${dia} DIA`);
+  if (gol > 0) parts.push(`${gol} GOL`);
+  if (ion > 0 || parts.length === 0) parts.push(`${ion} ION`);
+  return parts.join(' · ');
+}
+
+export function ionToEmr(totalIon: number, emrPerIon: number): number {
+  return Number((Math.max(0, totalIon) * emrPerIon).toFixed(2));
+}
+
+export function emrToIon(emr: number, emrPerIon: number): number {
+  if (emrPerIon <= 0) return 0;
+  return Math.round(Math.max(0, emr) / emrPerIon);
+}
+
+export function formatDualCurrency(totalIon: number, emrPerIon: number): string {
+  const emr = ionToEmr(totalIon, emrPerIon);
+  return `${formatMat(totalIon)} (${emr.toLocaleString()} EMR)`;
+}
+
+export function formatWorkerMark(
+  areaCode: string,
+  buildingCode: string,
+  workerNumber: number
+): string {
+  const padded = String(Math.max(1, Math.floor(workerNumber))).padStart(3, '0');
+  return `${areaCode.toUpperCase()}-GOV-${buildingCode.toUpperCase()}-${padded}`;
+}
+
+export function formatFieldWorkerId(
+  areaCode: string,
+  workerNumber: number
+): string {
+  const padded = String(Math.max(1, Math.floor(workerNumber))).padStart(5, '0');
+  return `WRK-${areaCode.toUpperCase()}-${padded}`;
+}
+
+export function normalizeStaffIdentifier(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/\s*\((\d+)\)\s*$/, '-$1')
+    .replace(/\s+/g, '');
+}
+
+export function formatBuildingPrefix(areaCode: string, buildingCode: string): string {
+  return `${areaCode.toUpperCase()}-GOV-${buildingCode.toUpperCase()}`;
+}
+
+export function formatSellerMark(
+  areaCode: string,
+  shopCode: string,
+  sellerNumber: string
+): string {
+  const cleanNum = sellerNumber.replace(/\D/g, '').padStart(2, '0');
+  return `${areaCode.toUpperCase()}-${shopCode.toUpperCase()}-${cleanNum}`;
+}
+
+export function generateDocId(prefix: string, scopeCode?: string): string {
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  if (scopeCode) {
+    const cleanScope = scopeCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6);
+    return `${prefix.toUpperCase()}-${cleanScope}-${rand}`;
+  }
+  return `${prefix.toUpperCase()}-${rand}`;
+}
+
+export function generateSetupCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const seg = (len: number) =>
+    Array.from({ length: len }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+  return `CZS-${seg(4)}-${seg(3)}`;
+}
+
+export function generateAgentAccessCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const seg = (len: number) =>
+    Array.from({ length: len }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+  return `AAC-${seg(4)}-${seg(3)}`;
+}
+
+export function sanitizeDocKey(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || `doc_${Date.now()}`;
+}

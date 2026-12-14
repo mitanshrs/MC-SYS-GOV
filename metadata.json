@@ -1,0 +1,6 @@
+{
+  "name": "Federal Civic Registry",
+  "description": "Minecraft governance, citizen ID (CZ), land plot coordinates, 4-tier train and highway transit, agent shops, postpaid, memberships, and civic banking portal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
