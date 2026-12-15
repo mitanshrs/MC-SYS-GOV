@@ -334,6 +334,8 @@ export interface BankTransaction {
     | 'CreditCardUPI'
     | 'CreditCardSpend'
     | 'CreditCardBill'
+    | 'MerchantSale'
+    | 'QuickPay'
     | 'BranchTransfer'
     | 'Exchange'
     | 'TaxPayment'
@@ -352,8 +354,17 @@ export interface BankTransaction {
 
 export interface FinanceRecord {
   id: string;
-  kind: 'bank' | 'branch' | 'tax' | 'scan' | 'card' | 'bank_request' | 'bank_alert';
-  docId: string; // BK-xxxx, BR-xxxx, TX-xxxx, SC-xxxx, CD-xxxx, BTR-xxxx, OTP-xxxx, ALR-xxxx
+  kind:
+    | 'bank'
+    | 'branch'
+    | 'tax'
+    | 'scan'
+    | 'card'
+    | 'bank_request'
+    | 'bank_alert'
+    | 'merchant'
+    | 'quick_pay';
+  docId: string; // BK-xxxx, BR-xxxx, TX-xxxx, SC-xxxx, CD-xxxx, BTR-xxxx, OTP-xxxx, ALR-xxxx, MR-xxxx, QP-xxxx
   citizenDocId?: string;
   // Branch & Multi-Account Banking fields
   branchCode?: string; // e.g. BR-MC01-MAIN
@@ -370,6 +381,7 @@ export interface FinanceRecord {
   usernameWithdrawLimitEmr?: number;
   appCodeWithdrawLimitEmr?: number;
   bigPaymentAlertEmr?: number;
+  upiPayLimitEmr?: number; // Max single UPI payment on Bank Account or RuPay Credit Card
   transactions?: BankTransaction[];
   // Card fields (kind === 'card')
   bankAccountId?: string;
@@ -381,10 +393,29 @@ export interface FinanceRecord {
   cardExpiry?: string;
   cardPinHash?: string; // Salted SHA-256 hash — required for Debit counter & Credit spend
   cardPinSet?: boolean;
-  cardWithdrawalLimitEmr?: number;
-  creditLimitEmr?: number;
+  cardWithdrawalLimitEmr?: number; // Debit: fixed max 2,000 EMR; Credit: max 30% of creditLimitEmr
+  transactionLimitEmr?: number; // Per-transaction card limit (Credit <= creditLimitEmr; Debit <= 5,000 EMR)
+  quickPayEnabled?: boolean; // Visa & Mastercard only, disabled by default
+  quickPayLimitEmr?: number; // Max 50% of transactionLimitEmr
+  creditLimitEmr?: number; // Bank-assigned Spending Limit (Credit cards only)
   creditUsedEmr?: number;
   upiCreditEnabled?: boolean;
+  // Merchant fields (kind === 'merchant')
+  businessName?: string;
+  businessCategory?: string;
+  businessUpiId?: string;
+  taxRatePct?: number;
+  totalSalesEmr?: number;
+  totalTaxAccruedEmr?: number;
+  totalTaxPaidEmr?: number;
+  // Quick Pay / Tap-to-Pay fields (kind === 'quick_pay')
+  cardId?: string;
+  quickPayCode?: string; // 6-8 digit tap-to-pay code
+  codeType?: 'OneTime' | 'Fixed';
+  maxAmountEmr?: number;
+  usesCount?: number;
+  lastUsedAt?: string;
+  lastMerchantName?: string;
   // Bank Request fields (kind === 'bank_request')
   requestType?: 'BranchTransfer' | 'WithdrawalCode';
   fromBranchCode?: string;
@@ -403,7 +434,7 @@ export interface FinanceRecord {
   amountEmr?: number;
   read?: boolean;
   // Tax fields
-  category?: 'Land' | 'Civic' | 'Transit';
+  category?: 'Land' | 'Civic' | 'Transit' | 'Business';
   linkedPlotDocId?: string;
   amountIon?: number;
   status?:
@@ -414,6 +445,9 @@ export interface FinanceRecord {
     | 'Active'
     | 'Pending'
     | 'Frozen'
+    | 'Suspended'
+    | 'Paused'
+    | 'Revoked'
     | 'Approved'
     | 'Declined'
     | 'Used'

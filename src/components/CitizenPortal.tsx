@@ -13,6 +13,7 @@ import {
   Menu,
   Route,
   ShieldCheck,
+  Store,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -22,12 +23,13 @@ import { PlotMapperView } from './PlotMapperView';
 import { RoutePlannerView } from './RoutePlannerView';
 import { PassesPostpaidMembershipView } from './PassesPostpaidMembershipView';
 import { CivicBankView } from './CivicBankView';
+import { MerchantHubView } from './MerchantHubView';
 import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { FindBar } from './FindBar';
 import { PWAInstallButton } from './InstallAppsHub';
 import { navigateToAppMode } from '../hooks/usePWAInstall';
 
-type CitizenTab = 'dossier' | 'routes' | 'plots' | 'passes' | 'bank' | 'requests_alerts';
+type CitizenTab = 'dossier' | 'routes' | 'plots' | 'passes' | 'bank' | 'merchant' | 'requests_alerts';
 
 export function CitizenPortal() {
   const {
@@ -145,6 +147,7 @@ export function CitizenPortal() {
     { id: 'plots', label: 'My Plots & Mapper', icon: Map },
     { id: 'passes', label: 'Passes, PP & Memberships', icon: CreditCard },
     { id: 'bank', label: 'Civic Bank, Cards & UPI', icon: Landmark },
+    { id: 'merchant', label: 'Merchant & Business POS', icon: Store },
     {
       id: 'requests_alerts',
       label: 'Requests & Alerts',
@@ -639,6 +642,9 @@ export function CitizenPortal() {
           )}
           {tab === 'bank' && (
             <CivicBankView scopedCitizenDocId={activeCitizen.docId} readOnly />
+          )}
+          {tab === 'merchant' && (
+            <MerchantHubView scopedCitizenDocId={activeCitizen.docId} />
           )}
           {tab === 'requests_alerts' && (
             <BankRequestsAlertsView scopedCitizenDocId={activeCitizen.docId} />

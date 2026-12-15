@@ -33,6 +33,24 @@ import {
   matToIon,
 } from '../lib/currency';
 import { formatUpiId, sanitizeUpiName, UPI_PROVIDERS, verifySecret } from '../lib/security';
+import {
+  CREDIT_WITHDRAWAL_MAX_PCT,
+  DEFAULT_BANK_UPI_PAY_LIMIT_EMR,
+  DEFAULT_DEBIT_TRANSACTION_LIMIT_EMR,
+  DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR,
+  MAX_APP_CODE_WITHDRAW_LIMIT_EMR,
+  MAX_BANK_UPI_PAY_LIMIT_EMR,
+  MAX_BIG_PAYMENT_ALERT_EMR,
+  MAX_CREDIT_SPENDING_LIMIT_EMR,
+  MAX_DEBIT_TRANSACTION_LIMIT_EMR,
+  MAX_DEBIT_WITHDRAWAL_LIMIT_EMR,
+  MAX_USERNAME_WITHDRAW_LIMIT_EMR,
+  MIN_CREDIT_SPENDING_LIMIT_EMR,
+  QPAY_MAX_PCT_OF_TX_LIMIT,
+  getBankAccountLimits,
+  getCardLimits,
+  isQuickPayNetworkEligible,
+} from '../lib/bankLimits';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
 import { BankAccountType, CardNetwork, CardType, FinanceRecord } from '../types/civic';
 import { CitizenCodeInput } from './CitizenCodeInput';
@@ -44,7 +62,7 @@ const ACCOUNT_TYPES: BankAccountType[] = ['Savings', 'Current', 'Business'];
 const CARD_NETWORKS: CardNetwork[] = ['RuPay', 'Visa', 'Mastercard'];
 
 const DEFAULT_USERNAME_LIMIT = 250;
-const DEFAULT_APP_CODE_LIMIT = 2000;
+const DEFAULT_APP_CODE_LIMIT = 1500;
 const DEFAULT_BIG_ALERT_LIMIT = 500;
 
 export function CivicBankView({
@@ -177,6 +195,11 @@ export function CivicBankView({
     [activeBankCards]
   );
 
+  const activeCreditCards = useMemo(
+    () => activeBankCards.filter((c) => c.cardType === 'Credit' && c.status !== 'Frozen'),
+    [activeBankCards]
+  );
+
   const citizenRuPayCreditCards = useMemo(() => {
     const czId = activeBank?.citizenDocId || targetCitizenDocId;
     if (!czId) return [];
@@ -231,19 +254,31 @@ export function CivicBankView({
   const [showLimitsPanel, setShowLimitsPanel] = useState(false);
   const [limitUsernameEmr, setLimitUsernameEmr] = useState(DEFAULT_USERNAME_LIMIT);
   const [limitAppCodeEmr, setLimitAppCodeEmr] = useState(DEFAULT_APP_CODE_LIMIT);
+  const [limitUpiPayEmr, setLimitUpiPayEmr] = useState(DEFAULT_BANK_UPI_PAY_LIMIT_EMR);
   const [limitBigAlertEmr, setLimitBigAlertEmr] = useState(DEFAULT_BIG_ALERT_LIMIT);
 
   useEffect(() => {
     if (activeBank) {
-      setLimitUsernameEmr(activeBank.usernameWithdrawLimitEmr ?? DEFAULT_USERNAME_LIMIT);
-      setLimitAppCodeEmr(activeBank.appCodeWithdrawLimitEmr ?? DEFAULT_APP_CODE_LIMIT);
-      setLimitBigAlertEmr(activeBank.bigPaymentAlertEmr ?? DEFAULT_BIG_ALERT_LIMIT);
+      const lim = getBankAccountLimits(activeBank);
+      setLimitUsernameEmr(lim.usernameWithdrawLimitEmr);
+      setLimitAppCodeEmr(lim.appCodeWithdrawLimitEmr);
+      setLimitUpiPayEmr(lim.upiPayLimitEmr);
+      setLimitBigAlertEmr(lim.bigPaymentAlertEmr);
     }
-  }, [activeBank?.id, activeBank?.usernameWithdrawLimitEmr, activeBank?.appCodeWithdrawLimitEmr, activeBank?.bigPaymentAlertEmr]);
+  }, [
+    activeBank?.id,
+    activeBank?.usernameWithdrawLimitEmr,
+    activeBank?.appCodeWithdrawLimitEmr,
+    activeBank?.upiPayLimitEmr,
+    activeBank?.bigPaymentAlertEmr,
+  ]);
 
   // Withdrawal Verification State (Teller Counter)
-  const [verifyMethod, setVerifyMethod] = useState<'username' | 'debit_card' | 'app_code'>('username');
+  const [verifyMethod, setVerifyMethod] = useState<
+    'username' | 'debit_card' | 'credit_card' | 'app_code'
+  >('username');
   const [selectedDebitCardId, setSelectedDebitCardId] = useState<string>('');
+  const [selectedCreditCardId, setSelectedCreditCardId] = useState<string>('');
   const [enteredDebitCardPin, setEnteredDebitCardPin] = useState<string>('');
   const [enteredAppCode, setEnteredAppCode] = useState<string>('');
 
@@ -267,17 +302,38 @@ export function CivicBankView({
     }
   }, [activeDebitCards, selectedDebitCardId, verifyMethod]);
 
+  useEffect(() => {
+    if (
+      activeCreditCards.length > 0 &&
+      !activeCreditCards.some((c) => c.id === selectedCreditCardId)
+    ) {
+      setSelectedCreditCardId(activeCreditCards[0].id);
+    } else if (activeCreditCards.length === 0) {
+      setSelectedCreditCardId('');
+      if (verifyMethod === 'credit_card') setVerifyMethod('username');
+    }
+  }, [activeCreditCards, selectedCreditCardId, verifyMethod]);
+
   // Card Issuance & Card Action forms
   const [showIssueCard, setShowIssueCard] = useState(false);
   const [newCardType, setNewCardType] = useState<CardType>('Debit');
   const [newCardNetwork, setNewCardNetwork] = useState<CardNetwork>('RuPay');
-  const [newCardDebitLimit, setNewCardDebitLimit] = useState(800);
+  const [newCardDebitLimit, setNewCardDebitLimit] = useState(DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR);
   const [newCardCreditLimit, setNewCardCreditLimit] = useState(1000);
   const [cardSpendTargetId, setCardSpendTargetId] = useState<string>('');
   const [cardSpendAmt, setCardSpendAmt] = useState(50);
   const [cardSpendMemo, setCardSpendMemo] = useState('');
-  const [editingDebitLimitCardId, setEditingDebitLimitCardId] = useState<string>('');
-  const [editingDebitLimitVal, setEditingDebitLimitVal] = useState<number>(800);
+
+  // Unified Per-Card Limit Settings Editor (Debit & Credit)
+  const [editingLimitsCardId, setEditingLimitsCardId] = useState<string>('');
+  const [editCardSpendingLimit, setEditCardSpendingLimit] = useState<number>(1000);
+  const [editCardTxLimit, setEditCardTxLimit] = useState<number>(DEFAULT_DEBIT_TRANSACTION_LIMIT_EMR);
+  const [editCardWithdrawLimit, setEditCardWithdrawLimit] = useState<number>(
+    DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR
+  );
+  const [editCardQPayEnabled, setEditCardQPayEnabled] = useState<boolean>(false);
+  const [editCardQPayLimit, setEditCardQPayLimit] = useState<number>(500);
+  const [editCardUpiPayLimit, setEditCardUpiPayLimit] = useState<number>(1000);
 
   // Last Teller Receipt Banner
   const [lastReceipt, setLastReceipt] = useState<{
@@ -597,6 +653,7 @@ export function CivicBankView({
           matVaultIon: 0,
           usernameWithdrawLimitEmr: DEFAULT_USERNAME_LIMIT,
           appCodeWithdrawLimitEmr: DEFAULT_APP_CODE_LIMIT,
+          upiPayLimitEmr: DEFAULT_BANK_UPI_PAY_LIMIT_EMR,
           bigPaymentAlertEmr: DEFAULT_BIG_ALERT_LIMIT,
           transactions: [],
           status: 'Active',
@@ -679,13 +736,26 @@ export function CivicBankView({
     });
   };
 
-  // Save Account Withdrawal Limits & Big Payment Alert Threshold
+  // Save Account Payment, Withdrawal Limits & Big Payment Alert Threshold
   const handleSaveLimits = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeBank || !canEditLimits) return;
-    const uLim = Math.max(0, Number(limitUsernameEmr) || 0);
-    const aLim = Math.max(uLim, Number(limitAppCodeEmr) || uLim);
-    const bLim = Math.max(0, Number(limitBigAlertEmr) || 0);
+    const uLim = Math.min(
+      MAX_USERNAME_WITHDRAW_LIMIT_EMR,
+      Math.max(0, Number(limitUsernameEmr) || 0)
+    );
+    const aLim = Math.min(
+      MAX_APP_CODE_WITHDRAW_LIMIT_EMR,
+      Math.max(uLim, Number(limitAppCodeEmr) || uLim)
+    );
+    const upiLim = Math.min(
+      MAX_BANK_UPI_PAY_LIMIT_EMR,
+      Math.max(1, Number(limitUpiPayEmr) || DEFAULT_BANK_UPI_PAY_LIMIT_EMR)
+    );
+    const bLim = Math.min(
+      MAX_BIG_PAYMENT_ALERT_EMR,
+      Math.max(0, Number(limitBigAlertEmr) || 0)
+    );
 
     await runSafe(async () => {
       await upsertDoc(
@@ -694,6 +764,7 @@ export function CivicBankView({
         {
           usernameWithdrawLimitEmr: uLim,
           appCodeWithdrawLimitEmr: aLim,
+          upiPayLimitEmr: upiLim,
           bigPaymentAlertEmr: bLim,
         },
         false
@@ -712,7 +783,10 @@ export function CivicBankView({
           alertType: 'LimitChange',
           severity: 'info',
           title: `Limits Updated on ${activeBank.docId}`.slice(0, 120),
-          message: `Username withdrawal max: ${uLim} EMR · Bank App Code max: ${aLim} EMR · Big Payment Alert: ${bLim} EMR.`.slice(0, 320),
+          message: `UPI Pay max: ${upiLim.toLocaleString()} EMR · Username withdraw: ${uLim.toLocaleString()} EMR · App Code withdraw: ${aLim.toLocaleString()} EMR · Big Alert: ${bLim.toLocaleString()} EMR.`.slice(
+            0,
+            320
+          ),
           read: false,
           status: 'Active',
           madeByMark: (operatorSession?.officialMark || activeBank.citizenDocId || 'HOLDER').slice(0, 80),
@@ -721,7 +795,7 @@ export function CivicBankView({
       );
 
       setShowLimitsPanel(false);
-      notify(`Saved withdrawal & alert limits for ${activeBank.docId}`, 'success');
+      notify(`Saved payment, withdrawal & alert limits for ${activeBank.docId}`, 'success');
     });
   };
 
@@ -796,16 +870,18 @@ export function CivicBankView({
 
   // Validate Withdrawal Limit & Verification Method (shared for EMR & Mat Vault withdrawals)
   const validateAndConsumeWithdrawalAuth = async (
-    effectiveEmr: number
-  ): Promise<{ ok: boolean; label: string }> => {
+    effectiveEmr: number,
+    isMatVault = false
+  ): Promise<{ ok: boolean; label: string; creditCard?: FinanceRecord }> => {
     if (!activeBank) return { ok: false, label: '' };
-    const usernameMax = activeBank.usernameWithdrawLimitEmr ?? DEFAULT_USERNAME_LIMIT;
-    const appCodeMax = activeBank.appCodeWithdrawLimitEmr ?? DEFAULT_APP_CODE_LIMIT;
+    const accLimits = getBankAccountLimits(activeBank);
+    const usernameMax = accLimits.usernameWithdrawLimitEmr;
+    const appCodeMax = accLimits.appCodeWithdrawLimitEmr;
 
     if (verifyMethod === 'username') {
       if (effectiveEmr > usernameMax) {
         notify(
-          `Exceeds Username Verification limit (${usernameMax} EMR). Switch to Debit Card or send a Bank App Verification Code (up to ${appCodeMax} EMR).`,
+          `Exceeds Username Verification limit (${usernameMax.toLocaleString()} EMR). Switch to Debit Card or send a Bank App Verification Code (up to ${appCodeMax.toLocaleString()} EMR).`,
           'error'
         );
         return { ok: false, label: '' };
@@ -819,10 +895,10 @@ export function CivicBankView({
         notify('Select an active Debit Card on this account for Card Verification.', 'error');
         return { ok: false, label: '' };
       }
-      const cardLim = card.cardWithdrawalLimitEmr ?? 800;
+      const cardLim = getCardLimits(card).withdrawalLimitEmr;
       if (effectiveEmr > cardLim) {
         notify(
-          `Exceeds ${card.cardNetwork} Debit Card (•••• ${card.cardLast4}) withdrawal limit (${cardLim} EMR). Send a Bank App Verification Code (up to ${appCodeMax} EMR).`,
+          `Exceeds ${card.cardNetwork} Debit Card (•••• ${card.cardLast4}) withdrawal limit (${cardLim.toLocaleString()} EMR · fixed max ${MAX_DEBIT_WITHDRAWAL_LIMIT_EMR.toLocaleString()} EMR).`,
           'error'
         );
         return { ok: false, label: '' };
@@ -845,6 +921,57 @@ export function CivicBankView({
       return {
         ok: true,
         label: `${card.cardNetwork} Debit •••• ${card.cardLast4}${card.cardPinSet ? ' + PIN' : ''} Verified`,
+      };
+    }
+
+    if (verifyMethod === 'credit_card') {
+      if (isMatVault) {
+        notify(
+          'Credit Card cash withdrawal is for Emerald (EMR) cash only. Choose Username, Debit Card, or Bank App Code for Mat Vault.',
+          'error'
+        );
+        return { ok: false, label: '' };
+      }
+      const card = activeCreditCards.find((c) => c.id === selectedCreditCardId);
+      if (!card) {
+        notify('Select an active Credit Card on this account for cash withdrawal.', 'error');
+        return { ok: false, label: '' };
+      }
+      const limits = getCardLimits(card);
+      const availCredit = Math.max(0, limits.bankSpendingLimitEmr - (card.creditUsedEmr ?? 0));
+      if (effectiveEmr > limits.withdrawalLimitEmr) {
+        notify(
+          `Exceeds ${card.cardNetwork} Credit •••• ${card.cardLast4} cash withdrawal limit (${limits.withdrawalLimitEmr.toLocaleString()} EMR — max 30% of ${limits.bankSpendingLimitEmr.toLocaleString()} EMR spending limit).`,
+          'error'
+        );
+        return { ok: false, label: '' };
+      }
+      if (effectiveEmr > availCredit) {
+        notify(
+          `Exceeds available credit (${availCredit.toLocaleString()} EMR) on ${card.cardNetwork} Credit •••• ${card.cardLast4}.`,
+          'error'
+        );
+        return { ok: false, label: '' };
+      }
+      if (card.cardPinSet && card.cardPinHash) {
+        if (!enteredDebitCardPin.trim()) {
+          notify(
+            `Enter the 4-digit Card PIN for ${card.cardNetwork} Credit •••• ${card.cardLast4}.`,
+            'error'
+          );
+          return { ok: false, label: '' };
+        }
+        const pinOk = await verifySecret(enteredDebitCardPin.trim(), card.cardPinHash);
+        if (!pinOk) {
+          notify('Incorrect 4-digit Card PIN.', 'error');
+          return { ok: false, label: '' };
+        }
+        setEnteredDebitCardPin('');
+      }
+      return {
+        ok: true,
+        label: `${card.cardNetwork} Credit Cash •••• ${card.cardLast4}${card.cardPinSet ? ' + PIN' : ''}`,
+        creditCard: card,
       };
     }
 
@@ -960,50 +1087,85 @@ export function CivicBankView({
       return;
     }
     const cur = activeBank.emeraldBalance ?? 0;
-    if (dir === 'withdraw' && cur < emrAmount) {
+    const isCreditCashWithdraw = dir === 'withdraw' && verifyMethod === 'credit_card';
+    if (dir === 'withdraw' && !isCreditCashWithdraw && cur < emrAmount) {
       notify('Insufficient Emerald balance.', 'error');
       return;
     }
 
     await runSafe(async () => {
       let authLabel = '';
+      let usedCreditCard: FinanceRecord | undefined;
       if (dir === 'withdraw') {
-        const authRes = await validateAndConsumeWithdrawalAuth(emrAmount);
+        const authRes = await validateAndConsumeWithdrawalAuth(emrAmount, false);
         if (!authRes.ok) return;
         authLabel = ` · ${authRes.label}`;
+        usedCreditCard = authRes.creditCard;
       }
 
       const branchCode = activeBranch.branchCode || activeBranch.docId;
       const branchName = activeBranch.branchName || branchCode;
       const tellerMark = operatorSession?.officialMark || 'MC-01-GOV-D3-028';
       const txId = generateBankTxId(dir === 'deposit' ? 'DP' : 'WD', activeBranch.areaCode || branchCode);
-      const next = dir === 'deposit' ? cur + emrAmount : cur - emrAmount;
 
-      await upsertDoc(
-        'finance',
-        activeBank.id,
-        {
-          emeraldBalance: Number(next.toFixed(2)),
-          transactions: [
-            {
-              id: `tx_${Date.now()}`,
-              txId,
-              timestamp: nowStr(),
-              type: dir === 'deposit' ? 'Deposit' : 'Withdrawal',
-              amountEmr: dir === 'deposit' ? emrAmount : -emrAmount,
-              branchCode,
-              branchName,
-              tellerMark,
-              note:
-                dir === 'deposit'
-                  ? `In-Branch Cash Deposit at ${branchName}`
-                  : `In-Branch Cash Withdrawal at ${branchName}${authLabel}`,
-            },
-            ...(activeBank.transactions || []),
-          ].slice(0, 100),
-        },
-        false
-      );
+      if (usedCreditCard) {
+        await upsertDoc(
+          'finance',
+          usedCreditCard.id,
+          {
+            creditUsedEmr: Number(((usedCreditCard.creditUsedEmr ?? 0) + emrAmount).toFixed(2)),
+          },
+          false
+        );
+        await upsertDoc(
+          'finance',
+          activeBank.id,
+          {
+            transactions: [
+              {
+                id: `tx_${Date.now()}`,
+                txId,
+                timestamp: nowStr(),
+                type: 'Withdrawal',
+                amountEmr: -emrAmount,
+                branchCode,
+                branchName,
+                tellerMark,
+                note: `In-Branch Credit Cash Withdrawal at ${branchName}${authLabel}`,
+              },
+              ...(activeBank.transactions || []),
+            ].slice(0, 100),
+          },
+          false
+        );
+      } else {
+        const next = dir === 'deposit' ? cur + emrAmount : cur - emrAmount;
+        await upsertDoc(
+          'finance',
+          activeBank.id,
+          {
+            emeraldBalance: Number(next.toFixed(2)),
+            transactions: [
+              {
+                id: `tx_${Date.now()}`,
+                txId,
+                timestamp: nowStr(),
+                type: dir === 'deposit' ? 'Deposit' : 'Withdrawal',
+                amountEmr: dir === 'deposit' ? emrAmount : -emrAmount,
+                branchCode,
+                branchName,
+                tellerMark,
+                note:
+                  dir === 'deposit'
+                    ? `In-Branch Cash Deposit at ${branchName}`
+                    : `In-Branch Cash Withdrawal at ${branchName}${authLabel}`,
+              },
+              ...(activeBank.transactions || []),
+            ].slice(0, 100),
+          },
+          false
+        );
+      }
 
       await maybeEmitBigPaymentAlert(
         activeBank,
@@ -1014,7 +1176,7 @@ export function CivicBankView({
 
       setLastReceipt({
         txId,
-        kind: dir === 'deposit' ? 'In-Branch Deposit' : 'In-Branch Withdrawal',
+        kind: dir === 'deposit' ? 'In-Branch Deposit' : usedCreditCard ? 'Credit Cash Withdrawal' : 'In-Branch Withdrawal',
         summary: `${dir === 'deposit' ? '+' : '-'}${emrAmount} EMR on ${activeBank.docId}${authLabel}`,
         branch: `${branchCode} (${branchName})`,
       });
@@ -1044,7 +1206,7 @@ export function CivicBankView({
       const eqEmr = ionToEmr(deltaIon, emrPerIon);
       let authLabel = '';
       if (dir === 'withdraw') {
-        const authRes = await validateAndConsumeWithdrawalAuth(eqEmr);
+        const authRes = await validateAndConsumeWithdrawalAuth(eqEmr, true);
         if (!authRes.ok) return;
         authLabel = ` · ${authRes.label}`;
       }
@@ -1169,6 +1331,27 @@ export function CivicBankView({
     const docId = generateDocId('CD', activeBank.areaCode || 'BNK');
     const mark = (operatorSession?.officialMark || 'BANK-TELLER').slice(0, 80);
     const isUpiCredit = newCardType === 'Credit' && newCardNetwork === 'RuPay';
+    const qPayEligible = newCardNetwork === 'Visa' || newCardNetwork === 'Mastercard';
+
+    const clampedCreditLimit = Math.min(
+      MAX_CREDIT_SPENDING_LIMIT_EMR,
+      Math.max(MIN_CREDIT_SPENDING_LIMIT_EMR, Number(newCardCreditLimit) || 1000)
+    );
+    const clampedDebitWithdraw = Math.min(
+      MAX_DEBIT_WITHDRAWAL_LIMIT_EMR,
+      Math.max(50, Number(newCardDebitLimit) || DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR)
+    );
+    const initTxLimit =
+      newCardType === 'Credit'
+        ? clampedCreditLimit
+        : DEFAULT_DEBIT_TRANSACTION_LIMIT_EMR;
+    const initWithdrawLimit =
+      newCardType === 'Credit'
+        ? Math.max(1, Math.floor(clampedCreditLimit * CREDIT_WITHDRAWAL_MAX_PCT))
+        : clampedDebitWithdraw;
+    const initQPayLimit = qPayEligible
+      ? Math.max(1, Math.floor(initTxLimit * QPAY_MAX_PCT_OF_TX_LIMIT))
+      : undefined;
 
     await runSafe(async () => {
       await upsertDoc(
@@ -1186,8 +1369,12 @@ export function CivicBankView({
           cardNumber: gen.formatted,
           cardLast4: gen.last4,
           cardExpiry: gen.expiry,
-          cardWithdrawalLimitEmr: newCardType === 'Debit' ? Math.max(50, newCardDebitLimit) : undefined,
-          creditLimitEmr: newCardType === 'Credit' ? Math.max(100, newCardCreditLimit) : undefined,
+          cardWithdrawalLimitEmr: initWithdrawLimit,
+          transactionLimitEmr: initTxLimit,
+          quickPayEnabled: false,
+          ...(initQPayLimit !== undefined ? { quickPayLimitEmr: initQPayLimit } : {}),
+          ...(isUpiCredit ? { upiPayLimitEmr: initTxLimit } : {}),
+          creditLimitEmr: newCardType === 'Credit' ? clampedCreditLimit : undefined,
           creditUsedEmr: newCardType === 'Credit' ? 0 : undefined,
           upiCreditEnabled: isUpiCredit,
           status: 'Active',
@@ -1211,7 +1398,13 @@ export function CivicBankView({
           alertType: 'CardActivity',
           severity: 'info',
           title: `New ${newCardNetwork} ${newCardType} Card Issued (${docId})`.slice(0, 120),
-          message: `${newCardNetwork} ${newCardType} •••• ${gen.last4} linked to ${activeBank.docId}.${isUpiCredit ? ' Enabled for Pay-Later UPI payments!' : ''}`.slice(0, 320),
+          message: `${newCardNetwork} ${newCardType} •••• ${gen.last4} linked to ${activeBank.docId}.${
+            isUpiCredit
+              ? ' Enabled for Pay-Later UPI!'
+              : qPayEligible
+              ? ' Quick Pay (Q Pay) is disabled by default — enable anytime in Card Limits.'
+              : ''
+          }`.slice(0, 320),
           read: false,
           status: 'Active',
           madeByMark: mark,
@@ -1254,19 +1447,121 @@ export function CivicBankView({
     });
   };
 
-  const handleSaveDebitCardLimit = async (card: FinanceRecord) => {
-    const val = Math.max(50, Number(editingDebitLimitVal) || 50);
+  const openCardLimitsEditor = (card: FinanceRecord) => {
+    const lim = getCardLimits(card);
+    setEditingLimitsCardId(card.id);
+    setEditCardSpendingLimit(lim.bankSpendingLimitEmr || 1000);
+    setEditCardTxLimit(lim.transactionLimitEmr);
+    setEditCardWithdrawLimit(lim.withdrawalLimitEmr);
+    setEditCardQPayEnabled(lim.quickPayEnabled);
+    setEditCardQPayLimit(lim.quickPayLimitEmr || lim.maxQuickPayLimitEmr || 250);
+    setEditCardUpiPayLimit(lim.upiPayLimitEmr || lim.maxUpiPayLimitEmr || lim.transactionLimitEmr);
+  };
+
+  const handleSaveCardLimits = async (card: FinanceRecord) => {
+    if (!canEditLimits) return;
+    const isCredit = card.cardType === 'Credit';
+    const qPayEligible = isQuickPayNetworkEligible(card);
+    const isRuPayCredit = isCredit && card.cardNetwork === 'RuPay' && card.upiCreditEnabled !== false;
+    const canEditBankSpendingLimit = isCredit && isBankTeller && isAccountAtActiveBranch;
+
+    const effectiveSpendingLimit = isCredit
+      ? canEditBankSpendingLimit
+        ? Math.min(
+            MAX_CREDIT_SPENDING_LIMIT_EMR,
+            Math.max(MIN_CREDIT_SPENDING_LIMIT_EMR, Number(editCardSpendingLimit) || 1000)
+          )
+        : getCardLimits(card).bankSpendingLimitEmr
+      : 0;
+
+    const maxTx = isCredit ? effectiveSpendingLimit : MAX_DEBIT_TRANSACTION_LIMIT_EMR;
+    const clampedTx = Math.min(maxTx, Math.max(1, Number(editCardTxLimit) || maxTx));
+
+    const maxWithdraw = isCredit
+      ? Math.max(1, Math.floor(effectiveSpendingLimit * CREDIT_WITHDRAWAL_MAX_PCT))
+      : MAX_DEBIT_WITHDRAWAL_LIMIT_EMR;
+    const clampedWithdraw = Math.min(
+      maxWithdraw,
+      Math.max(0, Number(editCardWithdrawLimit) || 0)
+    );
+
+    const maxQPay = qPayEligible
+      ? Math.max(1, Math.floor(clampedTx * QPAY_MAX_PCT_OF_TX_LIMIT))
+      : 0;
+    const clampedQPayEnabled = qPayEligible && Boolean(editCardQPayEnabled);
+    const clampedQPayLimit = qPayEligible
+      ? Math.min(maxQPay, Math.max(1, Number(editCardQPayLimit) || maxQPay))
+      : 0;
+
+    const clampedUpiLimit = isRuPayCredit
+      ? Math.min(clampedTx, Math.max(1, Number(editCardUpiPayLimit) || clampedTx))
+      : undefined;
+
+    const patch: Record<string, unknown> = {
+      transactionLimitEmr: clampedTx,
+      cardWithdrawalLimitEmr: clampedWithdraw,
+      quickPayEnabled: clampedQPayEnabled,
+    };
+    if (qPayEligible) {
+      patch.quickPayLimitEmr = clampedQPayLimit;
+    }
+    if (canEditBankSpendingLimit) {
+      patch.creditLimitEmr = effectiveSpendingLimit;
+    }
+    if (clampedUpiLimit !== undefined) {
+      patch.upiPayLimitEmr = clampedUpiLimit;
+    }
+
     await runSafe(async () => {
-      await upsertDoc('finance', card.id, { cardWithdrawalLimitEmr: val }, false);
-      setEditingDebitLimitCardId('');
-      notify(`Updated ${card.cardNetwork} Debit •••• ${card.cardLast4} withdrawal limit to ${val} EMR`, 'success');
+      await upsertDoc('finance', card.id, patch, false);
+      if (activeBank) {
+        await upsertDoc(
+          'finance',
+          `fin_alr_${Date.now()}_clim`,
+          {
+            kind: 'bank_alert',
+            docId: generateDocId('ALR', activeBank.areaCode || 'CLM'),
+            citizenDocId: (card.citizenDocId || activeBank.citizenDocId || '').slice(0, 40),
+            bankAccountId: activeBank.id,
+            bankDocId: activeBank.docId,
+            branchCode: (activeBank.branchCode || 'BR-MC01-MAIN').slice(0, 32),
+            alertType: 'LimitChange',
+            severity: 'info',
+            title: `Card Limits Updated (${card.cardNetwork} •••• ${card.cardLast4})`.slice(0, 120),
+            message: `${
+              isCredit ? `Bank Limit: ${effectiveSpendingLimit.toLocaleString()} EMR · ` : ''
+            }Tx: ${clampedTx.toLocaleString()} EMR · Withdraw: ${clampedWithdraw.toLocaleString()} EMR${
+              qPayEligible
+                ? ` · Q Pay: ${clampedQPayEnabled ? `ON (${clampedQPayLimit.toLocaleString()} EMR)` : 'OFF'}`
+                : ''
+            }${clampedUpiLimit !== undefined ? ` · UPI Pay: ${clampedUpiLimit.toLocaleString()} EMR` : ''}.`.slice(
+              0,
+              320
+            ),
+            read: false,
+            status: 'Active',
+            madeByMark: (operatorSession?.officialMark || card.citizenDocId || 'HOLDER').slice(0, 80),
+          },
+          true
+        );
+      }
+      setEditingLimitsCardId('');
+      notify(`Saved limits for ${card.cardNetwork} ${card.cardType} •••• ${card.cardLast4}`, 'success');
     });
   };
 
   // Credit Card Direct Purchase (Pay Later — Visa / Mastercard / RuPay)
   const executeCreditCardSpend = async (card: FinanceRecord) => {
     if (!activeBank || cardSpendAmt <= 0 || card.status === 'Frozen') return;
-    const avail = (card.creditLimitEmr ?? 0) - (card.creditUsedEmr ?? 0);
+    const limits = getCardLimits(card);
+    if (cardSpendAmt > limits.transactionLimitEmr) {
+      notify(
+        `Exceeds card Transaction Limit (${limits.transactionLimitEmr.toLocaleString()} EMR) on ${card.cardNetwork} Credit •••• ${card.cardLast4}.`,
+        'error'
+      );
+      return;
+    }
+    const avail = Math.max(0, limits.bankSpendingLimitEmr - (card.creditUsedEmr ?? 0));
     if (cardSpendAmt > avail) {
       notify(`Exceeds available credit (${avail.toLocaleString()} EMR) on ${card.cardNetwork} Credit •••• ${card.cardLast4}.`, 'error');
       return;
@@ -1312,7 +1607,15 @@ export function CivicBankView({
 
   const handleCreditCardSpend = async (card: FinanceRecord) => {
     if (!activeBank || cardSpendAmt <= 0 || card.status === 'Frozen') return;
-    const avail = (card.creditLimitEmr ?? 0) - (card.creditUsedEmr ?? 0);
+    const limits = getCardLimits(card);
+    if (cardSpendAmt > limits.transactionLimitEmr) {
+      notify(
+        `Exceeds card Transaction Limit (${limits.transactionLimitEmr.toLocaleString()} EMR) on ${card.cardNetwork} Credit •••• ${card.cardLast4}.`,
+        'error'
+      );
+      return;
+    }
+    const avail = Math.max(0, limits.bankSpendingLimitEmr - (card.creditUsedEmr ?? 0));
     if (cardSpendAmt > avail) {
       notify(`Exceeds available credit (${avail.toLocaleString()} EMR) on ${card.cardNetwork} Credit •••• ${card.cardLast4}.`, 'error');
       return;
@@ -1398,7 +1701,22 @@ export function CivicBankView({
         notify('Selected RuPay Credit Card is not active.', 'error');
         return;
       }
-      const availCredit = (ruPayCard.creditLimitEmr ?? 0) - (ruPayCard.creditUsedEmr ?? 0);
+      const cLim = getCardLimits(ruPayCard);
+      if (upiAmountEmr > cLim.upiPayLimitEmr) {
+        notify(
+          `Exceeds RuPay Credit UPI Pay Limit (${cLim.upiPayLimitEmr.toLocaleString()} EMR).`,
+          'error'
+        );
+        return;
+      }
+      if (upiAmountEmr > cLim.transactionLimitEmr) {
+        notify(
+          `Exceeds card Transaction Limit (${cLim.transactionLimitEmr.toLocaleString()} EMR).`,
+          'error'
+        );
+        return;
+      }
+      const availCredit = Math.max(0, cLim.bankSpendingLimitEmr - (ruPayCard.creditUsedEmr ?? 0));
       if (availCredit < upiAmountEmr) {
         notify(
           `Insufficient RuPay Credit limit. Available: ${availCredit.toLocaleString()} EMR.`,
@@ -1406,9 +1724,19 @@ export function CivicBankView({
         );
         return;
       }
-    } else if ((activeBank.emeraldBalance ?? 0) < upiAmountEmr) {
-      notify('Insufficient Emerald balance in the selected source account.', 'error');
-      return;
+    } else {
+      const bankUpiMax = getBankAccountLimits(activeBank).upiPayLimitEmr;
+      if (upiAmountEmr > bankUpiMax) {
+        notify(
+          `Exceeds account UPI Pay Limit (${bankUpiMax.toLocaleString()} EMR). Adjust it in Limits & Alerts.`,
+          'error'
+        );
+        return;
+      }
+      if ((activeBank.emeraldBalance ?? 0) < upiAmountEmr) {
+        notify('Insufficient Emerald balance in the selected source account.', 'error');
+        return;
+      }
     }
 
     const txId = generateBankTxId('UP', usingRuPayCredit ? 'RUPAY' : 'UPI');
@@ -1557,7 +1885,22 @@ export function CivicBankView({
         notify('Selected RuPay Credit Card is not active.', 'error');
         return;
       }
-      const availCredit = (ruPayCard.creditLimitEmr ?? 0) - (ruPayCard.creditUsedEmr ?? 0);
+      const cLim = getCardLimits(ruPayCard);
+      if (upiAmountEmr > cLim.upiPayLimitEmr) {
+        notify(
+          `Exceeds RuPay Credit UPI Pay Limit (${cLim.upiPayLimitEmr.toLocaleString()} EMR).`,
+          'error'
+        );
+        return;
+      }
+      if (upiAmountEmr > cLim.transactionLimitEmr) {
+        notify(
+          `Exceeds card Transaction Limit (${cLim.transactionLimitEmr.toLocaleString()} EMR).`,
+          'error'
+        );
+        return;
+      }
+      const availCredit = Math.max(0, cLim.bankSpendingLimitEmr - (ruPayCard.creditUsedEmr ?? 0));
       if (availCredit < upiAmountEmr) {
         notify(`Insufficient RuPay Credit limit. Available: ${availCredit.toLocaleString()} EMR.`, 'error');
         return;
@@ -1581,6 +1924,14 @@ export function CivicBankView({
         return;
       }
     } else {
+      const bankUpiMax = getBankAccountLimits(activeBank).upiPayLimitEmr;
+      if (upiAmountEmr > bankUpiMax) {
+        notify(
+          `Exceeds account UPI Pay Limit (${bankUpiMax.toLocaleString()} EMR). Adjust it in Limits & Alerts.`,
+          'error'
+        );
+        return;
+      }
       if ((activeBank.emeraldBalance ?? 0) < upiAmountEmr) {
         notify('Insufficient Emerald balance in the selected source account.', 'error');
         return;
@@ -1703,11 +2054,19 @@ export function CivicBankView({
     ? citizens.find((c) => c.docId === activeBank.citizenDocId)
     : undefined;
 
-  const usernameLim = activeBank?.usernameWithdrawLimitEmr ?? DEFAULT_USERNAME_LIMIT;
-  const appCodeLim = activeBank?.appCodeWithdrawLimitEmr ?? DEFAULT_APP_CODE_LIMIT;
-  const bigAlertLim = activeBank?.bigPaymentAlertEmr ?? DEFAULT_BIG_ALERT_LIMIT;
+  const activeBankLimits = getBankAccountLimits(activeBank);
+  const usernameLim = activeBankLimits.usernameWithdrawLimitEmr;
+  const appCodeLim = activeBankLimits.appCodeWithdrawLimitEmr;
+  const upiPayLim = activeBankLimits.upiPayLimitEmr;
+  const bigAlertLim = activeBankLimits.bigPaymentAlertEmr;
   const activeSelectedDebit = activeDebitCards.find((c) => c.id === selectedDebitCardId);
-  const activeDebitLim = activeSelectedDebit?.cardWithdrawalLimitEmr ?? 800;
+  const activeDebitLim = activeSelectedDebit
+    ? getCardLimits(activeSelectedDebit).withdrawalLimitEmr
+    : DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR;
+  const activeSelectedCredit = activeCreditCards.find((c) => c.id === selectedCreditCardId);
+  const activeCreditWithdrawLim = activeSelectedCredit
+    ? getCardLimits(activeSelectedCredit).withdrawalLimitEmr
+    : 0;
 
   return (
     <div className="space-y-6">
@@ -2162,13 +2521,17 @@ export function CivicBankView({
                 </div>
 
                 {/* Compact Active Limits Bar */}
-                <div className="grid grid-cols-3 gap-2 text-[11px] bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 font-mono">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 font-mono tabular-nums">
                   <div>
-                    <span className="block font-sans text-slate-500">Username Limit</span>
+                    <span className="block font-sans text-slate-500">Pay Limit (UPI)</span>
+                    <strong className="text-emerald-700">{upiPayLim.toLocaleString()} EMR</strong>
+                  </div>
+                  <div>
+                    <span className="block font-sans text-slate-500">Username Withdraw</span>
                     <strong className="text-slate-900">{usernameLim.toLocaleString()} EMR</strong>
                   </div>
                   <div>
-                    <span className="block font-sans text-slate-500">Bank App Code Limit</span>
+                    <span className="block font-sans text-slate-500">App Code Withdraw</span>
                     <strong className="text-blue-700">{appCodeLim.toLocaleString()} EMR</strong>
                   </div>
                   <div>
@@ -2177,7 +2540,7 @@ export function CivicBankView({
                   </div>
                 </div>
 
-                {/* Collapsible Withdrawal Limits & Big Payment Alert Settings */}
+                {/* Collapsible Account Payment, Withdrawal Limits & Big Payment Alert Settings */}
                 {showLimitsPanel && canEditLimits && (
                   <form
                     onSubmit={(e) => void handleSaveLimits(e)}
@@ -2185,45 +2548,76 @@ export function CivicBankView({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-xs font-semibold text-slate-900">
-                        Configure Withdrawal Limits &amp; Big Payment Alerts ({activeBank.docId})
+                        Account Limit Settings ({activeBank.docId})
                       </p>
+                      <span className="text-[11px] text-slate-500">
+                        Card limits (Tx, Q Pay, Withdrawal &amp; Bank Spending) are set per card below
+                      </span>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-[11px] text-slate-700 mb-1">
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                          Pay Limit (UPI)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={MAX_BANK_UPI_PAY_LIMIT_EMR}
+                          value={limitUpiPayEmr}
+                          onChange={(e) => setLimitUpiPayEmr(Number(e.target.value))}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                        />
+                        <p className="text-[10px] font-mono text-slate-500 mt-0.5">
+                          Max: {MAX_BANK_UPI_PAY_LIMIT_EMR.toLocaleString()} EMR per UPI payment
+                        </p>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">
                           Max Withdrawal (Username)
                         </label>
                         <input
                           type="number"
                           min={0}
+                          max={MAX_USERNAME_WITHDRAW_LIMIT_EMR}
                           value={limitUsernameEmr}
                           onChange={(e) => setLimitUsernameEmr(Number(e.target.value))}
-                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
                         />
+                        <p className="text-[10px] font-mono text-slate-500 mt-0.5">
+                          Max: {MAX_USERNAME_WITHDRAW_LIMIT_EMR.toLocaleString()} EMR
+                        </p>
                       </div>
                       <div>
-                        <label className="block text-[11px] text-slate-700 mb-1">
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">
                           Max Withdrawal (Bank App Code)
                         </label>
                         <input
                           type="number"
                           min={0}
+                          max={MAX_APP_CODE_WITHDRAW_LIMIT_EMR}
                           value={limitAppCodeEmr}
                           onChange={(e) => setLimitAppCodeEmr(Number(e.target.value))}
-                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
                         />
+                        <p className="text-[10px] font-mono text-slate-500 mt-0.5">
+                          Max: {MAX_APP_CODE_WITHDRAW_LIMIT_EMR.toLocaleString()} EMR
+                        </p>
                       </div>
                       <div>
-                        <label className="block text-[11px] text-slate-700 mb-1">
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">
                           Big Payment Alert (EMR ≥)
                         </label>
                         <input
                           type="number"
                           min={0}
+                          max={MAX_BIG_PAYMENT_ALERT_EMR}
                           value={limitBigAlertEmr}
                           onChange={(e) => setLimitBigAlertEmr(Number(e.target.value))}
-                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
                         />
+                        <p className="text-[10px] font-mono text-slate-500 mt-0.5">
+                          Max: {MAX_BIG_PAYMENT_ALERT_EMR.toLocaleString()} EMR
+                        </p>
                       </div>
                     </div>
                     <div className="flex items-center justify-end gap-2">
@@ -2238,7 +2632,7 @@ export function CivicBankView({
                         type="submit"
                         className="px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
                       >
-                        Save Limits
+                        Save Account Limits
                       </button>
                     </div>
                   </form>
@@ -2326,8 +2720,21 @@ export function CivicBankView({
                                   : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
                               }`}
                             >
-                              Debit Card {activeDebitCards.length > 0 ? `(≤ ${activeDebitLim} EMR)` : '(None)'}
+                              Debit Card {activeDebitCards.length > 0 ? `(≤ ${activeDebitLim.toLocaleString()} EMR)` : '(None)'}
                             </button>
+                            {activeCreditCards.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setVerifyMethod('credit_card')}
+                                className={`px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer ${
+                                  verifyMethod === 'credit_card'
+                                    ? 'bg-indigo-700 text-white'
+                                    : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
+                                }`}
+                              >
+                                Credit Cash (≤ {activeCreditWithdrawLim.toLocaleString()} EMR)
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setVerifyMethod('app_code')}
@@ -2337,7 +2744,7 @@ export function CivicBankView({
                                   : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
                               }`}
                             >
-                              Bank App Code (≤ {appCodeLim} EMR)
+                              Bank App Code (≤ {appCodeLim.toLocaleString()} EMR)
                             </button>
                           </div>
                         </div>
@@ -2355,7 +2762,9 @@ export function CivicBankView({
                             >
                               {activeDebitCards.map((c) => (
                                 <option key={c.id} value={c.id}>
-                                  {c.cardNetwork} Debit •••• {c.cardLast4} (Limit {(c.cardWithdrawalLimitEmr ?? 800).toLocaleString()} EMR)
+                                  {c.cardNetwork} Debit •••• {c.cardLast4} (Limit{' '}
+                                  {getCardLimits(c).withdrawalLimitEmr.toLocaleString()} EMR · Max{' '}
+                                  {MAX_DEBIT_WITHDRAWAL_LIMIT_EMR.toLocaleString()})
                                   {c.cardPinSet ? ' · PIN Req' : ''}
                                 </option>
                               ))}
@@ -2372,6 +2781,46 @@ export function CivicBankView({
                                 placeholder="4-digit Card PIN"
                                 autoComplete="off"
                                 className="w-36 px-2.5 py-1 text-xs font-mono tracking-widest bg-white border border-emerald-400 rounded-md"
+                              />
+                            )}
+                          </div>
+                        )}
+
+                        {verifyMethod === 'credit_card' && activeCreditCards.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="text-slate-600">Credit Card Cash Advance:</span>
+                            <select
+                              value={selectedCreditCardId}
+                              onChange={(e) => {
+                                setSelectedCreditCardId(e.target.value);
+                                setEnteredDebitCardPin('');
+                              }}
+                              className="px-2.5 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                            >
+                              {activeCreditCards.map((c) => {
+                                const lim = getCardLimits(c);
+                                return (
+                                  <option key={c.id} value={c.id}>
+                                    {c.cardNetwork} Credit •••• {c.cardLast4} (Withdraw ≤{' '}
+                                    {lim.withdrawalLimitEmr.toLocaleString()} / 30% max{' '}
+                                    {lim.maxWithdrawalLimitEmr.toLocaleString()} EMR)
+                                    {c.cardPinSet ? ' · PIN Req' : ''}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                            {activeSelectedCredit?.cardPinSet && activeSelectedCredit?.cardPinHash && (
+                              <input
+                                type="password"
+                                inputMode="numeric"
+                                maxLength={4}
+                                value={enteredDebitCardPin}
+                                onChange={(e) =>
+                                  setEnteredDebitCardPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+                                }
+                                placeholder="4-digit Card PIN"
+                                autoComplete="off"
+                                className="w-36 px-2.5 py-1 text-xs font-mono tracking-widest bg-white border border-indigo-400 rounded-md"
                               />
                             )}
                           </div>
@@ -2508,56 +2957,80 @@ export function CivicBankView({
                 {showIssueCard && isBankTeller && isAccountAtActiveBranch && (
                   <form
                     onSubmit={(e) => void handleIssueCard(e)}
-                    className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3.5 items-end"
+                    className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5"
                   >
-                    <div>
-                      <label className="block text-[11px] text-slate-600 mb-1">Card Type</label>
-                      <select
-                        value={newCardType}
-                        onChange={(e) => setNewCardType(e.target.value as CardType)}
-                        className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+                      <div>
+                        <label className="block text-[11px] text-slate-600 mb-1">Card Type</label>
+                        <select
+                          value={newCardType}
+                          onChange={(e) => setNewCardType(e.target.value as CardType)}
+                          className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                        >
+                          <option value="Debit">Debit Card</option>
+                          <option value="Credit">Credit Card (Pay Later)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-600 mb-1">Card Network</label>
+                        <select
+                          value={newCardNetwork}
+                          onChange={(e) => setNewCardNetwork(e.target.value as CardNetwork)}
+                          className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                        >
+                          {CARD_NETWORKS.map((net) => (
+                            <option key={net} value={net}>
+                              {net}
+                              {newCardType === 'Credit' && net === 'RuPay'
+                                ? ' (UPI Pay Later)'
+                                : net === 'Visa' || net === 'Mastercard'
+                                ? ' (Q Pay Ready)'
+                                : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-600 mb-1">
+                          {newCardType === 'Debit'
+                            ? `Debit Withdraw Limit (Max ${MAX_DEBIT_WITHDRAWAL_LIMIT_EMR.toLocaleString()})`
+                            : `Bank Spending Limit (Max ${MAX_CREDIT_SPENDING_LIMIT_EMR.toLocaleString()})`}
+                        </label>
+                        <input
+                          type="number"
+                          min={newCardType === 'Debit' ? 50 : MIN_CREDIT_SPENDING_LIMIT_EMR}
+                          max={
+                            newCardType === 'Debit'
+                              ? MAX_DEBIT_WITHDRAWAL_LIMIT_EMR
+                              : MAX_CREDIT_SPENDING_LIMIT_EMR
+                          }
+                          value={newCardType === 'Debit' ? newCardDebitLimit : newCardCreditLimit}
+                          onChange={(e) =>
+                            newCardType === 'Debit'
+                              ? setNewCardDebitLimit(Number(e.target.value))
+                              : setNewCardCreditLimit(Number(e.target.value))
+                          }
+                          className="w-full px-2.5 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        className="px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
                       >
-                        <option value="Debit">Debit Card</option>
-                        <option value="Credit">Credit Card (Pay Later)</option>
-                      </select>
+                        Issue {newCardNetwork} {newCardType}
+                      </button>
                     </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-600 mb-1">Card Network</label>
-                      <select
-                        value={newCardNetwork}
-                        onChange={(e) => setNewCardNetwork(e.target.value as CardNetwork)}
-                        className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg"
-                      >
-                        {CARD_NETWORKS.map((net) => (
-                          <option key={net} value={net}>
-                            {net}
-                            {newCardType === 'Credit' && net === 'RuPay' ? ' (UPI Pay Later)' : ''}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-600 mb-1">
-                        {newCardType === 'Debit' ? 'Card Withdraw Limit (EMR)' : 'Credit Limit (EMR)'}
-                      </label>
-                      <input
-                        type="number"
-                        min={50}
-                        value={newCardType === 'Debit' ? newCardDebitLimit : newCardCreditLimit}
-                        onChange={(e) =>
-                          newCardType === 'Debit'
-                            ? setNewCardDebitLimit(Number(e.target.value))
-                            : setNewCardCreditLimit(Number(e.target.value))
-                        }
-                        className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                    >
-                      Issue {newCardNetwork} {newCardType}
-                    </button>
+                    <p className="text-[11px] text-slate-500">
+                      {newCardType === 'Credit'
+                        ? `Credit Withdrawal Limit defaults to 30% of Bank Spending Limit (${Math.floor(
+                            Math.min(MAX_CREDIT_SPENDING_LIMIT_EMR, Math.max(MIN_CREDIT_SPENDING_LIMIT_EMR, newCardCreditLimit || 1000)) *
+                              CREDIT_WITHDRAWAL_MAX_PCT
+                          ).toLocaleString()} EMR max).`
+                        : `Debit Transaction Limit defaults to ${DEFAULT_DEBIT_TRANSACTION_LIMIT_EMR.toLocaleString()} EMR (max ${MAX_DEBIT_TRANSACTION_LIMIT_EMR.toLocaleString()} EMR) · Fixed Debit Withdrawal max ${MAX_DEBIT_WITHDRAWAL_LIMIT_EMR.toLocaleString()} EMR.`}{' '}
+                      {newCardNetwork === 'Visa' || newCardNetwork === 'Mastercard'
+                        ? 'Quick Pay (Q Pay) is disabled by default and can be enabled up to 50% of Transaction Limit.'
+                        : 'RuPay cards do not support Quick Pay (Visa & Mastercard only).'}
+                    </p>
                   </form>
                 )}
 
@@ -2571,12 +3044,39 @@ export function CivicBankView({
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     {activeBankCards.map((card) => {
-                      const isCredit = card.cardType === 'Credit';
+                      const lim = getCardLimits(card);
+                      const isCredit = lim.isCredit;
                       const isFrozen = card.status === 'Frozen';
-                      const isRuPayUpi = isCredit && card.cardNetwork === 'RuPay' && card.upiCreditEnabled !== false;
+                      const isRuPayUpi = lim.isRuPayCreditUpi;
                       const creditUsed = card.creditUsedEmr ?? 0;
-                      const creditLimit = card.creditLimitEmr ?? 1000;
+                      const creditLimit = lim.bankSpendingLimitEmr;
                       const creditAvail = Math.max(0, creditLimit - creditUsed);
+                      const isEditingThisCard = editingLimitsCardId === card.id;
+                      const canEditBankSpendingLimit =
+                        isCredit && isBankTeller && isAccountAtActiveBranch;
+
+                      // Live dynamic max calculations while editing
+                      const previewSpending = isCredit
+                        ? canEditBankSpendingLimit
+                          ? Math.min(
+                              MAX_CREDIT_SPENDING_LIMIT_EMR,
+                              Math.max(MIN_CREDIT_SPENDING_LIMIT_EMR, Number(editCardSpendingLimit) || 1000)
+                            )
+                          : creditLimit
+                        : 0;
+                      const previewMaxTx = isCredit
+                        ? previewSpending
+                        : MAX_DEBIT_TRANSACTION_LIMIT_EMR;
+                      const previewTx = Math.min(
+                        previewMaxTx,
+                        Math.max(1, Number(editCardTxLimit) || previewMaxTx)
+                      );
+                      const previewMaxWithdraw = isCredit
+                        ? Math.max(1, Math.floor(previewSpending * CREDIT_WITHDRAWAL_MAX_PCT))
+                        : MAX_DEBIT_WITHDRAWAL_LIMIT_EMR;
+                      const previewMaxQPay = lim.qPayEligible
+                        ? Math.max(1, Math.floor(previewTx * QPAY_MAX_PCT_OF_TX_LIMIT))
+                        : 0;
 
                       return (
                         <div
@@ -2591,7 +3091,7 @@ export function CivicBankView({
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <span
                                   className={`text-xs font-bold tracking-wide ${
                                     isCredit && !isFrozen ? 'text-white' : 'text-slate-900'
@@ -2600,24 +3100,37 @@ export function CivicBankView({
                                   {card.cardNetwork} {card.cardType}
                                 </span>
                                 {isRuPayUpi && (
-                                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                                    UPI Pay Later
+                                  <span className="text-[10px] font-mono font-semibold text-emerald-300">
+                                    · UPI Pay Later
+                                  </span>
+                                )}
+                                {lim.qPayEligible && (
+                                  <span
+                                    className={`text-[10px] font-mono font-semibold ${
+                                      lim.quickPayEnabled
+                                        ? isCredit && !isFrozen
+                                          ? 'text-emerald-300'
+                                          : 'text-emerald-700'
+                                        : isCredit && !isFrozen
+                                        ? 'text-slate-400'
+                                        : 'text-slate-500'
+                                    }`}
+                                  >
+                                    · Q Pay {lim.quickPayEnabled ? 'ON' : 'OFF'}
                                   </span>
                                 )}
                                 {isFrozen && (
-                                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-red-100 text-red-700">
-                                    FROZEN
+                                  <span className="text-[10px] font-mono font-semibold text-red-700">
+                                    · FROZEN
                                   </span>
                                 )}
                                 {card.cardPinSet && (
                                   <span
-                                    className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
-                                      isCredit && !isFrozen
-                                        ? 'bg-white/15 text-slate-200'
-                                        : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                    className={`text-[10px] font-mono ${
+                                      isCredit && !isFrozen ? 'text-slate-300' : 'text-emerald-700'
                                     }`}
                                   >
-                                    PIN Set
+                                    · PIN Set
                                   </span>
                                 )}
                               </div>
@@ -2654,9 +3167,10 @@ export function CivicBankView({
                             {card.cardNumber || `•••• •••• •••• ${card.cardLast4}`}
                           </p>
 
-                          {isCredit ? (
-                            <div className="space-y-1.5 text-xs">
-                              <div className="flex items-center justify-between font-mono tabular-nums">
+                          {/* Card Limits Summary */}
+                          <div className="space-y-1 text-[11px] font-mono tabular-nums">
+                            {isCredit && (
+                              <div className="flex items-center justify-between text-xs pb-1 border-b border-white/10">
                                 <span className={isFrozen ? 'text-slate-600' : 'text-slate-300'}>
                                   Used: <strong>{creditUsed.toLocaleString()} EMR</strong>
                                 </span>
@@ -2664,45 +3178,219 @@ export function CivicBankView({
                                   Avail: <strong>{creditAvail.toLocaleString()} EMR</strong>
                                 </span>
                               </div>
-                              <p className={`text-[11px] ${isFrozen ? 'text-slate-500' : 'text-slate-400'}`}>
-                                Total Credit Limit: {creditLimit.toLocaleString()} EMR
-                                {card.cardNetwork !== 'RuPay' ? ' · Card Pay-Later (Non-UPI)' : ''}
-                              </p>
-                            </div>
-                          ) : (
-                            <div className="text-xs space-y-1">
-                              {editingDebitLimitCardId === card.id ? (
-                                <div className="flex items-center gap-1.5">
-                                  <input
-                                    type="number"
-                                    min={50}
-                                    value={editingDebitLimitVal}
-                                    onChange={(e) => setEditingDebitLimitVal(Number(e.target.value))}
-                                    className="w-24 px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleSaveDebitCardLimit(card)}
-                                    className="px-2 py-1 text-[11px] font-medium text-white bg-blue-700 rounded cursor-pointer"
-                                  >
-                                    Save
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingDebitLimitCardId('')}
-                                    className="px-2 py-1 text-[11px] text-slate-600 cursor-pointer"
-                                  >
-                                    Cancel
-                                  </button>
-                                </div>
-                              ) : (
-                                <p className="font-mono text-slate-700">
-                                  Debit Withdraw Limit:{' '}
-                                  <strong className="text-emerald-700">
-                                    {(card.cardWithdrawalLimitEmr ?? 800).toLocaleString()} EMR
-                                  </strong>
+                            )}
+
+                            <div
+                              className={`grid grid-cols-2 gap-x-3 gap-y-1 pt-0.5 ${
+                                isCredit && !isFrozen ? 'text-slate-300' : 'text-slate-700'
+                              }`}
+                            >
+                              {isCredit && (
+                                <p className="col-span-2">
+                                  Bank Spending Limit:{' '}
+                                  <strong className={isFrozen ? 'text-slate-900' : 'text-white'}>
+                                    {creditLimit.toLocaleString()} EMR
+                                  </strong>{' '}
+                                  <span className="opacity-70">(Bank set)</span>
                                 </p>
                               )}
+                              <p>
+                                Tx Limit:{' '}
+                                <strong>{lim.transactionLimitEmr.toLocaleString()} EMR</strong>
+                              </p>
+                              <p>
+                                Withdraw:{' '}
+                                <strong>{lim.withdrawalLimitEmr.toLocaleString()} EMR</strong>
+                              </p>
+                              {lim.qPayEligible ? (
+                                <p className="col-span-2">
+                                  Q Pay:{' '}
+                                  <strong>
+                                    {lim.quickPayEnabled
+                                      ? `Enabled · ${lim.quickPayLimitEmr.toLocaleString()} EMR`
+                                      : 'Disabled (Default)'}
+                                  </strong>{' '}
+                                  <span className="opacity-70">
+                                    (max {lim.maxQuickPayLimitEmr.toLocaleString()})
+                                  </span>
+                                </p>
+                              ) : (
+                                <p className="col-span-2 opacity-75">
+                                  {isRuPayUpi
+                                    ? `UPI Pay Limit: ${lim.upiPayLimitEmr.toLocaleString()} EMR · Q Pay: Visa/MC only`
+                                    : 'Q Pay: Visa & Mastercard only'}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Unified Per-Card Limit Settings Panel */}
+                          {isEditingThisCard && canEditLimits && (
+                            <div
+                              className={`rounded-lg p-3 space-y-2.5 border text-xs ${
+                                isCredit && !isFrozen
+                                  ? 'bg-slate-800 border-slate-700 text-slate-100'
+                                  : 'bg-white border-slate-300 text-slate-900'
+                              }`}
+                            >
+                              <p className="text-[11px] font-semibold">
+                                Card Limit Settings ({card.cardNetwork} {card.cardType})
+                              </p>
+
+                              {/* Credit Bank Spending Limit (Bank Teller Only) */}
+                              {isCredit && (
+                                <div>
+                                  <label className="block text-[10px] opacity-80 mb-0.5">
+                                    Bank Spending Limit (Credit Only · Max{' '}
+                                    {MAX_CREDIT_SPENDING_LIMIT_EMR.toLocaleString()} EMR)
+                                  </label>
+                                  {canEditBankSpendingLimit ? (
+                                    <input
+                                      type="number"
+                                      min={MIN_CREDIT_SPENDING_LIMIT_EMR}
+                                      max={MAX_CREDIT_SPENDING_LIMIT_EMR}
+                                      value={editCardSpendingLimit}
+                                      onChange={(e) =>
+                                        setEditCardSpendingLimit(Number(e.target.value))
+                                      }
+                                      className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-slate-900 text-white border border-slate-600 rounded"
+                                    />
+                                  ) : (
+                                    <p className="text-[11px] font-mono opacity-80">
+                                      {creditLimit.toLocaleString()} EMR (Managed exclusively by your home bank branch)
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <label className="block text-[10px] opacity-80 mb-0.5">
+                                    Transaction Limit
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={previewMaxTx}
+                                    value={editCardTxLimit}
+                                    onChange={(e) => setEditCardTxLimit(Number(e.target.value))}
+                                    className={`w-full px-2 py-1 text-xs font-mono tabular-nums border rounded ${
+                                      isCredit && !isFrozen
+                                        ? 'bg-slate-900 text-white border-slate-600'
+                                        : 'bg-slate-50 text-slate-900 border-slate-300'
+                                    }`}
+                                  />
+                                  <p className="text-[10px] font-mono opacity-70 mt-0.5">
+                                    Max: {previewMaxTx.toLocaleString()} EMR
+                                  </p>
+                                </div>
+
+                                <div>
+                                  <label className="block text-[10px] opacity-80 mb-0.5">
+                                    Withdrawal Limit
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={previewMaxWithdraw}
+                                    value={editCardWithdrawLimit}
+                                    onChange={(e) =>
+                                      setEditCardWithdrawLimit(Number(e.target.value))
+                                    }
+                                    className={`w-full px-2 py-1 text-xs font-mono tabular-nums border rounded ${
+                                      isCredit && !isFrozen
+                                        ? 'bg-slate-900 text-white border-slate-600'
+                                        : 'bg-slate-50 text-slate-900 border-slate-300'
+                                    }`}
+                                  />
+                                  <p className="text-[10px] font-mono opacity-70 mt-0.5">
+                                    Max: {previewMaxWithdraw.toLocaleString()} EMR
+                                    {isCredit ? ' (30%)' : ' (Fixed)'}
+                                  </p>
+                                </div>
+                              </div>
+
+                              {/* RuPay Credit UPI Pay Limit */}
+                              {isRuPayUpi && (
+                                <div>
+                                  <label className="block text-[10px] opacity-80 mb-0.5">
+                                    Pay Limit (UPI — RuPay Credit)
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={previewTx}
+                                    value={editCardUpiPayLimit}
+                                    onChange={(e) => setEditCardUpiPayLimit(Number(e.target.value))}
+                                    className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-slate-900 text-white border border-slate-600 rounded"
+                                  />
+                                  <p className="text-[10px] font-mono opacity-70 mt-0.5">
+                                    Max: {previewTx.toLocaleString()} EMR (Transaction Limit)
+                                  </p>
+                                </div>
+                              )}
+
+                              {/* Quick Pay (Q Pay) Toggle & Limit — Visa & Mastercard ONLY */}
+                              {lim.qPayEligible ? (
+                                <div className="pt-2 border-t border-slate-500/20 space-y-2">
+                                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                                    <span className="text-[11px] font-semibold">
+                                      Enable Quick Pay (Q Pay)
+                                    </span>
+                                    <input
+                                      type="checkbox"
+                                      checked={editCardQPayEnabled}
+                                      onChange={(e) => setEditCardQPayEnabled(e.target.checked)}
+                                      className="w-4 h-4 accent-emerald-600 cursor-pointer"
+                                    />
+                                  </label>
+                                  <div>
+                                    <label className="block text-[10px] opacity-80 mb-0.5">
+                                      Q Pay Limit (50% of Transaction Limit max)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={previewMaxQPay}
+                                      disabled={!editCardQPayEnabled}
+                                      value={editCardQPayLimit}
+                                      onChange={(e) =>
+                                        setEditCardQPayLimit(Number(e.target.value))
+                                      }
+                                      className={`w-full px-2 py-1 text-xs font-mono tabular-nums border rounded disabled:opacity-45 ${
+                                        isCredit && !isFrozen
+                                          ? 'bg-slate-900 text-white border-slate-600'
+                                          : 'bg-slate-50 text-slate-900 border-slate-300'
+                                      }`}
+                                    />
+                                    <p className="text-[10px] font-mono opacity-70 mt-0.5">
+                                      Max: {previewMaxQPay.toLocaleString()} EMR (50% of{' '}
+                                      {previewTx.toLocaleString()} EMR Tx Limit)
+                                    </p>
+                                  </div>
+                                </div>
+                              ) : (
+                                <p className="text-[10px] opacity-75 pt-1 border-t border-slate-500/20">
+                                  Quick Pay (Q Pay) is only available on Visa and Mastercard cards.
+                                </p>
+                              )}
+
+                              <div className="flex justify-end gap-1.5 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingLimitsCardId('')}
+                                  className="px-2.5 py-1 text-[11px] opacity-80 hover:opacity-100 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSaveCardLimits(card)}
+                                  className="px-3 py-1 text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded cursor-pointer"
+                                >
+                                  Save Card Limits
+                                </button>
+                              </div>
                             </div>
                           )}
 
@@ -2713,6 +3401,7 @@ export function CivicBankView({
                                 <input
                                   type="number"
                                   min={1}
+                                  max={Math.min(creditAvail, lim.transactionLimitEmr)}
                                   value={cardSpendAmt}
                                   onChange={(e) => setCardSpendAmt(Number(e.target.value))}
                                   placeholder="EMR"
@@ -2767,16 +3456,22 @@ export function CivicBankView({
                                 )}
                               </>
                             )}
-                            {!isCredit && canEditLimits && (
+                            {canEditLimits && (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setEditingDebitLimitCardId(card.id);
-                                  setEditingDebitLimitVal(card.cardWithdrawalLimitEmr ?? 800);
-                                }}
-                                className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                                onClick={() =>
+                                  isEditingThisCard
+                                    ? setEditingLimitsCardId('')
+                                    : openCardLimitsEditor(card)
+                                }
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer ${
+                                  isCredit && !isFrozen
+                                    ? 'bg-white/10 text-white border border-white/20 hover:bg-white/20'
+                                    : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-100'
+                                }`}
                               >
-                                Edit Limit
+                                <SlidersHorizontal className="w-3 h-3" />
+                                <span>{isEditingThisCard ? 'Close Limits' : 'Card Limits'}</span>
                               </button>
                             )}
                             {canEditLimits && (
@@ -2826,16 +3521,17 @@ export function CivicBankView({
                       className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
                     >
                       <option value="bank">
-                        Bank Balance — {activeBank.docId} ({(activeBank.emeraldBalance ?? 0).toLocaleString()} EMR)
+                        Bank Balance — {activeBank.docId} ({(activeBank.emeraldBalance ?? 0).toLocaleString()} EMR · Pay Limit {upiPayLim.toLocaleString()} EMR)
                       </option>
                       {citizenRuPayCreditCards.map((cc) => {
+                        const cLim = getCardLimits(cc);
                         const avail = Math.max(
                           0,
-                          (cc.creditLimitEmr ?? 0) - (cc.creditUsedEmr ?? 0)
+                          cLim.bankSpendingLimitEmr - (cc.creditUsedEmr ?? 0)
                         );
                         return (
                           <option key={cc.id} value={`card:${cc.id}`}>
-                            RuPay Credit •••• {cc.cardLast4} — Pay Later ({avail.toLocaleString()} EMR avail)
+                            RuPay Credit •••• {cc.cardLast4} — Pay Later ({avail.toLocaleString()} EMR avail · UPI Limit {cLim.upiPayLimitEmr.toLocaleString()})
                           </option>
                         );
                       })}

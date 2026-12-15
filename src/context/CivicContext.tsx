@@ -268,6 +268,8 @@ export interface CivicContextValue {
   bankCards: FinanceRecord[];
   bankRequests: FinanceRecord[];
   bankAlerts: FinanceRecord[];
+  merchants: FinanceRecord[];
+  quickPayCodes: FinanceRecord[];
   taxBills: FinanceRecord[];
   scanLogs: FinanceRecord[];
 
@@ -1349,6 +1351,8 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const bankCards = finance.filter((f) => f.kind === 'card');
   const bankRequests = finance.filter((f) => f.kind === 'bank_request');
   const bankAlerts = finance.filter((f) => f.kind === 'bank_alert');
+  const merchants = finance.filter((f) => f.kind === 'merchant');
+  const quickPayCodes = finance.filter((f) => f.kind === 'quick_pay');
   const taxBills = finance.filter((f) => f.kind === 'tax');
   const scanLogs = finance.filter((f) => f.kind === 'scan');
 
@@ -1399,6 +1403,8 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         bankCards,
         bankRequests,
         bankAlerts,
+        merchants,
+        quickPayCodes,
         taxBills,
         scanLogs,
         seedStarterWorld,

@@ -10,6 +10,7 @@ import {
   LogOut,
   Send,
   ShieldCheck,
+  Store,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import { verifySecret } from '../lib/security';
@@ -17,11 +18,12 @@ import { hasLocalDeviceAuthCredential, verifyDeviceAuth } from '../lib/deviceAut
 import { navigateToAppMode, usePWAInstall } from '../hooks/usePWAInstall';
 import { CivicBankView } from './CivicBankView';
 import { BankPayView } from './BankPayView';
+import { MerchantHubView } from './MerchantHubView';
 import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { BankSecurityPinsPanel } from './BankSecurityPinsPanel';
 import { InstallAppsModal, PWAInstallButton } from './InstallAppsHub';
 
-type BankAppTab = 'pay' | 'banking' | 'alerts' | 'security';
+type BankAppTab = 'pay' | 'merchant' | 'banking' | 'alerts' | 'security';
 
 export function CivicBankApp() {
   const {
@@ -251,7 +253,8 @@ export function CivicBankApp() {
     count?: number;
   }[] = [
     { id: 'banking', label: 'Accounts, Cards & UPI', mobileLabel: 'Accounts', icon: Landmark },
-    { id: 'pay', label: 'Pay & Bills', mobileLabel: 'Pay', icon: Send },
+    { id: 'pay', label: 'Pay & Quick Pay', mobileLabel: 'Pay', icon: Send },
+    { id: 'merchant', label: 'Merchant & POS', mobileLabel: 'Merchant', icon: Store },
     {
       id: 'alerts',
       label: 'Requests & Alerts',
@@ -397,6 +400,15 @@ export function CivicBankApp() {
                 <Lock className="w-4 h-4" />
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setShowAppsModal(true)}
+              className="lg:hidden p-2 text-slate-600 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer"
+              aria-label="Switch or Install Apps"
+              title="Switch or Install Apps"
+            >
+              <Download className="w-4 h-4" />
+            </button>
             <PWAInstallButton compact />
           </div>
         </header>
@@ -443,6 +455,10 @@ export function CivicBankApp() {
 
           {tab === 'pay' && <BankPayView citizen={activeCitizen} />}
 
+          {tab === 'merchant' && (
+            <MerchantHubView scopedCitizenDocId={activeCitizen.docId} />
+          )}
+
           {tab === 'banking' && (
             <CivicBankView
               scopedCitizenDocId={activeCitizen.docId}
@@ -488,18 +504,10 @@ export function CivicBankApp() {
                     </span>
                   )}
                 </div>
-                <span className="truncate">{item.mobileLabel}</span>
+                <span className="truncate whitespace-nowrap">{item.mobileLabel}</span>
               </button>
             );
           })}
-          <button
-            type="button"
-            onClick={() => setShowAppsModal(true)}
-            className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-slate-500 hover:text-emerald-700 cursor-pointer"
-          >
-            <Download className="w-5 h-5" />
-            <span>Apps</span>
-          </button>
         </div>
       </nav>
 

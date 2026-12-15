@@ -7,6 +7,7 @@ import {
   Copy,
   CreditCard,
   Landmark,
+  Nfc,
   Receipt,
   Send,
   ShieldCheck,
@@ -22,10 +23,12 @@ import {
   ionToEmr,
 } from '../lib/currency';
 import { verifySecret } from '../lib/security';
+import { getBankAccountLimits, getCardLimits } from '../lib/bankLimits';
 import { FindBar } from './FindBar';
 import { PinPromptModal } from './PinPromptModal';
+import { QuickPayCustomerPanel } from './QuickPayCustomerPanel';
 
-type PayMode = 'send' | 'bills' | 'self';
+type PayMode = 'send' | 'quickpay' | 'bills' | 'self';
 
 interface PaymentReceipt {
   txId: string;
@@ -215,6 +218,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       'CreditCardUPI',
       'CreditCardBill',
       'CreditCardSpend',
+      'MerchantSale',
+      'QuickPay',
       'TaxPayment',
       'Transfer',
     ]);
@@ -400,6 +405,14 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         notify('Cannot send to the same bank account. Use Self Transfer instead.', 'error');
         return;
       }
+      const bankLimits = getBankAccountLimits(selectedSourceBank);
+      if (amt > bankLimits.upiPayLimitEmr) {
+        notify(
+          `Exceeds your account UPI Pay Limit (${bankLimits.upiPayLimitEmr.toLocaleString()} EMR). Adjust it in Accounts → Limits & Alerts.`,
+          'error'
+        );
+        return;
+      }
       if ((selectedSourceBank.emeraldBalance ?? 0) < amt) {
         notify(
           `Insufficient balance (${(selectedSourceBank.emeraldBalance ?? 0).toLocaleString()} EMR available).`,
@@ -499,9 +512,24 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     }
 
     if (selectedSourceCard) {
+      const cardLimits = getCardLimits(selectedSourceCard);
+      if (amt > cardLimits.upiPayLimitEmr) {
+        notify(
+          `Exceeds RuPay Credit UPI Pay Limit (${cardLimits.upiPayLimitEmr.toLocaleString()} EMR). Adjust it in Card Limits.`,
+          'error'
+        );
+        return;
+      }
+      if (amt > cardLimits.transactionLimitEmr) {
+        notify(
+          `Exceeds card Transaction Limit (${cardLimits.transactionLimitEmr.toLocaleString()} EMR).`,
+          'error'
+        );
+        return;
+      }
       const avail = Math.max(
         0,
-        (selectedSourceCard.creditLimitEmr ?? 0) - (selectedSourceCard.creditUsedEmr ?? 0)
+        cardLimits.bankSpendingLimitEmr - (selectedSourceCard.creditUsedEmr ?? 0)
       );
       if (amt > avail) {
         notify(
@@ -951,11 +979,11 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         </div>
 
         {/* Clean Segmented Mode Tabs */}
-        <div className="inline-grid grid-cols-3 bg-white border border-slate-200 rounded-xl p-1 gap-1 self-start sm:self-auto w-full sm:w-auto">
+        <div className="inline-grid grid-cols-4 bg-white border border-slate-200 rounded-xl p-1 gap-1 self-start sm:self-auto w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setMode('send')}
-            className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+            className={`min-h-[40px] px-3 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
               mode === 'send'
                 ? 'bg-emerald-700 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -966,8 +994,20 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           </button>
           <button
             type="button"
+            onClick={() => setMode('quickpay')}
+            className={`min-h-[40px] px-3 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+              mode === 'quickpay'
+                ? 'bg-emerald-700 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <Nfc className="w-3.5 h-3.5" />
+            <span>Quick Pay</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setMode('bills')}
-            className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+            className={`min-h-[40px] px-3 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
               mode === 'bills'
                 ? 'bg-emerald-700 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -979,7 +1019,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           <button
             type="button"
             onClick={() => setMode('self')}
-            className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+            className={`min-h-[40px] px-3 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
               mode === 'self'
                 ? 'bg-emerald-700 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -1085,9 +1125,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                 </select>
                 <p className="text-xs text-slate-500 font-mono tabular-nums">
                   {selectedSourceBank
-                    ? `Available balance: ${(selectedSourceBank.emeraldBalance ?? 0).toLocaleString()} EMR · ${selectedSourceBank.branchName || selectedSourceBank.branchCode || 'Main Branch'}`
+                    ? `Available: ${(selectedSourceBank.emeraldBalance ?? 0).toLocaleString()} EMR · UPI Pay Limit: ${getBankAccountLimits(selectedSourceBank).upiPayLimitEmr.toLocaleString()} EMR · ${selectedSourceBank.branchName || selectedSourceBank.branchCode || 'Main Branch'}`
                     : selectedSourceCard
-                      ? `Available RuPay credit: ${sourceAvailableEmr.toLocaleString()} EMR of ${(selectedSourceCard.creditLimitEmr ?? 0).toLocaleString()} EMR limit`
+                      ? `Available RuPay credit: ${sourceAvailableEmr.toLocaleString()} EMR of ${getCardLimits(selectedSourceCard).bankSpendingLimitEmr.toLocaleString()} EMR · UPI Pay Limit: ${getCardLimits(selectedSourceCard).upiPayLimitEmr.toLocaleString()} EMR`
                       : 'Select an account'}
                 </p>
               </div>
@@ -1280,6 +1320,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
               </div>
             </form>
           )}
+
+          {mode === 'quickpay' && <QuickPayCustomerPanel citizen={citizen} />}
 
           {mode === 'bills' && (
             <div className="space-y-5">

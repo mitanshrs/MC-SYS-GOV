@@ -13,6 +13,7 @@ import {
   Route,
   ScanLine,
   Search,
+  Store,
   TrainFront,
   Users,
   X,
@@ -27,6 +28,7 @@ import { TransitAndTerritoriesView } from './TransitAndTerritoriesView';
 import { PassesPostpaidMembershipView } from './PassesPostpaidMembershipView';
 import { GovStaffAndQueueView } from './GovStaffAndQueueView';
 import { CivicBankView } from './CivicBankView';
+import { MerchantHubView } from './MerchantHubView';
 import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { UniversalDocSearchView } from './UniversalDocSearchView';
 import { PWAInstallButton } from './InstallAppsHub';
@@ -42,6 +44,7 @@ type GovTab =
   | 'passes'
   | 'queue_staff'
   | 'bank'
+  | 'merchants'
   | 'requests_alerts';
 
 export function GovToolsPortal() {
@@ -203,6 +206,12 @@ export function GovToolsPortal() {
                 ? 'Bank Branch Counter'
                 : 'Civic Bank & Taxes',
             icon: Landmark,
+            allowed: hasTool('bank') || hasTool('taxes'),
+          },
+          {
+            id: 'merchants',
+            label: 'Merchants & Business Tax',
+            icon: Store,
             allowed: hasTool('bank') || hasTool('taxes'),
           },
           {
@@ -537,6 +546,9 @@ export function GovToolsPortal() {
               hasTool('settings')) && <GovStaffAndQueueView />}
           {tab === 'bank' && (hasTool('bank') || hasTool('taxes')) && (
             <CivicBankView isGovMode />
+          )}
+          {tab === 'merchants' && (hasTool('bank') || hasTool('taxes')) && (
+            <MerchantHubView />
           )}
           {tab === 'requests_alerts' && (hasTool('bank') || hasTool('approvals')) && (
             <BankRequestsAlertsView isGovMode />

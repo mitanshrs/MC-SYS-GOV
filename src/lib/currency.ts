@@ -116,7 +116,7 @@ export function generateAgentAccessCode(): string {
 }
 
 export function generateBankTxId(
-  prefix: 'DP' | 'WD' | 'UP' | 'CC',
+  prefix: 'DP' | 'WD' | 'UP' | 'CC' | 'QP' | 'MR',
   branchOrScope?: string
 ): string {
   const rand = Math.floor(1000 + Math.random() * 9000);
@@ -153,6 +153,21 @@ export function generateVerificationCode(): string {
     // Fallback below
   }
   return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+export function generateQuickPayCode(digits: 6 | 7 | 8 = 6): string {
+  const min = Math.pow(10, digits - 1);
+  const span = 9 * min;
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const arr = new Uint32Array(1);
+      crypto.getRandomValues(arr);
+      return String(min + (arr[0] % span));
+    }
+  } catch {
+    // Fallback below
+  }
+  return String(Math.floor(min + Math.random() * span));
 }
 
 export function sanitizeDocKey(raw: string): string {
