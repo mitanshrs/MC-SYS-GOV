@@ -8,9 +8,11 @@ import {
   CheckCircle2,
   Copy,
   CreditCard,
+  Flag,
   KeyRound,
   Landmark,
   Lock,
+  Percent,
   Plus,
   Receipt,
   Search,
@@ -20,6 +22,7 @@ import {
   Snowflake,
   Star,
   Trash2,
+  TrendingUp,
 } from 'lucide-react';
 import { isBankBranchRank, useCivic } from '../context/CivicContext';
 import {
@@ -51,8 +54,21 @@ import {
   getCardLimits,
   isQuickPayNetworkEligible,
 } from '../lib/bankLimits';
+import {
+  CARD_PIN_REQUIRED_THRESHOLD_PCT,
+  CREDIT_CARD_MONTHLY_INTEREST_PCT,
+  CREDIT_FRAUD_REPORT_MIN_PCT,
+  DEFAULT_CARD_EXP_THRESHOLD_PCT,
+  MAX_CARD_EXP_THRESHOLD_PCT,
+  MIN_CARD_EXP_THRESHOLD_PCT,
+  calculateMonthlyCreditCardInterest,
+  clampCardExpThresholdPct,
+  computeBankIdleInterestSummary,
+  evaluateTransactionDisputePolicy,
+  getCreditCardInterestRatePct,
+} from '../lib/bankEconomics';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
-import { BankAccountType, CardNetwork, CardType, FinanceRecord } from '../types/civic';
+import { BankAccountType, BankTransaction, CardNetwork, CardType, FinanceRecord } from '../types/civic';
 import { CitizenCodeInput } from './CitizenCodeInput';
 import { FindBar } from './FindBar';
 import { PinPromptModal } from './PinPromptModal';
@@ -85,6 +101,7 @@ export function CivicBankView({
     bankAccounts,
     bankCards,
     bankRequests,
+    merchants,
     taxBills,
     operatorSession,
     hasTool,
@@ -334,6 +351,14 @@ export function CivicBankView({
   const [editCardQPayEnabled, setEditCardQPayEnabled] = useState<boolean>(false);
   const [editCardQPayLimit, setEditCardQPayLimit] = useState<number>(500);
   const [editCardUpiPayLimit, setEditCardUpiPayLimit] = useState<number>(1000);
+  const [editCardExpThresholdPct, setEditCardExpThresholdPct] = useState<number>(
+    DEFAULT_CARD_EXP_THRESHOLD_PCT
+  );
+
+  // Inline Fraud Dispute & Refund Request state (Ledger)
+  const [disputingTxId, setDisputingTxId] = useState<string>('');
+  const [disputeReason, setDisputeReason] = useState<string>('');
+  const [disputeProof, setDisputeProof] = useState<string>('');
 
   // Last Teller Receipt Banner
   const [lastReceipt, setLastReceipt] = useState<{
@@ -1369,13 +1394,20 @@ export function CivicBankView({
           cardNumber: gen.formatted,
           cardLast4: gen.last4,
           cardExpiry: gen.expiry,
+          cardExpThresholdPct: DEFAULT_CARD_EXP_THRESHOLD_PCT,
           cardWithdrawalLimitEmr: initWithdrawLimit,
           transactionLimitEmr: initTxLimit,
           quickPayEnabled: false,
           ...(initQPayLimit !== undefined ? { quickPayLimitEmr: initQPayLimit } : {}),
           ...(isUpiCredit ? { upiPayLimitEmr: initTxLimit } : {}),
-          creditLimitEmr: newCardType === 'Credit' ? clampedCreditLimit : undefined,
-          creditUsedEmr: newCardType === 'Credit' ? 0 : undefined,
+          ...(newCardType === 'Credit'
+            ? {
+                creditLimitEmr: clampedCreditLimit,
+                creditUsedEmr: 0,
+                interestRatePct: getCreditCardInterestRatePct({ cardNetwork: newCardNetwork }),
+                creditInterestAccruedEmr: 0,
+              }
+            : {}),
           upiCreditEnabled: isUpiCredit,
           status: 'Active',
           madeByMark: mark,
@@ -1456,6 +1488,7 @@ export function CivicBankView({
     setEditCardQPayEnabled(lim.quickPayEnabled);
     setEditCardQPayLimit(lim.quickPayLimitEmr || lim.maxQuickPayLimitEmr || 250);
     setEditCardUpiPayLimit(lim.upiPayLimitEmr || lim.maxUpiPayLimitEmr || lim.transactionLimitEmr);
+    setEditCardExpThresholdPct(clampCardExpThresholdPct(card.cardExpThresholdPct));
   };
 
   const handleSaveCardLimits = async (card: FinanceRecord) => {
@@ -1497,10 +1530,13 @@ export function CivicBankView({
       ? Math.min(clampedTx, Math.max(1, Number(editCardUpiPayLimit) || clampedTx))
       : undefined;
 
+    const clampedExpPct = clampCardExpThresholdPct(editCardExpThresholdPct);
+
     const patch: Record<string, unknown> = {
       transactionLimitEmr: clampedTx,
       cardWithdrawalLimitEmr: clampedWithdraw,
       quickPayEnabled: clampedQPayEnabled,
+      cardExpThresholdPct: clampedExpPct,
     };
     if (qPayEligible) {
       patch.quickPayLimitEmr = clampedQPayLimit;
@@ -1530,7 +1566,7 @@ export function CivicBankView({
             title: `Card Limits Updated (${card.cardNetwork} •••• ${card.cardLast4})`.slice(0, 120),
             message: `${
               isCredit ? `Bank Limit: ${effectiveSpendingLimit.toLocaleString()} EMR · ` : ''
-            }Tx: ${clampedTx.toLocaleString()} EMR · Withdraw: ${clampedWithdraw.toLocaleString()} EMR${
+            }Tx: ${clampedTx.toLocaleString()} EMR · EXP ≥ ${clampedExpPct}% · PIN ≥ 50% · Withdraw: ${clampedWithdraw.toLocaleString()} EMR${
               qPayEligible
                 ? ` · Q Pay: ${clampedQPayEnabled ? `ON (${clampedQPayLimit.toLocaleString()} EMR)` : 'OFF'}`
                 : ''
@@ -1586,6 +1622,10 @@ export function CivicBankView({
               type: 'CreditCardSpend',
               amountEmr: -cardSpendAmt,
               counterparty: `${card.cardNetwork} Credit •••• ${card.cardLast4}`,
+              cardId: card.id,
+              cardLast4: card.cardLast4,
+              cardNetwork: card.cardNetwork,
+              paymentMethod: 'CreditSpend',
               note: cardSpendMemo.trim() || `Pay-Later Card Spend (${card.cardNetwork} •••• ${card.cardLast4})`,
             },
             ...(activeBank.transactions || []),
@@ -1636,21 +1676,262 @@ export function CivicBankView({
     await executeCreditCardSpend(card);
   };
 
-  // Settle Credit Card Bill from Linked Bank Account EMR Balance
+  // Apply Monthly Network-Based Credit Card Interest
+  const handleApplyCreditCardInterest = async (card: FinanceRecord) => {
+    if (!activeBank || card.cardType !== 'Credit') return;
+    const calc = calculateMonthlyCreditCardInterest(card);
+    if (calc.principalUsedEmr <= 0 || calc.nextCycleInterestEmr <= 0) {
+      notify('No unpaid credit balance to accrue interest on.', 'info');
+      return;
+    }
+    const nextAccrued = Number((calc.accruedInterestEmr + calc.nextCycleInterestEmr).toFixed(2));
+    const txId = generateBankTxId('CC', 'INT');
+    const isoNow = new Date().toISOString().slice(0, 40);
+    await runSafe(async () => {
+      await upsertDoc(
+        'finance',
+        card.id,
+        {
+          interestRatePct: calc.ratePct,
+          creditInterestAccruedEmr: nextAccrued,
+          lastInterestAppliedAt: isoNow,
+        },
+        false
+      );
+      await upsertDoc(
+        'finance',
+        activeBank.id,
+        {
+          transactions: [
+            {
+              id: `tx_${Date.now()}_cint`,
+              txId,
+              timestamp: nowStr(),
+              type: 'CreditInterest',
+              amountEmr: -calc.nextCycleInterestEmr,
+              cardId: card.id,
+              cardLast4: card.cardLast4,
+              cardNetwork: card.cardNetwork,
+              counterparty: `${card.cardNetwork} Credit •••• ${card.cardLast4}`,
+              note: `Monthly Credit Interest (${calc.ratePct}%/mo on ${calc.principalUsedEmr.toLocaleString()} EMR balance)`,
+            },
+            ...(activeBank.transactions || []),
+          ].slice(0, 100),
+        },
+        false
+      );
+      notify(
+        `Applied ${calc.nextCycleInterestEmr.toLocaleString()} EMR (${calc.ratePct}%/mo ${card.cardNetwork}) interest to •••• ${card.cardLast4}`,
+        'info'
+      );
+    });
+  };
+
+  // Credit Monthly Automatic Idle-Balance Interest (2% -> 10% curve) to Bank Account
+  const handleCreditBankIdleInterest = async () => {
+    if (!activeBank) return;
+    const summary = computeBankIdleInterestSummary(activeBank);
+    if (summary.idleEligibleEmr <= 0 || summary.projectedMonthlyInterestEmr <= 0) {
+      notify('No untouched 30-day idle balance available to earn interest.', 'info');
+      return;
+    }
+    if (!summary.cycleReady && !isBankTeller) {
+      const daysLeft = Math.max(1, 30 - (summary.daysSinceLastCredit ?? 0));
+      notify(
+        `Monthly interest was already credited ${summary.daysSinceLastCredit}d ago. Next automatic cycle unlocks in ${daysLeft}d.`,
+        'info'
+      );
+      return;
+    }
+
+    const payout = summary.projectedMonthlyInterestEmr;
+    const txId = generateBankTxId('DP', 'INT');
+    const isoNow = new Date().toISOString().slice(0, 40);
+    await runSafe(async () => {
+      await upsertDoc(
+        'finance',
+        activeBank.id,
+        {
+          emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) + payout).toFixed(2)),
+          lastInterestCreditedAt: isoNow,
+          totalInterestEarnedEmr: Number((summary.totalInterestEarnedEmr + payout).toFixed(2)),
+          transactions: [
+            {
+              id: `tx_${Date.now()}_bint`,
+              txId,
+              timestamp: nowStr(),
+              type: 'InterestPayout',
+              amountEmr: payout,
+              branchCode: activeBank.branchCode,
+              branchName: activeBank.branchName,
+              note: `Monthly Idle-Balance Interest (${summary.ratePct.toFixed(2)}% ${summary.tierName} on ${summary.idleEligibleEmr.toLocaleString()} EMR untouched 30d)`,
+            },
+            ...(activeBank.transactions || []),
+          ].slice(0, 100),
+        },
+        false
+      );
+      await upsertDoc(
+        'finance',
+        `fin_alr_${Date.now()}_int`,
+        {
+          kind: 'bank_alert',
+          docId: generateDocId('ALR', activeBank.areaCode || 'INT'),
+          citizenDocId: (activeBank.citizenDocId || '').slice(0, 40),
+          bankAccountId: activeBank.id,
+          bankDocId: activeBank.docId,
+          branchCode: (activeBank.branchCode || 'BR-MC01-MAIN').slice(0, 32),
+          alertType: 'InterestPayout',
+          severity: 'info',
+          title: `Bank Interest Credited (+${payout.toLocaleString()} EMR)`.slice(0, 120),
+          message: `${txId}: Earned ${summary.ratePct.toFixed(2)}% (${summary.tierName}) on ${summary.idleEligibleEmr.toLocaleString()} EMR idle balance in ${activeBank.docId}.`.slice(
+            0,
+            320
+          ),
+          amountEmr: payout,
+          read: false,
+          status: 'Active',
+          madeByMark: (operatorSession?.officialMark || 'CIVIC-BANK-AUTO').slice(0, 80),
+        },
+        true
+      );
+      notify(
+        `${txId}: Credited +${payout.toLocaleString()} EMR (${summary.ratePct.toFixed(2)}% idle interest) to ${activeBank.docId}`,
+        'success'
+      );
+    });
+  };
+
+  // Submit Fraud Dispute / Refund Request from Account Ledger
+  const handleSubmitFraudDispute = async (tx: BankTransaction) => {
+    if (!activeBank) return;
+    const policy = evaluateTransactionDisputePolicy(tx, bankCards, merchants);
+    if (!policy.canOpenDispute || !policy.disputeSourceType) {
+      notify(policy.policyLabel, 'error');
+      return;
+    }
+    if (policy.requiresFraudProof && disputeProof.trim().length < 8) {
+      notify(
+        'Quick Pay transactions are NON-REFUNDABLE unless you provide proof of fraud / non-user transaction (at least 8 characters) or the merchant is flagged as fraud.',
+        'error'
+      );
+      return;
+    }
+
+    const amt = Math.abs(Number(tx.amountEmr ?? 0));
+    const frdDocId = generateDocId('FRD', activeBank.areaCode || 'BNK');
+    const mark = (
+      operatorSession?.officialMark ||
+      holderCitizen?.username ||
+      activeBank.citizenDocId ||
+      'CITIZEN'
+    ).slice(0, 80);
+
+    await runSafe(async () => {
+      await upsertDoc(
+        'finance',
+        `fin_frd_${Date.now()}`,
+        {
+          kind: 'bank_request',
+          requestType: 'FraudDispute',
+          docId: frdDocId.slice(0, 40),
+          citizenDocId: (activeBank.citizenDocId || '').slice(0, 40),
+          bankAccountId: activeBank.id.slice(0, 128),
+          bankDocId: activeBank.docId.slice(0, 40),
+          branchCode: (activeBank.branchCode || 'BR-MC01-MAIN').slice(0, 32),
+          disputedTxId: (tx.txId || tx.id).slice(0, 64),
+          disputedAmountEmr: Number(amt.toFixed(2)),
+          disputeSourceType: policy.disputeSourceType,
+          fraudProof: (
+            disputeProof.trim() ||
+            (policy.merchantFlaggedFraud
+              ? 'Merchant already flagged as fraudulent by Federal Bank.'
+              : 'Credit card transaction ≥ 10% of total limit reported as unauthorized.')
+          ).slice(0, 320),
+          reason: (
+            disputeReason.trim() ||
+            (policy.isQuickPay
+              ? 'Quick Pay unauthorized/fraudulent charge dispute'
+              : `Credit card fraud report (${policy.creditPctOfTotalLimit ?? 10}% of total limit)`)
+          ).slice(0, 240),
+          ...(tx.merchantId ? { merchantId: tx.merchantId.slice(0, 128) } : {}),
+          ...(tx.merchantDocId ? { merchantDocId: tx.merchantDocId.slice(0, 40) } : {}),
+          ...(tx.merchantName || tx.counterparty
+            ? { merchantName: (tx.merchantName || tx.counterparty || '').slice(0, 100) }
+            : {}),
+          ...(tx.cardId ? { cardId: tx.cardId.slice(0, 128) } : {}),
+          ...(tx.cardLast4 ? { cardLast4: tx.cardLast4.slice(0, 8) } : {}),
+          ...(tx.cardNetwork ? { cardNetwork: tx.cardNetwork } : {}),
+          status: 'Pending',
+          madeByMark: mark,
+          approvedByMark: 'Pending Review',
+          approvalStatus: 'Pending_Gov_Worker',
+        },
+        true
+      );
+
+      // Mark transaction as disputeStatus: 'Pending'
+      const updatedTxs = (activeBank.transactions || []).map((t) =>
+        t.id === tx.id ? { ...t, disputeStatus: 'Pending' as const } : t
+      );
+      await upsertDoc('finance', activeBank.id, { transactions: updatedTxs }, false);
+
+      await upsertDoc(
+        'finance',
+        `fin_alr_${Date.now()}_frd`,
+        {
+          kind: 'bank_alert',
+          docId: generateDocId('ALR', activeBank.areaCode || 'FRD'),
+          citizenDocId: (activeBank.citizenDocId || '').slice(0, 40),
+          bankAccountId: activeBank.id,
+          bankDocId: activeBank.docId,
+          branchCode: (activeBank.branchCode || 'BR-MC01-MAIN').slice(0, 32),
+          alertType: 'FraudDispute',
+          severity: 'high',
+          title: `Fraud Dispute Filed (${frdDocId} · ${amt.toLocaleString()} EMR)`.slice(0, 120),
+          message: `Disputed ${policy.disputeSourceType} transaction ${tx.txId || tx.id} (${amt.toLocaleString()} EMR). Awaiting Bank Manager refund review in Requests & Alerts.`.slice(
+            0,
+            320
+          ),
+          amountEmr: Number(amt.toFixed(2)),
+          read: false,
+          status: 'Active',
+          madeByMark: mark,
+        },
+        true
+      );
+
+      setDisputingTxId('');
+      setDisputeReason('');
+      setDisputeProof('');
+      notify(
+        `Submitted Fraud Dispute ${frdDocId} (${amt.toLocaleString()} EMR) to Bank Requests & Alerts.`,
+        'success'
+      );
+    });
+  };
+
+  // Settle Credit Card Bill (Principal + Accrued Network Interest) from Linked Bank Account EMR Balance
   const handlePayCreditBill = async (card: FinanceRecord) => {
     if (!activeBank) return;
-    const due = card.creditUsedEmr ?? 0;
+    const calc = calculateMonthlyCreditCardInterest(card);
+    const due = calc.totalDueEmr;
     if (due <= 0) {
       notify('No balance due on this credit card.', 'info');
       return;
     }
     if ((activeBank.emeraldBalance ?? 0) < due) {
-      notify(`Insufficient EMR balance (${activeBank.emeraldBalance ?? 0} EMR) to pay ${due} EMR bill.`, 'error');
+      notify(`Insufficient EMR balance (${activeBank.emeraldBalance ?? 0} EMR) to pay ${due} EMR bill (includes ${calc.accruedInterestEmr} EMR interest).`, 'error');
       return;
     }
     const txId = generateBankTxId('CC', 'BILL');
     await runSafe(async () => {
-      await upsertDoc('finance', card.id, { creditUsedEmr: 0 }, false);
+      await upsertDoc(
+        'finance',
+        card.id,
+        { creditUsedEmr: 0, creditInterestAccruedEmr: 0 },
+        false
+      );
       await upsertDoc(
         'finance',
         activeBank.id,
@@ -1663,8 +1944,11 @@ export function CivicBankView({
               timestamp: nowStr(),
               type: 'CreditCardBill',
               amountEmr: -due,
+              cardId: card.id,
+              cardLast4: card.cardLast4,
+              cardNetwork: card.cardNetwork,
               counterparty: `${card.cardNetwork} Credit •••• ${card.cardLast4}`,
-              note: `Settled ${card.cardNetwork} Credit Card Bill (${card.docId})`,
+              note: `Settled ${card.cardNetwork} Credit Card Bill (${card.docId}${calc.accruedInterestEmr > 0 ? ` · incl. ${calc.accruedInterestEmr} EMR interest` : ''})`,
             },
             ...(activeBank.transactions || []),
           ].slice(0, 100),
@@ -1776,9 +2060,15 @@ export function CivicBankView({
                 amountEmr: -upiAmountEmr,
                 counterparty: `${resolvedUpiRecipient.holderName} (${targetBank.docId})`,
                 upiId: resolvedUpiRecipient.matchedHandle,
+                cardId: ruPayCard.id,
+                cardLast4: ruPayCard.cardLast4,
+                cardNetwork: ruPayCard.cardNetwork,
+                paymentMethod: 'CreditSpend',
+                cardTaxEmr: 0,
+                cardTaxPaidBy: 'Free',
                 note:
                   upiMemo.trim() ||
-                  `RuPay Credit UPI (•••• ${ruPayCard.cardLast4} · Pay Later) to ${receiverDisplay}`,
+                  `RuPay Credit UPI (•••• ${ruPayCard.cardLast4} · Pay Later · 0% Tax) to ${receiverDisplay}`,
               },
               ...(cardLinkedBank.transactions || []),
             ].slice(0, 100),
@@ -2540,6 +2830,72 @@ export function CivicBankView({
                   </div>
                 </div>
 
+                {/* Automatic Idle-Balance Bank Interest Panel (2% -> 10% curve) */}
+                {(() => {
+                  const yieldInfo = computeBankIdleInterestSummary(activeBank);
+                  return (
+                    <div className="bg-emerald-50/60 border border-emerald-200 rounded-xl p-4 space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex items-start gap-2">
+                          <TrendingUp className="w-4 h-4 text-emerald-700 mt-0.5 shrink-0" />
+                          <div>
+                            <p className="text-xs font-semibold text-emerald-950">
+                              Automatic Idle-Balance Interest ·{' '}
+                              <span className="font-mono tabular-nums text-emerald-700">
+                                {yieldInfo.ratePct.toFixed(2)}% / mo
+                              </span>{' '}
+                              ({yieldInfo.tierName})
+                            </p>
+                            <p className="text-[11px] text-emerald-900/80 mt-0.5">
+                              Untouched money over the last 30 days earns auto-scaling interest from{' '}
+                              <strong>2.00%</strong> up to <strong>10.00%</strong> cap (8%+ unlocks at 500,000 EMR idle).
+                            </p>
+                          </div>
+                        </div>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            disabled={yieldInfo.projectedMonthlyInterestEmr <= 0}
+                            onClick={() => void handleCreditBankIdleInterest()}
+                            className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            Credit +{yieldInfo.projectedMonthlyInterestEmr.toLocaleString()} EMR
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono tabular-nums pt-1 border-t border-emerald-200/70">
+                        <div>
+                          <span className="block font-sans text-emerald-900/70">Idle Eligible (30d)</span>
+                          <strong className="text-emerald-950">
+                            {yieldInfo.idleEligibleEmr.toLocaleString()} EMR
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="block font-sans text-emerald-900/70">Moved Out (30d)</span>
+                          <strong className="text-slate-700">
+                            {yieldInfo.movedLast30DaysEmr.toLocaleString()} EMR
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="block font-sans text-emerald-900/70">Next Tier Goal</span>
+                          <strong className="text-emerald-950">
+                            {yieldInfo.nextTierMinEmr !== null
+                              ? `${yieldInfo.nextTierRatePct?.toFixed(1)}% @ ${yieldInfo.nextTierMinEmr.toLocaleString()}`
+                              : '10.0% Max Cap'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="block font-sans text-emerald-900/70">Total Earned</span>
+                          <strong className="text-emerald-700">
+                            +{yieldInfo.totalInterestEarnedEmr.toLocaleString()} EMR
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Collapsible Account Payment, Withdrawal Limits & Big Payment Alert Settings */}
                 {showLimitsPanel && canEditLimits && (
                   <form
@@ -2981,11 +3337,11 @@ export function CivicBankView({
                           {CARD_NETWORKS.map((net) => (
                             <option key={net} value={net}>
                               {net}
-                              {newCardType === 'Credit' && net === 'RuPay'
-                                ? ' (UPI Pay Later)'
-                                : net === 'Visa' || net === 'Mastercard'
-                                ? ' (Q Pay Ready)'
-                                : ''}
+                              {newCardType === 'Credit'
+                                ? ` (${CREDIT_CARD_MONTHLY_INTEREST_PCT[net]}%/mo${net === 'RuPay' ? ' · UPI Pay Later · 0% Tax' : ' · Q Pay Ready'})`
+                                : net === 'RuPay'
+                                ? ' (0% Card Tax Free)'
+                                : ' (Q Pay Ready)'}
                             </option>
                           ))}
                         </select>
@@ -3167,62 +3523,94 @@ export function CivicBankView({
                             {card.cardNumber || `•••• •••• •••• ${card.cardLast4}`}
                           </p>
 
-                          {/* Card Limits Summary */}
-                          <div className="space-y-1 text-[11px] font-mono tabular-nums">
-                            {isCredit && (
-                              <div className="flex items-center justify-between text-xs pb-1 border-b border-white/10">
-                                <span className={isFrozen ? 'text-slate-600' : 'text-slate-300'}>
-                                  Used: <strong>{creditUsed.toLocaleString()} EMR</strong>
-                                </span>
-                                <span className={isFrozen ? 'text-slate-600' : 'text-emerald-300'}>
-                                  Avail: <strong>{creditAvail.toLocaleString()} EMR</strong>
-                                </span>
-                              </div>
-                            )}
+                          {/* Card Limits, Interest & POS Threshold Summary */}
+                          {(() => {
+                            const creditCalc = isCredit
+                              ? calculateMonthlyCreditCardInterest(card)
+                              : null;
+                            const expPct = clampCardExpThresholdPct(card.cardExpThresholdPct);
+                            return (
+                              <div className="space-y-1 text-[11px] font-mono tabular-nums">
+                                {isCredit && creditCalc && (
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs pb-1 border-b border-white/10">
+                                    <span className={isFrozen ? 'text-slate-600' : 'text-slate-300'}>
+                                      Used: <strong>{creditUsed.toLocaleString()} EMR</strong>
+                                      {creditCalc.accruedInterestEmr > 0 && (
+                                        <span className="text-amber-300">
+                                          {' '}
+                                          +{creditCalc.accruedInterestEmr.toLocaleString()} int
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className={isFrozen ? 'text-slate-600' : 'text-emerald-300'}>
+                                      Avail: <strong>{creditAvail.toLocaleString()} EMR</strong>
+                                    </span>
+                                  </div>
+                                )}
 
-                            <div
-                              className={`grid grid-cols-2 gap-x-3 gap-y-1 pt-0.5 ${
-                                isCredit && !isFrozen ? 'text-slate-300' : 'text-slate-700'
-                              }`}
-                            >
-                              {isCredit && (
-                                <p className="col-span-2">
-                                  Bank Spending Limit:{' '}
-                                  <strong className={isFrozen ? 'text-slate-900' : 'text-white'}>
-                                    {creditLimit.toLocaleString()} EMR
-                                  </strong>{' '}
-                                  <span className="opacity-70">(Bank set)</span>
-                                </p>
-                              )}
-                              <p>
-                                Tx Limit:{' '}
-                                <strong>{lim.transactionLimitEmr.toLocaleString()} EMR</strong>
-                              </p>
-                              <p>
-                                Withdraw:{' '}
-                                <strong>{lim.withdrawalLimitEmr.toLocaleString()} EMR</strong>
-                              </p>
-                              {lim.qPayEligible ? (
-                                <p className="col-span-2">
-                                  Q Pay:{' '}
-                                  <strong>
-                                    {lim.quickPayEnabled
-                                      ? `Enabled · ${lim.quickPayLimitEmr.toLocaleString()} EMR`
-                                      : 'Disabled (Default)'}
-                                  </strong>{' '}
-                                  <span className="opacity-70">
-                                    (max {lim.maxQuickPayLimitEmr.toLocaleString()})
-                                  </span>
-                                </p>
-                              ) : (
-                                <p className="col-span-2 opacity-75">
-                                  {isRuPayUpi
-                                    ? `UPI Pay Limit: ${lim.upiPayLimitEmr.toLocaleString()} EMR · Q Pay: Visa/MC only`
-                                    : 'Q Pay: Visa & Mastercard only'}
-                                </p>
-                              )}
-                            </div>
-                          </div>
+                                <div
+                                  className={`grid grid-cols-2 gap-x-3 gap-y-1 pt-0.5 ${
+                                    isCredit && !isFrozen ? 'text-slate-300' : 'text-slate-700'
+                                  }`}
+                                >
+                                  {isCredit && creditCalc && (
+                                    <>
+                                      <p>
+                                        Bank Limit:{' '}
+                                        <strong className={isFrozen ? 'text-slate-900' : 'text-white'}>
+                                          {creditLimit.toLocaleString()} EMR
+                                        </strong>
+                                      </p>
+                                      <p>
+                                        Interest:{' '}
+                                        <strong className={isFrozen ? 'text-slate-900' : 'text-amber-300'}>
+                                          {creditCalc.ratePct}%/mo ({creditCalc.annualAprPct}% APR)
+                                        </strong>
+                                      </p>
+                                    </>
+                                  )}
+                                  <p>
+                                    Tx Limit:{' '}
+                                    <strong>{lim.transactionLimitEmr.toLocaleString()} EMR</strong>
+                                  </p>
+                                  <p>
+                                    Withdraw:{' '}
+                                    <strong>{lim.withdrawalLimitEmr.toLocaleString()} EMR</strong>
+                                  </p>
+                                  <p className="col-span-2 opacity-90">
+                                    POS Auth: EXP ≥ <strong>{expPct}%</strong> · PIN ≥{' '}
+                                    <strong>{CARD_PIN_REQUIRED_THRESHOLD_PCT}%</strong>
+                                    {isCredit && (
+                                      <span>
+                                        {' '}
+                                        · Fraud Refund ≥ <strong>{CREDIT_FRAUD_REPORT_MIN_PCT}%</strong> (
+                                        {Math.round(creditLimit * 0.1).toLocaleString()} EMR)
+                                      </span>
+                                    )}
+                                  </p>
+                                  {lim.qPayEligible ? (
+                                    <p className="col-span-2">
+                                      Q Pay:{' '}
+                                      <strong>
+                                        {lim.quickPayEnabled
+                                          ? `Enabled · ${lim.quickPayLimitEmr.toLocaleString()} EMR`
+                                          : 'Disabled (Default)'}
+                                      </strong>{' '}
+                                      <span className="opacity-70">
+                                        (max {lim.maxQuickPayLimitEmr.toLocaleString()} · Non-refundable)
+                                      </span>
+                                    </p>
+                                  ) : (
+                                    <p className="col-span-2 opacity-75">
+                                      {isRuPayUpi
+                                        ? `UPI Pay: ${lim.upiPayLimitEmr.toLocaleString()} EMR (0% Tax Free) · Q Pay: Visa/MC only`
+                                        : 'RuPay Card Tax: 0% Free · Q Pay: Visa & Mastercard only'}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })()}
 
                           {/* Unified Per-Card Limit Settings Panel */}
                           {isEditingThisCard && canEditLimits && (
@@ -3370,10 +3758,38 @@ export function CivicBankView({
                                   </div>
                                 </div>
                               ) : (
-                                <p className="text-[10px] opacity-75 pt-1 border-t border-slate-500/20">
-                                  Quick Pay (Q Pay) is only available on Visa and Mastercard cards.
-                                </p>
-                              )}
+                                  <p className="text-[10px] opacity-75 pt-1 border-t border-slate-500/20">
+                                    Quick Pay (Q Pay) is only available on Visa and Mastercard cards.
+                                  </p>
+                                )}
+
+                                {/* POS Card EXP Required Threshold (11%–30%, Default 20%) */}
+                                <div className="pt-2 border-t border-slate-500/20">
+                                  <label className="block text-[10px] opacity-85 mb-0.5">
+                                    POS Expiry (EXP) Required Threshold ({MIN_CARD_EXP_THRESHOLD_PCT}%–
+                                    {MAX_CARD_EXP_THRESHOLD_PCT}% · Default {DEFAULT_CARD_EXP_THRESHOLD_PCT}%)
+                                  </label>
+                                  <div className="flex items-center gap-2">
+                                    <input
+                                      type="number"
+                                      min={MIN_CARD_EXP_THRESHOLD_PCT}
+                                      max={MAX_CARD_EXP_THRESHOLD_PCT}
+                                      value={editCardExpThresholdPct}
+                                      onChange={(e) =>
+                                        setEditCardExpThresholdPct(Number(e.target.value))
+                                      }
+                                      className={`w-24 px-2 py-1 text-xs font-mono tabular-nums border rounded ${
+                                        isCredit && !isFrozen
+                                          ? 'bg-slate-900 text-white border-slate-600'
+                                          : 'bg-slate-50 text-slate-900 border-slate-300'
+                                      }`}
+                                    />
+                                    <span className="text-[10px] font-mono opacity-75">
+                                      % of total limit · Card PIN always required at ≥{' '}
+                                      {CARD_PIN_REQUIRED_THRESHOLD_PCT}%
+                                    </span>
+                                  </div>
+                                </div>
 
                               <div className="flex justify-end gap-1.5 pt-1">
                                 <button
@@ -3436,26 +3852,40 @@ export function CivicBankView({
 
                           {/* Card Action Buttons */}
                           <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                            {isCredit && !isFrozen && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => setCardSpendTargetId(cardSpendTargetId === card.id ? '' : card.id)}
-                                  className="px-2.5 py-1 text-[11px] font-medium bg-white/10 text-white border border-white/20 rounded-md hover:bg-white/20 cursor-pointer"
-                                >
-                                  Pay Later Spend
-                                </button>
-                                {creditUsed > 0 && (
+                            {isCredit && !isFrozen && (() => {
+                              const creditCalc = calculateMonthlyCreditCardInterest(card);
+                              return (
+                                <>
                                   <button
                                     type="button"
-                                    onClick={() => void handlePayCreditBill(card)}
-                                    className="px-2.5 py-1 text-[11px] font-medium bg-emerald-600 text-white rounded-md hover:bg-emerald-700 cursor-pointer"
+                                    onClick={() => setCardSpendTargetId(cardSpendTargetId === card.id ? '' : card.id)}
+                                    className="px-2.5 py-1 text-[11px] font-medium bg-white/10 text-white border border-white/20 rounded-md hover:bg-white/20 cursor-pointer"
                                   >
-                                    Pay Bill ({creditUsed} EMR)
+                                    Pay Later Spend
                                   </button>
-                                )}
-                              </>
-                            )}
+                                  {creditCalc.totalDueEmr > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handlePayCreditBill(card)}
+                                      className="px-2.5 py-1 text-[11px] font-medium bg-emerald-600 text-white rounded-md hover:bg-emerald-700 cursor-pointer"
+                                    >
+                                      Pay Bill ({creditCalc.totalDueEmr.toLocaleString()} EMR)
+                                    </button>
+                                  )}
+                                  {creditCalc.principalUsedEmr > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleApplyCreditCardInterest(card)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-amber-500/20 text-amber-200 border border-amber-400/30 rounded-md hover:bg-amber-500/30 cursor-pointer"
+                                      title={`Accrue ${creditCalc.ratePct}% monthly ${card.cardNetwork} interest (${creditCalc.nextCycleInterestEmr} EMR)`}
+                                    >
+                                      <Percent className="w-3 h-3" />
+                                      <span>+{creditCalc.ratePct}% Int</span>
+                                    </button>
+                                  )}
+                                </>
+                              );
+                            })()}
                             {canEditLimits && (
                               <button
                                 type="button"
@@ -3763,46 +4193,152 @@ export function CivicBankView({
                         : 'No transactions match your search.'}
                     </p>
                   ) : (
-                    filteredBankTxs.map((tx) => (
-                      <div
-                        key={tx.id}
-                        className="text-xs border-b border-slate-100 pb-2.5 flex items-start justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-medium text-slate-900">{tx.type}</span>
-                            {tx.txId && (
-                              <span className="font-mono text-[10px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded px-1.5 py-0.5">
-                                {tx.txId}
-                              </span>
-                            )}
+                    filteredBankTxs.map((tx) => {
+                      const policy = evaluateTransactionDisputePolicy(tx, bankCards, merchants);
+                      const isDisputingThis = disputingTxId === tx.id;
+                      return (
+                        <div
+                          key={tx.id}
+                          className="text-xs border-b border-slate-100 pb-2.5 space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-slate-900">{tx.type}</span>
+                                {tx.txId && (
+                                  <span className="font-mono text-[10px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded px-1.5 py-0.5">
+                                    {tx.txId}
+                                  </span>
+                                )}
+                                {tx.refunded && (
+                                  <span className="font-mono text-[10px] font-semibold text-emerald-700">
+                                    · REFUNDED
+                                  </span>
+                                )}
+                                {tx.disputeStatus === 'Pending' && !tx.refunded && (
+                                  <span className="font-mono text-[10px] font-semibold text-amber-700">
+                                    · DISPUTE PENDING
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-slate-600 mt-0.5">{tx.note}</p>
+                              {(tx.branchCode || tx.upiId || (tx.cardTaxEmr ?? 0) > 0) && (
+                                <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+                                  {tx.branchCode ? `Branch ${tx.branchCode}` : ''}
+                                  {tx.branchCode && tx.tellerMark ? ` · Teller ${tx.tellerMark}` : ''}
+                                  {tx.upiId ? `UPI ${tx.upiId}` : ''}
+                                  {(tx.cardTaxEmr ?? 0) > 0
+                                    ? ` · Card Tax ${tx.cardTaxEmr} EMR (${tx.cardTaxPaidBy || 'Customer'})`
+                                    : ''}
+                                </p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-0.5">
+                                <span className="text-[11px] font-mono text-slate-400">
+                                  {tx.timestamp}
+                                </span>
+                                {(policy.isQuickPay || policy.isCreditCard) && (
+                                  <span
+                                    className={`text-[10px] font-medium ${
+                                      policy.isQuickPay
+                                        ? policy.merchantFlaggedFraud
+                                          ? 'text-red-700'
+                                          : 'text-amber-700'
+                                        : policy.canOpenDispute
+                                        ? 'text-blue-700'
+                                        : 'text-slate-400'
+                                    }`}
+                                  >
+                                    · {policy.policyLabel}
+                                  </span>
+                                )}
+                                {!readOnly && policy.canOpenDispute && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setDisputingTxId(isDisputingThis ? '' : tx.id);
+                                      setDisputeReason('');
+                                      setDisputeProof('');
+                                    }}
+                                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-red-700 hover:text-red-900 underline cursor-pointer"
+                                  >
+                                    <Flag className="w-3 h-3" />
+                                    <span>
+                                      {policy.isQuickPay ? 'Dispute (Fraud Proof)' : 'Report Fraud'}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="text-right font-mono tabular-nums shrink-0">
+                              {tx.amountEmr !== undefined && (
+                                <div className={tx.amountEmr >= 0 ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
+                                  {tx.amountEmr >= 0 ? '+' : ''}
+                                  {tx.amountEmr} EMR
+                                </div>
+                              )}
+                              {tx.amountIon !== undefined && (
+                                <div className={tx.amountIon >= 0 ? 'text-slate-900' : 'text-red-700'}>
+                                  {tx.amountIon >= 0 ? '+' : ''}
+                                  {tx.amountIon} ION
+                                </div>
+                              )}
+                            </div>
                           </div>
-                          <p className="text-slate-600 mt-0.5">{tx.note}</p>
-                          {(tx.branchCode || tx.upiId) && (
-                            <p className="text-[11px] font-mono text-slate-500 mt-0.5">
-                              {tx.branchCode ? `Branch ${tx.branchCode}` : ''}
-                              {tx.branchCode && tx.tellerMark ? ` · Teller ${tx.tellerMark}` : ''}
-                              {tx.upiId ? `UPI ${tx.upiId}` : ''}
-                            </p>
-                          )}
-                          <p className="text-[11px] font-mono text-slate-400">{tx.timestamp}</p>
-                        </div>
-                        <div className="text-right font-mono tabular-nums shrink-0">
-                          {tx.amountEmr !== undefined && (
-                            <div className={tx.amountEmr >= 0 ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
-                              {tx.amountEmr >= 0 ? '+' : ''}
-                              {tx.amountEmr} EMR
+
+                          {/* Inline Fraud Dispute / Refund Form */}
+                          {isDisputingThis && (
+                            <div className="bg-red-50/70 border border-red-200 rounded-lg p-3 space-y-2">
+                              <p className="text-[11px] font-semibold text-red-950">
+                                {policy.isQuickPay
+                                  ? 'Quick Pay Fraud Exception Dispute'
+                                  : `Credit Card Fraud Report & Refund (≥ ${CREDIT_FRAUD_REPORT_MIN_PCT}% Total Limit)`}
+                              </p>
+                              <p className="text-[10px] text-red-900">
+                                {policy.isQuickPay
+                                  ? policy.merchantFlaggedFraud
+                                    ? 'This merchant is already flagged as fraudulent. Submit to request a Bank Manager refund.'
+                                    : 'Quick Pay transactions are NON-REFUNDABLE by default. Provide proof of merchant fraud or non-user transaction for Bank Manager review.'
+                                  : 'Credit card transactions ≥ 10% of your total credit limit are reportable as fraud and refundable upon Bank Manager review.'}
+                              </p>
+                              <input
+                                type="text"
+                                value={disputeReason}
+                                onChange={(e) => setDisputeReason(e.target.value)}
+                                placeholder="Short reason (e.g. Unauthorized charge / Merchant scam)..."
+                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-red-300 rounded-md"
+                              />
+                              <textarea
+                                rows={2}
+                                value={disputeProof}
+                                onChange={(e) => setDisputeProof(e.target.value)}
+                                placeholder={
+                                  policy.requiresFraudProof
+                                    ? 'Required: Provide proof of fraud / non-user transaction (screenshots, chat log ID, witness, timestamp)...'
+                                    : 'Optional: Supporting evidence or details for the Bank Manager...'
+                                }
+                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-red-300 rounded-md"
+                              />
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setDisputingTxId('')}
+                                  className="px-2.5 py-1 text-[11px] text-slate-600 hover:text-slate-900 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSubmitFraudDispute(tx)}
+                                  className="px-3 py-1 text-[11px] font-semibold text-white bg-red-700 hover:bg-red-800 rounded-md cursor-pointer"
+                                >
+                                  Submit Fraud Report
+                                </button>
+                              </div>
                             </div>
                           )}
-                          {tx.amountIon !== undefined && (
-                            <div className={tx.amountIon >= 0 ? 'text-slate-900' : 'text-red-700'}>
-                              {tx.amountIon >= 0 ? '+' : ''}
-                              {tx.amountIon} ION
-                            </div>
-                          )}
                         </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </div>

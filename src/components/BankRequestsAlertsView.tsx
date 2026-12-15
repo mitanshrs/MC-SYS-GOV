@@ -6,16 +6,18 @@ import {
   Check,
   CheckCheck,
   Copy,
+  Flag,
   KeyRound,
+  RotateCcw,
   ShieldAlert,
   X,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
-import { FinanceRecord } from '../types/civic';
-import { formatMat, generateDocId } from '../lib/currency';
+import { BankTransaction, FinanceRecord } from '../types/civic';
+import { formatMat, generateBankTxId, generateDocId } from '../lib/currency';
 import { FindBar } from './FindBar';
 
-type SubFilter = 'all' | 'codes' | 'transfers' | 'alerts';
+type SubFilter = 'all' | 'codes' | 'transfers' | 'disputes' | 'alerts';
 
 export function BankRequestsAlertsView({
   scopedCitizenDocId,
@@ -30,6 +32,7 @@ export function BankRequestsAlertsView({
     bankCards,
     bankRequests,
     bankAlerts,
+    merchants,
     operatorSession,
     upsertDoc,
     notify,
@@ -95,6 +98,12 @@ export function BankRequestsAlertsView({
           r.toBranchName || '',
           r.branchCode || '',
           r.reason || '',
+          r.disputedTxId || '',
+          r.merchantName || '',
+          r.fraudProof || '',
+          r.cardLast4 || '',
+          r.cardNetwork || '',
+          r.disputeSourceType || '',
           r.status || '',
           r.madeByMark || '',
           r.approvedByMark || '',
@@ -154,8 +163,12 @@ export function BankRequestsAlertsView({
   const branchTransferRequests = visibleRequests.filter(
     (r) => r.requestType === 'BranchTransfer'
   );
+  const fraudDisputeRequests = visibleRequests.filter(
+    (r) => r.requestType === 'FraudDispute'
+  );
   const activePendingOtps = otpRequests.filter((r) => r.status === 'Pending');
   const pendingTransfers = branchTransferRequests.filter((r) => r.status === 'Pending');
+  const pendingDisputes = fraudDisputeRequests.filter((r) => r.status === 'Pending');
   const unreadAlerts = visibleAlerts.filter((a) => !a.read);
 
   const handleCancelOtp = async (req: FinanceRecord) => {
@@ -325,6 +338,311 @@ export function BankRequestsAlertsView({
     }
   };
 
+  const handleApproveFraudRefund = async (
+    req: FinanceRecord,
+    flagMerchantAsFraud: boolean
+  ) => {
+    if (!canApproveBranchTransfers || !operatorSession) {
+      notify(
+        'Only a Bank Branch Manager or Government Approver can approve fraud refunds',
+        'error'
+      );
+      return;
+    }
+
+    const refundAmount = Number(
+      (req.disputedAmountEmr ?? req.requestedAmountEmr ?? 0).toFixed(2)
+    );
+    if (!Number.isFinite(refundAmount) || refundAmount <= 0) {
+      notify('Disputed refund amount is invalid.', 'error');
+      return;
+    }
+
+    const targetAccount = bankAccounts.find(
+      (b) => b.id === req.bankAccountId || b.docId === req.bankDocId
+    );
+    const targetCard = req.cardId
+      ? bankCards.find((c) => c.id === req.cardId)
+      : undefined;
+    const targetMerchant = merchants.find(
+      (m) =>
+        (req.merchantId && m.id === req.merchantId) ||
+        (req.merchantDocId && m.docId === req.merchantDocId)
+    );
+    const merchantBank = targetMerchant
+      ? bankAccounts.find(
+          (b) =>
+            b.id === targetMerchant.bankAccountId ||
+            b.docId === targetMerchant.bankDocId
+        )
+      : undefined;
+
+    setBusyId(req.id);
+    try {
+      const now = new Date().toISOString();
+      const refundTxId = generateBankTxId(
+        'RF',
+        targetAccount?.branchCode || req.branchCode || 'FRD'
+      );
+
+      // 1. Refund credit card balance OR credit bank account balance
+      const refundToCreditCard = Boolean(
+        targetCard && targetCard.cardType === 'Credit'
+      );
+      if (refundToCreditCard && targetCard) {
+        const prevUsed = targetCard.creditUsedEmr ?? 0;
+        const usedReduction = Math.min(prevUsed, refundAmount);
+        const leftover = Math.max(0, refundAmount - usedReduction);
+        const prevInt = targetCard.creditInterestAccruedEmr ?? 0;
+        await upsertDoc(
+          'finance',
+          targetCard.id,
+          {
+            creditUsedEmr: Number((prevUsed - usedReduction).toFixed(2)),
+            creditInterestAccruedEmr: Number(
+              Math.max(0, prevInt - leftover).toFixed(2)
+            ),
+          },
+          false
+        );
+      }
+
+      if (targetAccount) {
+        const updatedTxs = (targetAccount.transactions || []).map((tx) => {
+          const matches =
+            (req.disputedTxId &&
+              (tx.txId === req.disputedTxId || tx.id === req.disputedTxId)) ||
+            false;
+          return matches
+            ? { ...tx, refunded: true, disputeStatus: 'Refunded' as const }
+            : tx;
+        });
+
+        const refundTx: BankTransaction = {
+          id: `tx_${Date.now()}_rf`,
+          txId: refundTxId,
+          timestamp: now,
+          type: 'Refund',
+          amountEmr: refundAmount,
+          counterparty:
+            req.merchantName || targetMerchant?.businessName || 'Fraud Refund',
+          branchCode: targetAccount.branchCode,
+          cardId: req.cardId,
+          cardLast4: req.cardLast4,
+          cardNetwork: req.cardNetwork,
+          merchantId: targetMerchant?.id || req.merchantId,
+          merchantDocId: targetMerchant?.docId || req.merchantDocId,
+          merchantName: targetMerchant?.businessName || req.merchantName,
+          tellerMark: operatorSession.officialMark,
+          note: `Fraud dispute ${req.docId} refunded for ${req.disputedTxId || 'tx'}${
+            refundToCreditCard ? ' (credited to card balance)' : ''
+          }${flagMerchantAsFraud ? ' · Merchant flagged as FRAUD' : ''}`,
+        };
+
+        const accountPatch: Partial<FinanceRecord> = {
+          transactions: [refundTx, ...updatedTxs].slice(0, 100),
+        };
+        if (!refundToCreditCard) {
+          accountPatch.emeraldBalance = Number(
+            ((targetAccount.emeraldBalance ?? 0) + refundAmount).toFixed(2)
+          );
+        }
+        await upsertDoc('finance', targetAccount.id, accountPatch, false);
+      }
+
+      // 2. Claw back refunded EMR from merchant's business bank account if linked
+      if (merchantBank) {
+        const clawbackTx: BankTransaction = {
+          id: `tx_${Date.now()}_mrf`,
+          txId: refundTxId,
+          timestamp: now,
+          type: 'Refund',
+          amountEmr: -refundAmount,
+          counterparty: req.citizenDocId || 'Customer Refund',
+          branchCode: merchantBank.branchCode,
+          merchantId: targetMerchant?.id,
+          merchantDocId: targetMerchant?.docId,
+          merchantName: targetMerchant?.businessName,
+          tellerMark: operatorSession.officialMark,
+          note: `Fraud dispute clawback (${req.docId} / ${req.disputedTxId || 'tx'})${
+            flagMerchantAsFraud ? ' · Business flagged as FRAUD' : ''
+          }`,
+        };
+        await upsertDoc(
+          'finance',
+          merchantBank.id,
+          {
+            emeraldBalance: Number(
+              Math.max(0, (merchantBank.emeraldBalance ?? 0) - refundAmount).toFixed(2)
+            ),
+            transactions: [clawbackTx, ...(merchantBank.transactions || [])].slice(
+              0,
+              100
+            ),
+          },
+          false
+        );
+      }
+
+      // 3. Flag merchant business as fraud if selected
+      if (flagMerchantAsFraud && targetMerchant) {
+        await upsertDoc(
+          'finance',
+          targetMerchant.id,
+          {
+            fraudFlagged: true,
+            fraudReason: (
+              req.fraudProof ||
+              req.reason ||
+              `Confirmed fraud on ${req.disputedTxId || req.docId}`
+            ).slice(0, 240),
+          },
+          false
+        );
+      }
+
+      // 4. Mark Fraud Dispute request Refunded
+      await upsertDoc(
+        'finance',
+        req.id,
+        {
+          status: 'Refunded',
+          approvedByMark: operatorSession.officialMark,
+          approvalStatus: 'Approved',
+        },
+        false
+      );
+
+      // 5. Notify citizen via Bank Alert
+      const alertDocId = generateDocId('ALR', req.branchCode || 'FRD');
+      await upsertDoc(
+        'finance',
+        `fin_alr_${Date.now()}`,
+        {
+          kind: 'bank_alert',
+          docId: alertDocId.slice(0, 40),
+          citizenDocId: (
+            req.citizenDocId ||
+            targetAccount?.citizenDocId ||
+            ''
+          ).slice(0, 40),
+          bankAccountId: targetAccount?.id || req.bankAccountId,
+          bankDocId: targetAccount?.docId || req.bankDocId,
+          branchCode: (
+            targetAccount?.branchCode ||
+            req.branchCode ||
+            'BR-MAIN'
+          ).slice(0, 32),
+          alertType: 'FraudDispute',
+          severity: 'info',
+          title: `Fraud Refund Approved (+${refundAmount.toLocaleString()} EMR)`.slice(
+            0,
+            120
+          ),
+          message: `Dispute ${req.docId} for ${req.disputedTxId || 'transaction'} was approved by ${operatorSession.officialMark}. ${refundAmount.toLocaleString()} EMR refunded${
+            refundToCreditCard ? ' to your credit card' : ' to your bank balance'
+          } (${refundTxId}).${
+            flagMerchantAsFraud && targetMerchant
+              ? ` Merchant ${targetMerchant.businessName} was flagged for fraud.`
+              : ''
+          }`.slice(0, 320),
+          amountEmr: refundAmount,
+          read: false,
+          status: 'Active',
+          madeByMark: operatorSession.officialMark,
+          approvedByMark: operatorSession.officialMark,
+          approvalStatus: 'Approved',
+        },
+        true
+      );
+
+      notify(
+        `Refunded ${refundAmount.toLocaleString()} EMR (${refundTxId})${
+          flagMerchantAsFraud ? ' & flagged merchant as fraud' : ''
+        }`,
+        'success'
+      );
+    } catch {
+      // Error toast already surfaced by CivicContext
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeclineFraudDispute = async (req: FinanceRecord) => {
+    if (!canApproveBranchTransfers || !operatorSession) {
+      notify(
+        'Only a Bank Branch Manager or Government Approver can decline fraud disputes',
+        'error'
+      );
+      return;
+    }
+    const targetAccount = bankAccounts.find(
+      (b) => b.id === req.bankAccountId || b.docId === req.bankDocId
+    );
+    setBusyId(req.id);
+    try {
+      await upsertDoc(
+        'finance',
+        req.id,
+        {
+          status: 'Declined',
+          approvedByMark: operatorSession.officialMark,
+          approvalStatus: 'Declined',
+        },
+        false
+      );
+
+      if (targetAccount && req.disputedTxId) {
+        const updatedTxs = (targetAccount.transactions || []).map((tx) =>
+          tx.txId === req.disputedTxId || tx.id === req.disputedTxId
+            ? { ...tx, disputeStatus: 'Declined' as const }
+            : tx
+        );
+        await upsertDoc(
+          'finance',
+          targetAccount.id,
+          { transactions: updatedTxs },
+          false
+        );
+      }
+
+      const alertDocId = generateDocId('ALR', req.branchCode || 'FRD');
+      await upsertDoc(
+        'finance',
+        `fin_alr_${Date.now()}`,
+        {
+          kind: 'bank_alert',
+          docId: alertDocId.slice(0, 40),
+          citizenDocId: (req.citizenDocId || '').slice(0, 40),
+          bankAccountId: req.bankAccountId,
+          bankDocId: req.bankDocId,
+          branchCode: (req.branchCode || 'BR-MAIN').slice(0, 32),
+          alertType: 'FraudDispute',
+          severity: 'warning',
+          title: `Fraud Dispute Declined (${req.docId})`.slice(0, 120),
+          message: `Dispute ${req.docId} for ${req.disputedTxId || 'transaction'} was declined by ${operatorSession.officialMark}. ${
+            req.disputeSourceType === 'QuickPay'
+              ? 'Quick Pay transactions are non-refundable unless merchant fraud or non-user authorization is proven.'
+              : 'Insufficient evidence for fraud reversal.'
+          }`.slice(0, 320),
+          amountEmr: req.disputedAmountEmr ?? 0,
+          read: false,
+          status: 'Active',
+          madeByMark: operatorSession.officialMark,
+          approvedByMark: operatorSession.officialMark,
+          approvalStatus: 'Approved',
+        },
+        true
+      );
+      notify(`Declined fraud dispute ${req.docId}`, 'info');
+    } catch {
+      // Error toast already surfaced by CivicContext
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleMarkAlertRead = async (alert: FinanceRecord) => {
     setBusyId(alert.id);
     try {
@@ -349,6 +667,7 @@ export function BankRequestsAlertsView({
 
   const showCodes = subFilter === 'all' || subFilter === 'codes';
   const showTransfers = subFilter === 'all' || subFilter === 'transfers';
+  const showDisputes = subFilter === 'all' || subFilter === 'disputes';
   const showAlerts = subFilter === 'all' || subFilter === 'alerts';
 
   return (
@@ -378,6 +697,10 @@ export function BankRequestsAlertsView({
                 label: `Branch Requests${pendingTransfers.length > 0 ? ` (${pendingTransfers.length})` : ''}`,
               },
               {
+                id: 'disputes',
+                label: `Fraud Disputes${pendingDisputes.length > 0 ? ` (${pendingDisputes.length})` : ''}`,
+              },
+              {
                 id: 'alerts',
                 label: `Alerts${unreadAlerts.length > 0 ? ` (${unreadAlerts.length})` : ''}`,
               },
@@ -402,7 +725,7 @@ export function BankRequestsAlertsView({
       <FindBar
         value={findQuery}
         onChange={setFindQuery}
-        placeholder="Find by BTR-, OTP-, ALR-, BK- account, branch code, username, or alert message..."
+        placeholder="Find by BTR-, FRD-, OTP-, ALR-, BK- account, merchant, tx ID, username, or alert..."
         matchCount={visibleRequests.length + visibleAlerts.length}
         totalCount={
           (scopedCitizenDocId
@@ -413,31 +736,40 @@ export function BankRequestsAlertsView({
       />
 
       {/* Summary Metrics */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs text-slate-500">Active Withdrawal Verification Codes</p>
+          <p className="text-xs text-slate-500">Active Withdrawal Codes</p>
           <p className="text-2xl font-bold font-mono tabular-nums text-blue-700 mt-1">
             {activePendingOtps.length}
           </p>
           <p className="text-[11px] text-slate-400 mt-0.5">
             {isGovMode
-              ? 'Codes are visible only in the citizen’s Bank App'
-              : 'Share your 6-digit code with your home branch teller'}
+              ? 'Visible only in the citizen’s Bank App'
+              : 'Share your 6-digit code with your branch teller'}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs text-slate-500">Pending Branch Transfer Requests</p>
+          <p className="text-xs text-slate-500">Pending Branch Transfers</p>
           <p className="text-2xl font-bold font-mono tabular-nums text-amber-700 mt-1">
             {pendingTransfers.length}
           </p>
           <p className="text-[11px] text-slate-400 mt-0.5">
             {canApproveBranchTransfers
-              ? 'Manager approval required to move account home branch'
-              : 'Reviewed by a Bank Branch Manager or Gov Approver'}
+              ? 'Manager approval required to move branch'
+              : 'Reviewed by a Bank Branch Manager'}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs text-slate-500">Unread Big Payment &amp; Security Alerts</p>
+          <p className="text-xs text-slate-500">Pending Fraud Disputes</p>
+          <p className="text-2xl font-bold font-mono tabular-nums text-rose-700 mt-1">
+            {pendingDisputes.length}
+          </p>
+          <p className="text-[11px] text-slate-400 mt-0.5">
+            Credit ≥10% limit · Quick Pay fraud proof
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Unread Security Alerts</p>
           <p className="text-2xl font-bold font-mono tabular-nums text-red-700 mt-1">
             {unreadAlerts.length}
           </p>
@@ -668,6 +1000,166 @@ export function BankRequestsAlertsView({
         </div>
       )}
 
+      {/* SECTION 2B: FRAUD DISPUTES & REFUND REVIEWS */}
+      {showDisputes && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-rose-700" />
+              <h3 className="text-sm font-semibold text-slate-900">
+                Fraud Reports, Quick Pay Exceptions &amp; Refund Requests
+              </h3>
+            </div>
+            <span className="text-xs font-mono text-slate-500">
+              {fraudDisputeRequests.length} dispute{fraudDisputeRequests.length === 1 ? '' : 's'}
+            </span>
+          </div>
+
+          <p className="text-xs text-slate-600">
+            Quick Pay charges are <strong>non-refundable</strong> unless the merchant is flagged as fraud or verified proof of fraud / non-user transaction is approved. Credit Card charges ≥ <strong>10% of total card limit</strong> are eligible for fraud reporting and refund.
+          </p>
+
+          {fraudDisputeRequests.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4 text-center">
+              No fraud disputes filed yet. Citizens can report eligible transactions directly from their bank account transaction ledger.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {fraudDisputeRequests.map((req) => {
+                const cz = citizens.find((c) => c.docId === req.citizenDocId);
+                const linkedMerchant = merchants.find(
+                  (m) =>
+                    (req.merchantId && m.id === req.merchantId) ||
+                    (req.merchantDocId && m.docId === req.merchantDocId)
+                );
+                const isPending = req.status === 'Pending';
+                const amt = req.disputedAmountEmr ?? req.requestedAmountEmr ?? 0;
+
+                return (
+                  <div
+                    key={req.id}
+                    className={`border rounded-xl p-4 space-y-3 ${
+                      isPending
+                        ? 'bg-rose-50/50 border-rose-200'
+                        : 'bg-slate-50/60 border-slate-200'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                          <span className="font-bold text-slate-900">{req.docId}</span>
+                          <span className="text-slate-400">·</span>
+                          <span className="font-semibold text-rose-700">
+                            {req.disputeSourceType === 'QuickPay'
+                              ? 'QUICK PAY FRAUD EXCEPTION'
+                              : 'CREDIT CARD FRAUD (≥10% LIMIT)'}
+                          </span>
+                          <span className="text-slate-400">·</span>
+                          <span
+                            className={`font-sans text-[11px] font-semibold ${
+                              req.status === 'Refunded' || req.status === 'Approved'
+                                ? 'text-emerald-700'
+                                : req.status === 'Declined'
+                                  ? 'text-red-700'
+                                  : 'text-amber-700'
+                            }`}
+                          >
+                            {req.status}
+                          </span>
+                        </div>
+
+                        <p className="text-xs text-slate-700">
+                          Holder:{' '}
+                          <strong className="font-mono text-slate-900">
+                            {cz ? `${cz.username} (${req.citizenDocId})` : req.citizenDocId}
+                          </strong>{' '}
+                          · Tx:{' '}
+                          <strong className="font-mono text-slate-900">
+                            {req.disputedTxId || '—'}
+                          </strong>{' '}
+                          · Disputed Amount:{' '}
+                          <strong className="font-mono tabular-nums text-rose-800">
+                            {amt.toLocaleString()} EMR
+                          </strong>
+                        </p>
+
+                        <p className="text-[11px] font-mono text-slate-600">
+                          {req.bankDocId ? `Account ${req.bankDocId}` : ''}
+                          {req.cardNetwork && req.cardLast4
+                            ? ` · ${req.cardNetwork} •••• ${req.cardLast4}`
+                            : ''}
+                          {req.merchantName || linkedMerchant?.businessName
+                            ? ` · Merchant: ${req.merchantName || linkedMerchant?.businessName}`
+                            : ''}
+                          {linkedMerchant?.fraudFlagged ? ' · [MERCHANT FLAGGED AS FRAUD]' : ''}
+                        </p>
+
+                        {req.reason && (
+                          <p className="text-xs text-slate-700">
+                            <span className="font-semibold text-slate-900">Reason:</span>{' '}
+                            {req.reason}
+                          </p>
+                        )}
+
+                        {req.fraudProof && (
+                          <div className="bg-white border border-rose-200/80 rounded-lg px-3 py-2 text-xs text-slate-800">
+                            <span className="font-semibold text-rose-800">
+                              Proof of Fraud / Non-User Transaction:{' '}
+                            </span>
+                            {req.fraudProof}
+                          </div>
+                        )}
+
+                        <p className="text-[11px] text-slate-500">
+                          Filed by: <span className="font-mono">{req.madeByMark}</span>
+                          {req.approvedByMark && req.status !== 'Pending'
+                            ? ` · Reviewed by: ${req.approvedByMark}`
+                            : ''}
+                        </p>
+                      </div>
+
+                      {isPending && canApproveBranchTransfers && (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busyId === req.id}
+                            onClick={() => void handleApproveFraudRefund(req, false)}
+                            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Approve Refund</span>
+                          </button>
+                          {linkedMerchant && !linkedMerchant.fraudFlagged && (
+                            <button
+                              type="button"
+                              disabled={busyId === req.id}
+                              onClick={() => void handleApproveFraudRefund(req, true)}
+                              className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-medium text-white bg-rose-700 rounded-lg hover:bg-rose-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                            >
+                              <Flag className="w-3.5 h-3.5" />
+                              <span>Refund &amp; Flag Fraud</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busyId === req.id}
+                            onClick={() => void handleDeclineFraudDispute(req)}
+                            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-300 rounded-lg hover:bg-red-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Decline</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* SECTION 3: BIG PAYMENT & BANKING ALERTS */}
       {showAlerts && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
@@ -745,6 +1237,10 @@ export function BankRequestsAlertsView({
                               ? 'BRANCH UPDATE'
                               : alert.alertType === 'LimitChange'
                               ? 'LIMIT UPDATED'
+                              : alert.alertType === 'FraudDispute'
+                              ? 'FRAUD DISPUTE'
+                              : alert.alertType === 'InterestPayout'
+                              ? 'INTEREST CREDITED'
                               : 'CARD ACTIVITY'}
                           </span>
                           {!alert.read && (

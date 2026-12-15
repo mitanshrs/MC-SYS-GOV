@@ -116,7 +116,7 @@ export function generateAgentAccessCode(): string {
 }
 
 export function generateBankTxId(
-  prefix: 'DP' | 'WD' | 'UP' | 'CC' | 'QP' | 'MR',
+  prefix: 'DP' | 'WD' | 'UP' | 'CC' | 'QP' | 'MR' | 'RF' | 'IN',
   branchOrScope?: string
 ): string {
   const rand = Math.floor(1000 + Math.random() * 9000);

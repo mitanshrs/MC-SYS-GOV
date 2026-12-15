@@ -1,6 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Fingerprint, KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
-import { hasLocalDeviceAuthCredential, verifyDeviceAuth } from '../lib/deviceAuth';
+import { useCivic } from '../context/CivicContext';
+import {
+  hasAnyDeviceAuthCredential,
+  isAutoDeviceAuthEnabled,
+  verifyDeviceAuth,
+} from '../lib/deviceAuth';
 
 interface PinPromptModalProps {
   open: boolean;
@@ -27,27 +32,83 @@ export function PinPromptModal({
   onVerified,
   onCancel,
 }: PinPromptModalProps) {
+  const { citizens } = useCivic();
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+  const [autoHint, setAutoHint] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const citizenPasskeys = useMemo(() => {
+    if (!citizenDocId) return undefined;
+    const target = citizens.find(
+      (c) => c.docId.toUpperCase() === citizenDocId.trim().toUpperCase()
+    );
+    return target?.passkeys;
+  }, [citizens, citizenDocId]);
+
   const canUseDeviceAuth = Boolean(
-    allowDeviceAuth && citizenDocId && hasLocalDeviceAuthCredential(citizenDocId)
+    allowDeviceAuth &&
+      citizenDocId &&
+      hasAnyDeviceAuthCredential(citizenDocId, citizenPasskeys)
+  );
+
+  const openRef = useRef(open);
+  openRef.current = open;
+  const onVerifiedRef = useRef(onVerified);
+  onVerifiedRef.current = onVerified;
+  const autoTriggeredRef = useRef(false);
+
+  const runBiometric = useCallback(
+    async (isAutoTrigger: boolean) => {
+      if (!citizenDocId) return;
+      setError('');
+      setAutoHint('');
+      setBusy(true);
+      try {
+        const res = await verifyDeviceAuth(citizenDocId, citizenPasskeys);
+        if (!openRef.current) return;
+        if (!res.ok) {
+          if (isAutoTrigger && res.cancelled) {
+            setAutoHint(
+              'Device Auth prompt was dismissed. Tap "Authorize with Device Auth" to retry or enter your PIN below.'
+            );
+          } else {
+            setError(res.error || 'Device authentication failed.');
+          }
+          return;
+        }
+        onVerifiedRef.current('device_auth');
+      } finally {
+        if (openRef.current) {
+          setBusy(false);
+        }
+      }
+    },
+    [citizenDocId, citizenPasskeys]
   );
 
   useEffect(() => {
-    if (open) {
-      setPin('');
-      setError('');
-      setBusy(false);
+    if (!open) {
+      autoTriggeredRef.current = false;
+      return;
     }
-  }, [open]);
+    setPin('');
+    setError('');
+    setAutoHint('');
+    setBusy(false);
+
+    if (canUseDeviceAuth && isAutoDeviceAuthEnabled() && !autoTriggeredRef.current) {
+      autoTriggeredRef.current = true;
+      void runBiometric(true);
+    }
+  }, [open, canUseDeviceAuth, runBiometric]);
 
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setAutoHint('');
     if (!/^\d{4,6}$/.test(pin.trim())) {
       setError('Enter a valid 4 to 6 digit numeric PIN.');
       return;
@@ -60,22 +121,6 @@ export function PinPromptModal({
         return;
       }
       onVerified('pin');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleBiometric = async () => {
-    if (!citizenDocId) return;
-    setError('');
-    setBusy(true);
-    try {
-      const res = await verifyDeviceAuth(citizenDocId);
-      if (!res.ok) {
-        setError(res.error || 'Device authentication failed.');
-        return;
-      }
-      onVerified('device_auth');
     } finally {
       setBusy(false);
     }
@@ -109,12 +154,17 @@ export function PinPromptModal({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleBiometric()}
+              onClick={() => void runBiometric(false)}
               className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-emerald-700 rounded-xl hover:bg-emerald-800 disabled:opacity-60 cursor-pointer transition-colors"
             >
               <Fingerprint className="w-4 h-4" />
-              <span>{busy ? 'Authenticating...' : 'Authorize with Device Auth'}</span>
+              <span>{busy ? 'Authenticating Device...' : 'Authorize with Device Auth'}</span>
             </button>
+            {autoHint && (
+              <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+                {autoHint}
+              </p>
+            )}
             <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-slate-400">
               <div className="flex-1 h-px bg-slate-200" />
               <span>or enter PIN</span>
@@ -134,7 +184,7 @@ export function PinPromptModal({
               inputMode="numeric"
               pattern="[0-9]*"
               maxLength={6}
-              autoFocus
+              autoFocus={!canUseDeviceAuth}
               required
               value={pin}
               onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}

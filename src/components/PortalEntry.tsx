@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Building2,
@@ -6,6 +6,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Fingerprint,
   KeyRound,
   Landmark,
   Lock,
@@ -19,6 +20,11 @@ import {
   INSTALLABLE_APPS,
   navigateToAppMode,
 } from '../hooks/usePWAInstall';
+import {
+  authenticateCitizenPasskey,
+  isConditionalPasskeySupported,
+  isPasskeySupported,
+} from '../lib/deviceAuth';
 import { InstallAppsModal, PWAInstallButton } from './InstallAppsHub';
 
 export function PortalEntry() {
@@ -34,6 +40,8 @@ export function PortalEntry() {
     signInWithGoogle,
     signOutGoogle,
     signInCitizenWithSetupCode,
+    signInCitizenWithPasskey,
+    completeCitizenPasskeySignIn,
     signInOperator,
     setupAdminLockPasscode,
     unlockAdminPanel,
@@ -50,6 +58,42 @@ export function PortalEntry() {
   const [showCzSecret, setShowCzSecret] = useState(false);
   const [czError, setCzError] = useState('');
   const [czBusy, setCzBusy] = useState(false);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const conditionalAbortRef = useRef<AbortController | null>(null);
+
+  const passkeySupported = useMemo(() => isPasskeySupported(), []);
+  const anyPasskeyEnrolled = useMemo(
+    () => citizens.some((c) => (c.passkeys || []).length > 0),
+    [citizens]
+  );
+
+  // Silent WebAuthn Conditional UI (Passkey Autofill inside CZ ID input when supported)
+  useEffect(() => {
+    if (!user || !registryReady || mode !== 'citizen' || !passkeySupported || !anyPasskeyEnrolled) {
+      return;
+    }
+    let active = true;
+    const controller = new AbortController();
+    conditionalAbortRef.current = controller;
+
+    void isConditionalPasskeySupported().then(async (condOk) => {
+      if (!active || !condOk) return;
+      const res = await authenticateCitizenPasskey(citizens, {
+        conditional: true,
+        signal: controller.signal,
+      });
+      if (!active || !res.ok || !res.citizen || !res.passkey) return;
+      await completeCitizenPasskeySignIn(res.citizen, res.passkey.id);
+    });
+
+    return () => {
+      active = false;
+      controller.abort();
+      if (conditionalAbortRef.current === controller) {
+        conditionalAbortRef.current = null;
+      }
+    };
+  }, [user, registryReady, mode, passkeySupported, anyPasskeyEnrolled, citizens, completeCitizenPasskeySignIn]);
 
   const [staffMark, setStaffMark] = useState('');
   const [staffPin, setStaffPin] = useState('');
@@ -73,6 +117,24 @@ export function PortalEntry() {
       if (!res.ok) setCzError(res.error || 'Unable to sign in');
     } finally {
       setCzBusy(false);
+    }
+  };
+
+  const handleCitizenPasskeySignIn = async () => {
+    setCzError('');
+    // Abort any background conditional passkey listener before launching modal prompt
+    if (conditionalAbortRef.current) {
+      conditionalAbortRef.current.abort();
+      conditionalAbortRef.current = null;
+    }
+    setPasskeyBusy(true);
+    try {
+      const res = await signInCitizenWithPasskey(czIdentifier);
+      if (!res.ok) {
+        setCzError(res.error || 'Passkey sign-in failed.');
+      }
+    } finally {
+      setPasskeyBusy(false);
     }
   };
 
@@ -273,7 +335,7 @@ export function PortalEntry() {
                       value={czIdentifier}
                       onChange={(e) => setCzIdentifier(e.target.value)}
                       placeholder="CZ-MC01-1001 or AlexBuilder"
-                      autoComplete="username"
+                      autoComplete="username webauthn"
                       className="w-full px-3.5 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
                     />
                   </div>
@@ -309,7 +371,7 @@ export function PortalEntry() {
 
                   <button
                     type="submit"
-                    disabled={czBusy}
+                    disabled={czBusy || passkeyBusy}
                     className={`w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white rounded-lg disabled:opacity-60 transition-colors cursor-pointer ${
                       appMode === 'bank'
                         ? 'bg-emerald-700 hover:bg-emerald-800'
@@ -325,6 +387,36 @@ export function PortalEntry() {
                     </span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
+
+                  {passkeySupported && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-slate-400">
+                        <div className="flex-1 h-px bg-slate-200" />
+                        <span>or 1-tap CZ Passkey</span>
+                        <div className="flex-1 h-px bg-slate-200" />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={czBusy || passkeyBusy}
+                        onClick={() => void handleCitizenPasskeySignIn()}
+                        className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg disabled:opacity-60 transition-colors cursor-pointer"
+                      >
+                        <Fingerprint className="w-4 h-4 text-blue-700" />
+                        <span>
+                          {passkeyBusy
+                            ? 'Waiting for Passkey...'
+                            : czIdentifier.trim()
+                            ? `Sign in as ${czIdentifier.trim()} with Passkey`
+                            : 'Sign in with Passkey'}
+                        </span>
+                      </button>
+                      <p className="text-[11px] text-slate-500 text-center">
+                        {anyPasskeyEnrolled
+                          ? 'Use Face ID, Touch ID, Windows Hello, or a synced Passkey — no password needed.'
+                          : 'Sign in once with your password, then add a Passkey in My Citizen ID.'}
+                      </p>
+                    </div>
+                  )}
                 </form>
               </div>
 

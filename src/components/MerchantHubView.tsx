@@ -28,6 +28,12 @@ import {
   getCardLimits,
   isQuickPayNetworkEligible,
 } from '../lib/bankLimits';
+import {
+  CARD_PAYMENT_TAX_PCT,
+  CARD_PIN_REQUIRED_THRESHOLD_PCT,
+  calculateCardPaymentTax,
+  getCardVerificationRequirement,
+} from '../lib/bankEconomics';
 import { FindBar } from './FindBar';
 
 const BUSINESS_CATEGORIES = [
@@ -54,7 +60,11 @@ interface PosReceipt {
   txId: string;
   merchantName: string;
   amountEmr: number;
+  customerTotalEmr: number;
+  merchantNetEmr: number;
   taxEmr: number;
+  cardTaxEmr: number;
+  cardTaxPaidBy: 'Free' | 'Customer' | 'Merchant';
   customerLabel: string;
   methodLabel: string;
   note?: string;
@@ -130,6 +140,9 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
   const [cardExpInput, setCardExpInput] = useState('');
   const [cardPinInput, setCardPinInput] = useState('');
   const [cardNote, setCardNote] = useState('');
+
+  // Shared POS tick-box: Charge card payment tax to customer vs merchant absorbs it
+  const [chargeCardPaymentTax, setChargeCardPaymentTax] = useState(false);
 
   // Extra Business Account / UPI State
   const [showAddBizBank, setShowAddBizBank] = useState(false);
@@ -230,16 +243,13 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
     };
   }, [qpCodeInput, quickPayCodes, citizens, bankCards, bankAccounts]);
 
-  // Live Card Number + EXP Resolution & Transaction / 50% Remaining Limit Calculation
+  // Live Card Resolution by Card Number first (so below user-set EXP % threshold, EXP is optional!)
   const matchedCard = useMemo(() => {
     const digits = normalizeCardDigits(cardNumberInput);
-    const exp = cardExpInput.trim();
-    if (digits.length < 12 || exp.length < 4) return null;
+    if (digits.length < 12) return null;
 
     const card = bankCards.find(
-      (c) =>
-        normalizeCardDigits(c.cardNumber || '') === digits &&
-        (c.cardExpiry || '').trim().toLowerCase() === exp.toLowerCase()
+      (c) => normalizeCardDigits(c.cardNumber || '') === digits
     );
     if (!card) return null;
 
@@ -261,7 +271,11 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       remainingLimitEmr = Math.min(bankBal, cardLimits.transactionLimitEmr);
     }
 
-    const halfLimitEmr = Number((remainingLimitEmr * 0.5).toFixed(2));
+    const expMatches =
+      cardExpInput.trim().length >= 4 &&
+      (card.cardExpiry || '').trim().toLowerCase() ===
+        cardExpInput.trim().toLowerCase();
+
     return {
       card,
       customer,
@@ -269,24 +283,60 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       cardLimits,
       transactionLimitEmr: cardLimits.transactionLimitEmr,
       remainingLimitEmr,
-      halfLimitEmr,
+      expMatches,
     };
   }, [cardNumberInput, cardExpInput, bankCards, citizens, bankAccounts]);
 
+  const parsedQpAmount = Number(qpAmount) || 0;
+  const qpCardTaxPreview = useMemo(
+    () =>
+      calculateCardPaymentTax(
+        parsedQpAmount,
+        matchedQuickPay?.card?.cardNetwork,
+        chargeCardPaymentTax
+      ),
+    [parsedQpAmount, matchedQuickPay?.card?.cardNetwork, chargeCardPaymentTax]
+  );
+
   const parsedCardAmount = Number(cardAmount) || 0;
+  const posCardTaxPreview = useMemo(
+    () =>
+      calculateCardPaymentTax(
+        parsedCardAmount,
+        matchedCard?.card.cardNetwork,
+        chargeCardPaymentTax
+      ),
+    [parsedCardAmount, matchedCard?.card.cardNetwork, chargeCardPaymentTax]
+  );
+
+  const cardAuthCheck = useMemo(() => {
+    if (!matchedCard) return null;
+    return getCardVerificationRequirement(
+      matchedCard.card,
+      posCardTaxPreview.customerTotalEmr
+    );
+  }, [matchedCard, posCardTaxPreview.customerTotalEmr]);
+
   const cardExceedsTxLimit = Boolean(
-    matchedCard && parsedCardAmount > matchedCard.transactionLimitEmr
+    matchedCard &&
+      posCardTaxPreview.customerTotalEmr > matchedCard.transactionLimitEmr
   );
   const cardExceedsFullLimit = Boolean(
     matchedCard &&
-      (parsedCardAmount > matchedCard.remainingLimitEmr ||
-        parsedCardAmount > matchedCard.transactionLimitEmr)
+      (posCardTaxPreview.customerTotalEmr > matchedCard.remainingLimitEmr ||
+        posCardTaxPreview.customerTotalEmr > matchedCard.transactionLimitEmr)
   );
-  const cardRequiresPinForOver50 = Boolean(
+  const cardRequiresExp = Boolean(
     matchedCard &&
-      parsedCardAmount > matchedCard.halfLimitEmr &&
-      parsedCardAmount <= matchedCard.remainingLimitEmr &&
-      parsedCardAmount <= matchedCard.transactionLimitEmr
+      cardAuthCheck?.requiresExp &&
+      parsedCardAmount > 0 &&
+      !cardExceedsFullLimit
+  );
+  const cardRequiresPin = Boolean(
+    matchedCard &&
+      cardAuthCheck?.requiresPin &&
+      parsedCardAmount > 0 &&
+      !cardExceedsFullLimit
   );
 
   // Sales History across merchant business bank account(s)
@@ -648,17 +698,25 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       return;
     }
 
-    if (amt > effectiveQPayCapEmr) {
+    const cardTaxCalc = calculateCardPaymentTax(
+      amt,
+      card.cardNetwork,
+      chargeCardPaymentTax
+    );
+    const customerChargeEmr = cardTaxCalc.customerTotalEmr;
+    const merchantNetEmr = cardTaxCalc.merchantNetEmr;
+
+    if (customerChargeEmr > effectiveQPayCapEmr) {
       notify(
-        `Charge (${amt.toLocaleString()} EMR) exceeds card Quick Pay limit of ${effectiveQPayCapEmr.toLocaleString()} EMR (max 50% of Transaction Limit).`,
+        `Total charge (${customerChargeEmr.toLocaleString()} EMR) exceeds card Quick Pay limit of ${effectiveQPayCapEmr.toLocaleString()} EMR (max 50% of Transaction Limit).`,
         'error'
       );
       return;
     }
 
-    if (amt > cardLimits.transactionLimitEmr) {
+    if (customerChargeEmr > cardLimits.transactionLimitEmr) {
       notify(
-        `Charge exceeds card Transaction Limit (${cardLimits.transactionLimitEmr.toLocaleString()} EMR).`,
+        `Total charge exceeds card Transaction Limit (${cardLimits.transactionLimitEmr.toLocaleString()} EMR).`,
         'error'
       );
       return;
@@ -671,7 +729,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
 
     if (card.cardType === 'Credit') {
       const avail = Math.max(0, cardLimits.bankSpendingLimitEmr - (card.creditUsedEmr ?? 0));
-      if (amt > avail) {
+      if (customerChargeEmr > avail) {
         notify(
           `Declined — exceeds customer's available card credit (${avail.toLocaleString()} EMR).`,
           'error'
@@ -683,7 +741,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
         notify('Linked customer bank account not found.', 'error');
         return;
       }
-      if ((customerBank.emeraldBalance ?? 0) < amt) {
+      if ((customerBank.emeraldBalance ?? 0) < customerChargeEmr) {
         notify('Declined — insufficient customer bank balance.', 'error');
         return;
       }
@@ -694,6 +752,10 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
     const memoClean = qpNote.trim().slice(0, 100);
     const customerLabel = customer?.username || qp.citizenDocId || 'Customer';
     const actorMark = `MR:${activeMerchant.docId}`;
+    const taxSuffix =
+      cardTaxCalc.cardTaxEmr > 0
+        ? ` · Card Tax ${cardTaxCalc.cardTaxEmr} EMR (${cardTaxCalc.paidBy})`
+        : ' · 0% Card Tax (Free)';
 
     setBusy(true);
     try {
@@ -703,7 +765,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       // Debit customer side
       if (card && card.cardType === 'Credit') {
         await upsertDoc('finance', card.id, {
-          creditUsedEmr: Number(((card.creditUsedEmr ?? 0) + amt).toFixed(2)),
+          creditUsedEmr: Number(((card.creditUsedEmr ?? 0) + customerChargeEmr).toFixed(2)),
         });
         if (customerBank) {
           const custTx: BankTransaction = {
@@ -711,12 +773,22 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
             txId,
             timestamp,
             type: 'QuickPay',
-            amountEmr: -amt,
+            amountEmr: -customerChargeEmr,
             counterparty: activeMerchant.businessName || activeMerchant.docId,
             branchCode: customerBank.branchCode,
-            note:
+            cardId: card.id,
+            cardLast4: card.cardLast4,
+            cardNetwork: card.cardNetwork,
+            merchantId: activeMerchant.id,
+            merchantDocId: activeMerchant.docId,
+            merchantName: activeMerchant.businessName,
+            paymentMethod: 'QuickPay',
+            cardTaxEmr: cardTaxCalc.cardTaxEmr,
+            cardTaxPaidBy: cardTaxCalc.paidBy,
+            note: `${
               memoClean ||
-              `Quick Pay (${qp.codeType}) via ${card.cardNetwork} •••• ${card.cardLast4} at ${activeMerchant.businessName}`,
+              `Quick Pay (${qp.codeType}) via ${card.cardNetwork} •••• ${card.cardLast4} at ${activeMerchant.businessName}`
+            }${taxSuffix}`,
           };
           await upsertDoc('finance', customerBank.id, {
             transactions: [custTx, ...(customerBank.transactions || [])].slice(0, 100),
@@ -728,40 +800,68 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
           txId,
           timestamp,
           type: 'QuickPay',
-          amountEmr: -amt,
+          amountEmr: -customerChargeEmr,
           counterparty: activeMerchant.businessName || activeMerchant.docId,
           branchCode: customerBank.branchCode,
-          note:
+          cardId: card.id,
+          cardLast4: card.cardLast4,
+          cardNetwork: card.cardNetwork,
+          merchantId: activeMerchant.id,
+          merchantDocId: activeMerchant.docId,
+          merchantName: activeMerchant.businessName,
+          paymentMethod: 'QuickPay',
+          cardTaxEmr: cardTaxCalc.cardTaxEmr,
+          cardTaxPaidBy: cardTaxCalc.paidBy,
+          note: `${
             memoClean ||
-            `Quick Pay (${qp.codeType}) at ${activeMerchant.businessName}`,
+            `Quick Pay (${qp.codeType}) via ${card.cardNetwork} •••• ${card.cardLast4} at ${activeMerchant.businessName}`
+          }${taxSuffix}`,
         };
         await upsertDoc('finance', customerBank.id, {
-          emeraldBalance: Number(((customerBank.emeraldBalance ?? 0) - amt).toFixed(2)),
+          emeraldBalance: Number(((customerBank.emeraldBalance ?? 0) - customerChargeEmr).toFixed(2)),
           transactions: [custTx, ...(customerBank.transactions || [])].slice(0, 100),
         });
       }
 
-      // Credit Merchant Business Bank Account
+      // Credit Merchant Business Bank Account (net after merchant-absorbed card payment tax if unticked)
       const merchTx: BankTransaction = {
         id: `tx_${Date.now()}_mrx`,
         txId,
         timestamp,
         type: 'MerchantSale',
-        amountEmr: amt,
+        amountEmr: merchantNetEmr,
         counterparty: customerLabel,
         branchCode: merchantPrimaryBank.branchCode,
-        note: `${memoClean || 'POS Quick Pay Sale'} · ${qp.codeType} Code · Est. tax ${taxEmr} EMR`,
+        cardId: card.id,
+        cardLast4: card.cardLast4,
+        cardNetwork: card.cardNetwork,
+        paymentMethod: 'QuickPay',
+        cardTaxEmr: cardTaxCalc.cardTaxEmr,
+        cardTaxPaidBy: cardTaxCalc.paidBy,
+        note: `${memoClean || 'POS Quick Pay Sale'} · ${qp.codeType} Code · Sales tax ${taxEmr} EMR${taxSuffix}`,
       };
       await upsertDoc('finance', merchantPrimaryBank.id, {
-        emeraldBalance: Number(((merchantPrimaryBank.emeraldBalance ?? 0) + amt).toFixed(2)),
+        emeraldBalance: Number(((merchantPrimaryBank.emeraldBalance ?? 0) + merchantNetEmr).toFixed(2)),
         transactions: [merchTx, ...(merchantPrimaryBank.transactions || [])].slice(0, 100),
       });
 
-      // Update Merchant Sales & Tax Accrual
+      // Update Merchant Sales, Business Sales Tax & Card Payment Tax totals
       await upsertDoc('finance', activeMerchant.id, {
         totalSalesEmr: Number(((activeMerchant.totalSalesEmr ?? 0) + amt).toFixed(2)),
         totalTaxAccruedEmr: Number(
           ((activeMerchant.totalTaxAccruedEmr ?? 0) + taxEmr).toFixed(2)
+        ),
+        cardTaxCollectedEmr: Number(
+          (
+            (activeMerchant.cardTaxCollectedEmr ?? 0) +
+            (cardTaxCalc.paidBy === 'Customer' ? cardTaxCalc.cardTaxEmr : 0)
+          ).toFixed(2)
+        ),
+        cardTaxPaidEmr: Number(
+          (
+            (activeMerchant.cardTaxPaidEmr ?? 0) +
+            (cardTaxCalc.paidBy === 'Merchant' ? cardTaxCalc.cardTaxEmr : 0)
+          ).toFixed(2)
         ),
       });
 
@@ -774,38 +874,51 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       });
 
       if (customerBank) {
-        await maybeEmitBigPaymentAlert(
-          customerBank,
-          amt,
-          `Big Quick Pay Charge (${amt.toLocaleString()} EMR)`,
-          `${amt.toLocaleString()} EMR charged via Quick Pay (${qp.codeType}) at ${activeMerchant.businessName}. Receipt ${txId}.`,
-          actorMark
-        );
+        try {
+          await maybeEmitBigPaymentAlert(
+            customerBank,
+            customerChargeEmr,
+            `Big Quick Pay Charge (${customerChargeEmr.toLocaleString()} EMR)`,
+            `${customerChargeEmr.toLocaleString()} EMR charged via Quick Pay (${qp.codeType}) at ${activeMerchant.businessName}. Receipt ${txId}. (Non-refundable unless fraud proven)`,
+            actorMark
+          );
+        } catch {
+          // Do not fail completed Quick Pay charge if secondary alert write fails
+        }
       }
 
       setReceipt({
         txId,
         merchantName: activeMerchant.businessName || activeMerchant.docId,
         amountEmr: amt,
+        customerTotalEmr: customerChargeEmr,
+        merchantNetEmr,
         taxEmr,
+        cardTaxEmr: cardTaxCalc.cardTaxEmr,
+        cardTaxPaidBy: cardTaxCalc.paidBy,
         customerLabel,
-        methodLabel: `Quick Pay (${qp.codeType === 'OneTime' ? 'One-Time Tap' : 'Fixed Tap Code'})`,
+        methodLabel: `Quick Pay (${qp.codeType === 'OneTime' ? 'One-Time Tap' : 'Fixed Tap Code'} · Non-Refundable)`,
         note: memoClean || undefined,
         timestamp,
       });
       setQpAmount('');
       setQpCodeInput('');
       setQpNote('');
-      notify(`Charged ${amt.toLocaleString()} EMR via Quick Pay (${txId})`, 'success');
+      notify(
+        `Charged ${customerChargeEmr.toLocaleString()} EMR via Quick Pay (${txId}) · Net ${merchantNetEmr.toLocaleString()} EMR`,
+        'success'
+      );
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Quick Pay charge failed.', 'error');
+      if (!(err instanceof Error && err.message.startsWith('{'))) {
+        notify(err instanceof Error ? err.message : 'Quick Pay charge failed.', 'error');
+      }
     } finally {
       setBusy(false);
     }
   };
 
   // ---------------------------------------------------------------------------
-  // 4. POS Card Terminal Charge (Card Number + EXP · 50% Remaining Limit Rule)
+  // 4. POS Card Terminal Charge (Tiered: <EXP% Number Only · EXP%–49% EXP · >=50% EXP + PIN)
   // ---------------------------------------------------------------------------
   const handleChargeCard = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -818,7 +931,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
     }
 
     if (!matchedCard) {
-      notify('Invalid Card Number or Expiry Date (MM/YY).', 'error');
+      notify('No card matched that Card Number. Check the 16-digit card number.', 'error');
       return;
     }
 
@@ -828,7 +941,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       linkedBank,
       transactionLimitEmr,
       remainingLimitEmr,
-      halfLimitEmr,
+      expMatches,
     } = matchedCard;
 
     if (card.status !== 'Active') {
@@ -841,30 +954,50 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       return;
     }
 
-    if (amt > transactionLimitEmr) {
+    const cardTaxCalc = calculateCardPaymentTax(
+      amt,
+      card.cardNetwork,
+      chargeCardPaymentTax
+    );
+    const customerChargeEmr = cardTaxCalc.customerTotalEmr;
+    const merchantNetEmr = cardTaxCalc.merchantNetEmr;
+
+    if (customerChargeEmr > transactionLimitEmr) {
       notify(
-        `Declined — exceeds card Transaction Limit (${transactionLimitEmr.toLocaleString()} EMR).`,
+        `Declined — total (${customerChargeEmr.toLocaleString()} EMR) exceeds card Transaction Limit (${transactionLimitEmr.toLocaleString()} EMR).`,
         'error'
       );
       return;
     }
 
-    if (amt > remainingLimitEmr) {
+    if (customerChargeEmr > remainingLimitEmr) {
       notify(
-        `Declined — exceeds remaining card limit (${remainingLimitEmr.toLocaleString()} EMR).`,
+        `Declined — total (${customerChargeEmr.toLocaleString()} EMR) exceeds remaining card limit (${remainingLimitEmr.toLocaleString()} EMR).`,
         'error'
       );
       return;
     }
 
-    // 50% Remaining Limit Rule:
-    // Up to 50% of remaining limit -> Card Number + EXP authorized directly.
-    // Over 50% of remaining limit -> Requires Customer Card PIN verification!
-    let authMethodLabel = `Card Number + EXP (within 50% cap: ${halfLimitEmr.toLocaleString()} EMR)`;
-    if (amt > halfLimitEmr) {
+    const authCheck = getCardVerificationRequirement(card, customerChargeEmr);
+    let authMethodLabel = `Card Number (< ${authCheck.expThresholdPct}% of limit)`;
+
+    // EXP Required at user-set threshold (11%–30%, default 20%) and above
+    if (authCheck.requiresExp) {
+      if (!expMatches) {
+        notify(
+          `Charge is ${authCheck.pctOfLimit}% of total limit (≥ ${authCheck.expThresholdPct}%). Enter the valid Expiry Date (MM/YY) to authorize.`,
+          'error'
+        );
+        return;
+      }
+      authMethodLabel = `Card Number + EXP (≥ ${authCheck.expThresholdPct}% limit)`;
+    }
+
+    // Card PIN Required at >= 50% of total limit
+    if (authCheck.requiresPin) {
       if (!card.cardPinSet || !card.cardPinHash) {
         notify(
-          `Card Number + EXP is limited to 50% of remaining limit (${halfLimitEmr.toLocaleString()} EMR). This card has no Card PIN set — ask customer to use a Quick Pay code or lower the charge.`,
+          `Charge is ${authCheck.pctOfLimit}% of limit (≥ ${CARD_PIN_REQUIRED_THRESHOLD_PCT}%). Customer Card PIN is required, but this card has no PIN set yet.`,
           'error'
         );
         return;
@@ -872,7 +1005,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       const cleanPin = cardPinInput.trim();
       if (!/^\d{4,6}$/.test(cleanPin)) {
         notify(
-          `Charge exceeds 50% remaining limit (${halfLimitEmr.toLocaleString()} EMR). Enter the customer's 4–6 digit Card PIN.`,
+          `Charge is ≥ ${CARD_PIN_REQUIRED_THRESHOLD_PCT}% of total limit (${authCheck.pinThresholdEmr.toLocaleString()} EMR). Enter the customer's 4–6 digit Card PIN.`,
           'error'
         );
         return;
@@ -882,7 +1015,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
         notify('Incorrect Customer Card PIN. Transaction declined.', 'error');
         return;
       }
-      authMethodLabel = 'Card Number + EXP + Card PIN (>50% limit)';
+      authMethodLabel = `Card Number + EXP + Card PIN (≥ ${CARD_PIN_REQUIRED_THRESHOLD_PCT}% limit)`;
     }
 
     const taxRate = activeMerchant.taxRatePct ?? 5;
@@ -890,6 +1023,10 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
     const memoClean = cardNote.trim().slice(0, 100);
     const customerLabel = customer?.username || card.citizenDocId || 'Cardholder';
     const actorMark = `MR:${activeMerchant.docId}`;
+    const cardTaxSuffix =
+      cardTaxCalc.cardTaxEmr > 0
+        ? ` · Card Tax ${cardTaxCalc.cardTaxEmr} EMR (${cardTaxCalc.paidBy})`
+        : ' · RuPay 0% Card Tax (Free)';
 
     setBusy(true);
     try {
@@ -898,7 +1035,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
 
       if (card.cardType === 'Credit') {
         await upsertDoc('finance', card.id, {
-          creditUsedEmr: Number(((card.creditUsedEmr ?? 0) + amt).toFixed(2)),
+          creditUsedEmr: Number(((card.creditUsedEmr ?? 0) + customerChargeEmr).toFixed(2)),
         });
         if (linkedBank) {
           const custTx: BankTransaction = {
@@ -906,12 +1043,22 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
             txId,
             timestamp,
             type: 'CreditCardSpend',
-            amountEmr: -amt,
+            amountEmr: -customerChargeEmr,
             counterparty: activeMerchant.businessName || activeMerchant.docId,
             branchCode: linkedBank.branchCode,
-            note:
+            cardId: card.id,
+            cardLast4: card.cardLast4,
+            cardNetwork: card.cardNetwork,
+            merchantId: activeMerchant.id,
+            merchantDocId: activeMerchant.docId,
+            merchantName: activeMerchant.businessName,
+            paymentMethod: 'CardPOS',
+            cardTaxEmr: cardTaxCalc.cardTaxEmr,
+            cardTaxPaidBy: cardTaxCalc.paidBy,
+            note: `${
               memoClean ||
-              `${card.cardNetwork} Credit •••• ${card.cardLast4} POS charge at ${activeMerchant.businessName}`,
+              `${card.cardNetwork} Credit •••• ${card.cardLast4} POS charge at ${activeMerchant.businessName}`
+            }${cardTaxSuffix}`,
           };
           await upsertDoc('finance', linkedBank.id, {
             transactions: [custTx, ...(linkedBank.transactions || [])].slice(0, 100),
@@ -927,15 +1074,25 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
           txId,
           timestamp,
           type: 'CreditCardSpend',
-          amountEmr: -amt,
+          amountEmr: -customerChargeEmr,
           counterparty: activeMerchant.businessName || activeMerchant.docId,
           branchCode: linkedBank.branchCode,
-          note:
+          cardId: card.id,
+          cardLast4: card.cardLast4,
+          cardNetwork: card.cardNetwork,
+          merchantId: activeMerchant.id,
+          merchantDocId: activeMerchant.docId,
+          merchantName: activeMerchant.businessName,
+          paymentMethod: 'CardPOS',
+          cardTaxEmr: cardTaxCalc.cardTaxEmr,
+          cardTaxPaidBy: cardTaxCalc.paidBy,
+          note: `${
             memoClean ||
-            `${card.cardNetwork} Debit •••• ${card.cardLast4} POS charge at ${activeMerchant.businessName}`,
+            `${card.cardNetwork} Debit •••• ${card.cardLast4} POS charge at ${activeMerchant.businessName}`
+          }${cardTaxSuffix}`,
         };
         await upsertDoc('finance', linkedBank.id, {
-          emeraldBalance: Number(((linkedBank.emeraldBalance ?? 0) - amt).toFixed(2)),
+          emeraldBalance: Number(((linkedBank.emeraldBalance ?? 0) - customerChargeEmr).toFixed(2)),
           transactions: [custTx, ...(linkedBank.transactions || [])].slice(0, 100),
         });
       }
@@ -945,13 +1102,19 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
         txId,
         timestamp,
         type: 'MerchantSale',
-        amountEmr: amt,
+        amountEmr: merchantNetEmr,
         counterparty: `${customerLabel} (${card.cardNetwork} •••• ${card.cardLast4})`,
         branchCode: merchantPrimaryBank.branchCode,
-        note: `${memoClean || 'Card POS Sale'} · ${authMethodLabel} · Est. tax ${taxEmr} EMR`,
+        cardId: card.id,
+        cardLast4: card.cardLast4,
+        cardNetwork: card.cardNetwork,
+        paymentMethod: 'CardPOS',
+        cardTaxEmr: cardTaxCalc.cardTaxEmr,
+        cardTaxPaidBy: cardTaxCalc.paidBy,
+        note: `${memoClean || 'Card POS Sale'} · ${authMethodLabel} · Sales tax ${taxEmr} EMR${cardTaxSuffix}`,
       };
       await upsertDoc('finance', merchantPrimaryBank.id, {
-        emeraldBalance: Number(((merchantPrimaryBank.emeraldBalance ?? 0) + amt).toFixed(2)),
+        emeraldBalance: Number(((merchantPrimaryBank.emeraldBalance ?? 0) + merchantNetEmr).toFixed(2)),
         transactions: [merchTx, ...(merchantPrimaryBank.transactions || [])].slice(0, 100),
       });
 
@@ -960,23 +1123,43 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
         totalTaxAccruedEmr: Number(
           ((activeMerchant.totalTaxAccruedEmr ?? 0) + taxEmr).toFixed(2)
         ),
+        cardTaxCollectedEmr: Number(
+          (
+            (activeMerchant.cardTaxCollectedEmr ?? 0) +
+            (cardTaxCalc.paidBy === 'Customer' ? cardTaxCalc.cardTaxEmr : 0)
+          ).toFixed(2)
+        ),
+        cardTaxPaidEmr: Number(
+          (
+            (activeMerchant.cardTaxPaidEmr ?? 0) +
+            (cardTaxCalc.paidBy === 'Merchant' ? cardTaxCalc.cardTaxEmr : 0)
+          ).toFixed(2)
+        ),
       });
 
       if (linkedBank) {
-        await maybeEmitBigPaymentAlert(
-          linkedBank,
-          amt,
-          `Big Card POS Charge (${amt.toLocaleString()} EMR)`,
-          `${amt.toLocaleString()} EMR charged on ${card.cardNetwork} •••• ${card.cardLast4} at ${activeMerchant.businessName}. Receipt ${txId}.`,
-          actorMark
-        );
+        try {
+          await maybeEmitBigPaymentAlert(
+            linkedBank,
+            customerChargeEmr,
+            `Big Card POS Charge (${customerChargeEmr.toLocaleString()} EMR)`,
+            `${customerChargeEmr.toLocaleString()} EMR charged on ${card.cardNetwork} •••• ${card.cardLast4} at ${activeMerchant.businessName}. Receipt ${txId}.`,
+            actorMark
+          );
+        } catch {
+          // Do not fail completed Card POS charge if secondary alert write fails
+        }
       }
 
       setReceipt({
         txId,
         merchantName: activeMerchant.businessName || activeMerchant.docId,
         amountEmr: amt,
+        customerTotalEmr: customerChargeEmr,
+        merchantNetEmr,
         taxEmr,
+        cardTaxEmr: cardTaxCalc.cardTaxEmr,
+        cardTaxPaidBy: cardTaxCalc.paidBy,
         customerLabel: `${customerLabel} · ${card.cardNetwork} ${card.cardType} •••• ${card.cardLast4}`,
         methodLabel: authMethodLabel,
         note: memoClean || undefined,
@@ -987,7 +1170,10 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       setCardExpInput('');
       setCardPinInput('');
       setCardNote('');
-      notify(`Card charged ${amt.toLocaleString()} EMR (${txId})`, 'success');
+      notify(
+        `Card charged ${customerChargeEmr.toLocaleString()} EMR (${txId}) · Net ${merchantNetEmr.toLocaleString()} EMR`,
+        'success'
+      );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Card charge failed.', 'error');
     } finally {
@@ -1410,9 +1596,14 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                     </span>
                   </div>
                   <p className="text-base font-bold font-mono tabular-nums text-emerald-900">
-                    +{receipt.amountEmr.toLocaleString()} EMR{' '}
+                    +{receipt.merchantNetEmr.toLocaleString()} EMR net{' '}
                     <span className="text-xs font-normal text-emerald-800">
-                      (est. {receipt.taxEmr.toLocaleString()} EMR business tax)
+                      (customer paid {receipt.customerTotalEmr.toLocaleString()} EMR · sales tax{' '}
+                      {receipt.taxEmr.toLocaleString()} EMR · card tax{' '}
+                      {receipt.cardTaxEmr > 0
+                        ? `${receipt.cardTaxEmr.toLocaleString()} EMR by ${receipt.cardTaxPaidBy}`
+                        : '0 EMR Free'}
+                      )
                     </span>
                   </p>
                   <p className="text-xs text-emerald-900/80">
@@ -1443,19 +1634,36 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
             </div>
           )}
 
+          {/* Fraud Flag Warning Banner (if flagged by Bank Manager) */}
+          {activeMerchant.fraudFlagged && (
+            <div className="bg-red-50 border border-red-200 rounded-2xl p-4 flex items-start gap-3 text-xs text-red-950">
+              <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Business Flagged for Fraud Review</p>
+                <p className="text-red-900 mt-0.5">
+                  {activeMerchant.fraudReason ||
+                    'Flagged by Bank Manager following a verified dispute. Quick Pay transactions with this business are eligible for citizen refunds.'}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Business Summary Strip */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="text-xs font-mono text-emerald-700 font-semibold">
                   {activeMerchant.docId} · {activeMerchant.businessCategory} · {activeMerchant.areaCode}
+                  {activeMerchant.fraudFlagged && (
+                    <span className="text-red-700"> · FRAUD FLAGGED</span>
+                  )}
                 </p>
                 <h2 className="text-base sm:text-lg font-bold text-slate-900 mt-0.5">
                   {activeMerchant.businessName}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Owner: {merchantOwner?.username || activeMerchant.citizenDocId} · Branch:{' '}
-                  {activeMerchant.branchName || activeMerchant.branchCode}
+                  {activeMerchant.branchName || activeMerchant.branchCode} · UPI &amp; RuPay: 0% Tax Free
                 </p>
               </div>
 
@@ -1674,6 +1882,44 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                       )}
                     </div>
 
+                    {/* Card Payment Tax Tick-Box (Quick Pay) */}
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
+                      <label className="flex items-center justify-between gap-3 cursor-pointer">
+                        <div>
+                          <span className="text-xs font-semibold text-slate-900">
+                            Charge card payment tax
+                          </span>
+                          <p className="text-[11px] text-slate-500">
+                            Visa {CARD_PAYMENT_TAX_PCT.Visa}% · Mastercard {CARD_PAYMENT_TAX_PCT.Mastercard}% · RuPay &amp; UPI 0% Free. Tick to add to customer total; untick for business to pay.
+                          </p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={chargeCardPaymentTax}
+                          onChange={(e) => setChargeCardPaymentTax(e.target.checked)}
+                          className="w-4 h-4 accent-emerald-700 cursor-pointer shrink-0"
+                        />
+                      </label>
+                      {matchedQuickPay?.card && parsedQpAmount > 0 && (
+                        <p className="text-[11px] font-mono tabular-nums text-slate-700 pt-1.5 border-t border-slate-200/80">
+                          {qpCardTaxPreview.isFreeNetwork ? (
+                            <span className="text-emerald-700 font-semibold">
+                              0% Card Payment Tax (Free) · Customer pays {parsedQpAmount.toLocaleString()} EMR
+                            </span>
+                          ) : (
+                            <>
+                              Card Tax ({qpCardTaxPreview.taxRatePct}% {matchedQuickPay.card.cardNetwork}):{' '}
+                              <strong>{qpCardTaxPreview.cardTaxEmr.toLocaleString()} EMR</strong> · Customer pays{' '}
+                              <strong>{qpCardTaxPreview.customerTotalEmr.toLocaleString()} EMR</strong> · You receive{' '}
+                              <strong className="text-emerald-700">
+                                {qpCardTaxPreview.merchantNetEmr.toLocaleString()} EMR
+                              </strong>
+                            </>
+                          )}
+                        </p>
+                      )}
+                    </div>
+
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-700">
                         Item / Receipt Note <span className="font-normal text-slate-400">(optional)</span>
@@ -1695,8 +1941,8 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                         !matchedQuickPay ||
                         matchedQuickPay.record.status !== 'Active' ||
                         !matchedQuickPay.qPayEnabled ||
-                        (Number(qpAmount) || 0) <= 0 ||
-                        (Number(qpAmount) || 0) > matchedQuickPay.effectiveQPayCapEmr
+                        parsedQpAmount <= 0 ||
+                        qpCardTaxPreview.customerTotalEmr > matchedQuickPay.effectiveQPayCapEmr
                       }
                       className="w-full min-h-[48px] px-5 py-3 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
                     >
@@ -1704,15 +1950,19 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                       <span>
                         {busy
                           ? 'Charging...'
-                          : (Number(qpAmount) || 0) > 0
-                            ? `Charge ${(Number(qpAmount) || 0).toLocaleString()} EMR via Quick Pay`
+                          : parsedQpAmount > 0
+                            ? `Charge ${qpCardTaxPreview.customerTotalEmr.toLocaleString()} EMR via Quick Pay`
                             : 'Charge Quick Pay'}
                       </span>
                     </button>
+
+                    <p className="text-[11px] text-amber-800 text-center">
+                      Quick Pay transactions are non-refundable unless merchant fraud or non-user proof is verified.
+                    </p>
                   </form>
                 )}
 
-                {/* POS Mode B: Card Terminal (Number + EXP · 50% Remaining Limit Rule) */}
+                {/* POS Mode B: Card Terminal (Tiered: <EXP% Number Only · EXP%–49% EXP · >=50% EXP + PIN) */}
                 {posMode === 'card' && (
                   <form onSubmit={(e) => void handleChargeCard(e)} className="space-y-4">
                     <div className="space-y-2">
@@ -1772,74 +2022,94 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                       </div>
                       <div className="sm:col-span-4 space-y-1.5">
                         <label className="block text-xs font-semibold text-slate-700">
-                          EXP (MM/YY)
+                          EXP (MM/YY){' '}
+                          <span className="font-normal text-slate-400">
+                            {cardRequiresExp ? '(Required)' : '(Optional < EXP%)'}
+                          </span>
                         </label>
                         <input
                           type="text"
-                          required
+                          required={cardRequiresExp}
                           maxLength={7}
                           value={cardExpInput}
                           onChange={(e) => setCardExpInput(e.target.value)}
                           placeholder="12/30"
                           autoComplete="off"
-                          className="w-full min-h-[44px] px-3.5 py-2 text-sm font-mono bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-emerald-700"
+                          className={`w-full min-h-[44px] px-3.5 py-2 text-sm font-mono bg-slate-50 border rounded-xl focus:bg-white focus:outline-none ${
+                            cardRequiresExp && !matchedCard?.expMatches
+                              ? 'border-amber-400 focus:border-amber-600'
+                              : 'border-slate-300 focus:border-emerald-700'
+                          }`}
                         />
                       </div>
                     </div>
 
-                    {/* Live Card Verification & 50% Remaining Limit Indicator */}
-                    {normalizeCardDigits(cardNumberInput).length >= 12 &&
-                      cardExpInput.trim().length >= 4 && (
-                        <div
-                          className={`rounded-xl p-3.5 text-xs border space-y-1.5 ${
-                            !matchedCard || matchedCard.card.status !== 'Active' || cardExceedsFullLimit
-                              ? 'bg-red-50 border-red-200 text-red-900'
-                              : cardRequiresPinForOver50
-                                ? 'bg-amber-50 border-amber-200 text-amber-950'
-                                : 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                          }`}
-                        >
-                          {matchedCard ? (
-                            <>
-                              <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
-                                <span>
-                                  {matchedCard.card.cardNetwork} {matchedCard.card.cardType} ••••{' '}
-                                  {matchedCard.card.cardLast4} ·{' '}
-                                  {matchedCard.customer?.username || matchedCard.card.citizenDocId}
-                                </span>
-                                <span className="font-mono">
-                                  Tx Limit: {matchedCard.transactionLimitEmr.toLocaleString()} · Avail:{' '}
-                                  {matchedCard.remainingLimitEmr.toLocaleString()} EMR
-                                </span>
-                              </div>
-                              <p className="font-mono text-[11px]">
-                                50% Number + EXP Cap: {matchedCard.halfLimitEmr.toLocaleString()} EMR
-                                {cardExceedsTxLimit
-                                  ? ` · Exceeds Card Transaction Limit (${matchedCard.transactionLimitEmr.toLocaleString()} EMR)!`
-                                  : cardExceedsFullLimit
-                                    ? ' · Exceeds total remaining limit!'
-                                    : cardRequiresPinForOver50
-                                      ? ' · Over 50% cap — Customer Card PIN required'
-                                      : parsedCardAmount > 0
-                                        ? ' · Within 50% cap — Number + EXP approved without PIN'
-                                        : ''}
-                              </p>
-                            </>
-                          ) : (
-                            <p className="flex items-center gap-1.5">
-                              <AlertTriangle className="w-4 h-4 shrink-0" />
-                              <span>No active card matched that Card Number + EXP.</span>
+                    {/* Live Tiered Card Verification Status */}
+                    {normalizeCardDigits(cardNumberInput).length >= 12 && (
+                      <div
+                        className={`rounded-xl p-3.5 text-xs border space-y-1.5 ${
+                          !matchedCard || matchedCard.card.status !== 'Active' || cardExceedsFullLimit
+                            ? 'bg-red-50 border-red-200 text-red-900'
+                            : cardRequiresPin || (cardRequiresExp && !matchedCard.expMatches)
+                              ? 'bg-amber-50 border-amber-200 text-amber-950'
+                              : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                        }`}
+                      >
+                        {matchedCard && cardAuthCheck ? (
+                          <>
+                            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                              <span>
+                                {matchedCard.card.cardNetwork} {matchedCard.card.cardType} ••••{' '}
+                                {matchedCard.card.cardLast4} ·{' '}
+                                {matchedCard.customer?.username || matchedCard.card.citizenDocId}
+                              </span>
+                              <span className="font-mono tabular-nums">
+                                Tx Limit: {matchedCard.transactionLimitEmr.toLocaleString()} · Avail:{' '}
+                                {matchedCard.remainingLimitEmr.toLocaleString()} EMR
+                              </span>
+                            </div>
+                            <p className="font-mono text-[11px] tabular-nums">
+                              EXP ≥ {cardAuthCheck.expThresholdPct}% ({cardAuthCheck.expThresholdEmr.toLocaleString()} EMR) ·
+                              PIN ≥ {CARD_PIN_REQUIRED_THRESHOLD_PCT}% ({cardAuthCheck.pinThresholdEmr.toLocaleString()} EMR)
+                              {parsedCardAmount > 0 && (
+                                <>
+                                  {' · '}Current: <strong>{cardAuthCheck.pctOfLimit}%</strong>
+                                </>
+                              )}
                             </p>
-                          )}
-                        </div>
-                      )}
+                            <p className="text-[11px] font-medium">
+                              {cardExceedsTxLimit
+                                ? `Declined: Exceeds Card Transaction Limit (${matchedCard.transactionLimitEmr.toLocaleString()} EMR).`
+                                : cardExceedsFullLimit
+                                  ? 'Declined: Exceeds available card balance / credit limit.'
+                                  : cardRequiresPin
+                                    ? `≥ ${CARD_PIN_REQUIRED_THRESHOLD_PCT}% of total limit — Valid EXP + Customer Card PIN required.`
+                                    : cardRequiresExp
+                                      ? matchedCard.expMatches
+                                        ? `EXP verified (${cardAuthCheck.pctOfLimit}% of limit) — Ready to charge.`
+                                        : `≥ ${cardAuthCheck.expThresholdPct}% of total limit — Enter valid EXP (MM/YY) to authorize.`
+                                      : parsedCardAmount > 0
+                                        ? `Below ${cardAuthCheck.expThresholdPct}% threshold — Card Number approved without EXP or PIN.`
+                                        : 'Enter amount to check required verification tier.'}
+                            </p>
+                          </>
+                        ) : (
+                          <p className="flex items-center gap-1.5">
+                            <AlertTriangle className="w-4 h-4 shrink-0" />
+                            <span>No active card matched that Card Number.</span>
+                          </p>
+                        )}
+                      </div>
+                    )}
 
-                    {/* Conditional Customer Card PIN input when transaction > 50% of remaining limit */}
-                    {cardRequiresPinForOver50 && (
+                    {/* Conditional Customer Card PIN input when charge >= 50% of total limit */}
+                    {cardRequiresPin && (
                       <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-2">
                         <div className="flex items-center gap-2 text-xs font-semibold text-amber-950">
                           <Lock className="w-4 h-4 text-amber-700" />
-                          <span>Customer Card PIN Required (Exceeds 50% Remaining Limit)</span>
+                          <span>
+                            Customer Card PIN Required (≥ {CARD_PIN_REQUIRED_THRESHOLD_PCT}% of Card Limit)
+                          </span>
                         </div>
                         {matchedCard?.card.cardPinSet ? (
                           <input
@@ -1857,12 +2127,49 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                           />
                         ) : (
                           <p className="text-xs text-amber-900">
-                            This card has no Card PIN configured. Number + EXP charges are capped at{' '}
-                            <strong>{matchedCard?.halfLimitEmr.toLocaleString()} EMR</strong> (50% of remaining limit). Ask the customer to pay via Quick Pay or set a Card PIN.
+                            This card has no Card PIN configured. Charges ≥ {CARD_PIN_REQUIRED_THRESHOLD_PCT}% ({cardAuthCheck?.pinThresholdEmr.toLocaleString()} EMR) require a Card PIN set in the Bank App.
                           </p>
                         )}
                       </div>
                     )}
+
+                    {/* Card Payment Tax Tick-Box (Charge Card) */}
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
+                      <label className="flex items-center justify-between gap-3 cursor-pointer">
+                        <div>
+                          <span className="text-xs font-semibold text-slate-900">
+                            Charge card payment tax
+                          </span>
+                          <p className="text-[11px] text-slate-500">
+                            RuPay &amp; UPI: 0% Free · Visa: {CARD_PAYMENT_TAX_PCT.Visa}% · Mastercard: {CARD_PAYMENT_TAX_PCT.Mastercard}%. Tick to pass tax to customer, or untick for business to pay.
+                          </p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={chargeCardPaymentTax}
+                          onChange={(e) => setChargeCardPaymentTax(e.target.checked)}
+                          className="w-4 h-4 accent-emerald-700 cursor-pointer shrink-0"
+                        />
+                      </label>
+                      {matchedCard && parsedCardAmount > 0 && (
+                        <p className="text-[11px] font-mono tabular-nums text-slate-700 pt-1.5 border-t border-slate-200/80">
+                          {posCardTaxPreview.isFreeNetwork ? (
+                            <span className="text-emerald-700 font-semibold">
+                              {matchedCard.card.cardNetwork} — 0% Card Payment Tax (Free) · Total {parsedCardAmount.toLocaleString()} EMR
+                            </span>
+                          ) : (
+                            <>
+                              Card Tax ({posCardTaxPreview.taxRatePct}% {matchedCard.card.cardNetwork}):{' '}
+                              <strong>{posCardTaxPreview.cardTaxEmr.toLocaleString()} EMR</strong> · Customer pays{' '}
+                              <strong>{posCardTaxPreview.customerTotalEmr.toLocaleString()} EMR</strong> · You receive{' '}
+                              <strong className="text-emerald-700">
+                                {posCardTaxPreview.merchantNetEmr.toLocaleString()} EMR
+                              </strong>
+                            </>
+                          )}
+                        </p>
+                      )}
+                    </div>
 
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-700">
@@ -1886,7 +2193,8 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                         matchedCard.card.status !== 'Active' ||
                         parsedCardAmount <= 0 ||
                         cardExceedsFullLimit ||
-                        (cardRequiresPinForOver50 &&
+                        (cardRequiresExp && !matchedCard.expMatches) ||
+                        (cardRequiresPin &&
                           (!matchedCard.card.cardPinSet || cardPinInput.length < 4))
                       }
                       className="w-full min-h-[48px] px-5 py-3 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
@@ -1896,7 +2204,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                         {busy
                           ? 'Charging Card...'
                           : parsedCardAmount > 0
-                            ? `Charge ${parsedCardAmount.toLocaleString()} EMR to Card`
+                            ? `Charge ${posCardTaxPreview.customerTotalEmr.toLocaleString()} EMR to Card`
                             : 'Charge Card'}
                       </span>
                     </button>
@@ -1904,7 +2212,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                     <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1.5">
                       <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                       <span>
-                        Card Number + EXP works directly up to 50% of remaining card limit; larger charges require Card PIN.
+                        EXP is required at user-set 11%–30% (20% default); Card PIN is required at ≥ 50% of card limit.
                       </span>
                     </p>
                   </form>
@@ -2027,6 +2335,33 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                   <span className="text-xs font-mono text-slate-500">
                     Rate: {activeMerchant.taxRatePct ?? 5}%
                   </span>
+                </div>
+
+                {/* Card Payment Tax Summary (RuPay/UPI Free vs Visa/Mastercard) */}
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800">Card Payment Tax (MDR)</span>
+                    <span className="text-[11px] font-mono text-emerald-700 font-semibold">
+                      RuPay &amp; UPI: 0% Free
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Visa {CARD_PAYMENT_TAX_PCT.Visa}% · Mastercard {CARD_PAYMENT_TAX_PCT.Mastercard}% per card transaction
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 pt-1 font-mono text-[11px] tabular-nums">
+                    <div>
+                      <span className="block font-sans text-slate-500">Paid by Business</span>
+                      <strong className="text-slate-900">
+                        {(activeMerchant.cardTaxPaidEmr ?? 0).toLocaleString()} EMR
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="block font-sans text-slate-500">Charged to Customers</span>
+                      <strong className="text-emerald-700">
+                        {(activeMerchant.cardTaxCollectedEmr ?? 0).toLocaleString()} EMR
+                      </strong>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Accrued Sales Tax Remittance */}

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -6,6 +6,7 @@ import {
   signOut as fbSignOut,
 } from 'firebase/auth';
 import {
+  Timestamp,
   collection,
   deleteDoc,
   doc,
@@ -51,6 +52,10 @@ import {
 } from '../lib/seedData';
 import { normalizeStaffIdentifier, sanitizeDocKey } from '../lib/currency';
 import { hashSecret, verifySecret } from '../lib/security';
+import {
+  authenticateCitizenPasskey,
+  registerCitizenPasskey,
+} from '../lib/deviceAuth';
 
 const REGISTRY_ID = 'main';
 const ADMIN_OWNER_EMAIL = 'mitanshrs@gmail.com';
@@ -226,6 +231,21 @@ export interface CivicContextValue {
     identifier: string,
     secret: string
   ) => Promise<{ ok: boolean; error?: string; needsPasswordSetup?: boolean }>;
+  signInCitizenWithPasskey: (
+    identifier?: string
+  ) => Promise<{ ok: boolean; error?: string; cancelled?: boolean }>;
+  completeCitizenPasskeySignIn: (
+    citizen: Citizen,
+    passkeyId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  registerCitizenPasskeyForAccount: (
+    citizenId: string,
+    label?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  removeCitizenPasskey: (
+    citizenId: string,
+    passkeyId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   setCitizenPrivatePassword: (
     citizenId: string,
     newPassword: string,
@@ -330,19 +350,75 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 4000);
+    const ms = toast.tone === 'error' ? 10000 : 4000;
+    const t = setTimeout(() => setToast(null), ms);
     return () => clearTimeout(t);
   }, [toast]);
+
+  const lastUidRef = useRef<string | null>(null);
+  const ensuredMemberUidsRef = useRef<Set<string>>(new Set());
+
+  const ensureRegistryMember = useCallback(async (fbUser: User) => {
+    const regRef = doc(db, 'registries', REGISTRY_ID);
+    const memRef = doc(db, 'registries', REGISTRY_ID, 'members', fbUser.uid);
+    const safeDisplayName = (fbUser.displayName || fbUser.email || 'Civic User').slice(0, 100);
+
+    const regSnap = await getDoc(regRef);
+    if (!regSnap.exists()) {
+      await setDoc(regRef, {
+        name: 'Federal Civic Registry',
+        openAccess: true,
+        emrPerIon: 1,
+        seeded: false,
+        ownerId: fbUser.uid,
+        tierConfigs: DEFAULT_TIER_CONFIGS,
+        discountConfig: DEFAULT_DISCOUNT_CONFIG,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(memRef, {
+        uid: fbUser.uid,
+        displayName: safeDisplayName,
+        role: 'owner',
+        joinedAt: serverTimestamp(),
+      });
+    } else {
+      const regData = regSnap.data();
+      const isOwner =
+        regData?.ownerId === fbUser.uid ||
+        fbUser.email?.toLowerCase() === ADMIN_OWNER_EMAIL;
+      if (isOwner && regData?.openAccess !== true) {
+        await updateDoc(regRef, {
+          openAccess: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      const memSnap = await getDoc(memRef);
+      if (!memSnap.exists()) {
+        await setDoc(memRef, {
+          uid: fbUser.uid,
+          displayName: safeDisplayName,
+          role: isOwner ? 'owner' : 'editor',
+          joinedAt: serverTimestamp(),
+        });
+      }
+    }
+    ensuredMemberUidsRef.current.add(fbUser.uid);
+  }, []);
 
   // 1. Auth Readiness Gate
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (fbUser) => {
+      const nextUid = fbUser?.uid ?? null;
+      if (nextUid !== lastUidRef.current) {
+        lastUidRef.current = nextUid;
+        setRegistryReady(false);
+        if (!fbUser) {
+          setRegistry(null);
+        }
+      }
       setUser(fbUser);
       setAuthReady(true);
-      if (!fbUser) {
-        setRegistryReady(false);
-        setRegistry(null);
-      }
     });
     return unsub;
   }, []);
@@ -354,44 +430,16 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
     async function bootstrapRegistry() {
       if (!user) return;
-      const regRef = doc(db, 'registries', REGISTRY_ID);
-      const memRef = doc(db, 'registries', REGISTRY_ID, 'members', user.uid);
-
       try {
-        const regSnap = await getDoc(regRef);
-        if (!regSnap.exists()) {
-          await setDoc(regRef, {
-            name: 'Federal Civic Registry',
-            openAccess: true,
-            emrPerIon: 1,
-            seeded: false,
-            ownerId: user.uid,
-            tierConfigs: DEFAULT_TIER_CONFIGS,
-            discountConfig: DEFAULT_DISCOUNT_CONFIG,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          await setDoc(memRef, {
-            uid: user.uid,
-            displayName: user.displayName || user.email || 'Registry Admin',
-            role: 'owner',
-            joinedAt: serverTimestamp(),
-          });
-        } else {
-          const memSnap = await getDoc(memRef);
-          if (!memSnap.exists()) {
-            const isOwner = regSnap.data()?.ownerId === user.uid;
-            await setDoc(memRef, {
-              uid: user.uid,
-              displayName: user.displayName || user.email || 'Civic User',
-              role: isOwner ? 'owner' : 'editor',
-              joinedAt: serverTimestamp(),
-            });
-          }
-        }
+        await ensureRegistryMember(user);
         if (!cancelled) setRegistryReady(true);
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `registries/${REGISTRY_ID}`);
+        if (!cancelled) {
+          notify(
+            `Registry connection failed: ${formatWriteError(err, `join registries/${REGISTRY_ID}`)}`,
+            'error'
+          );
+        }
       }
     }
 
@@ -399,7 +447,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, user]);
+  }, [authReady, user, ensureRegistryMember, notify]);
 
   // 3. Real-time bounded listeners gated on authReady && user && registryReady
   useEffect(() => {
@@ -497,18 +545,28 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
   const upsertDoc = useCallback(
     async (subcollection: string, rawId: string, data: Record<string, unknown>, isCreate = false) => {
-      if (!auth.currentUser) {
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
         const msg = 'Not signed in with Google. Please reconnect and try again.';
         notify(`Save failed: ${msg}`, 'error');
         throw new Error(msg);
       }
+      if (!ensuredMemberUidsRef.current.has(currentUser.uid)) {
+        try {
+          await ensureRegistryMember(currentUser);
+        } catch {
+          // Proceed to write; openAccess rule may still allow it or surface exact error
+        }
+      }
+
       const id = sanitizeDocKey(rawId);
       const path = `registries/${REGISTRY_ID}/${subcollection}/${id}`;
       const ref = doc(db, 'registries', REGISTRY_ID, subcollection, id);
       const clean = stripUndefined(data);
       delete clean.id;
       let opType = isCreate ? OperationType.CREATE : OperationType.UPDATE;
-      try {
+
+      const performWrite = async () => {
         if (isCreate) {
           await setDoc(ref, {
             ...clean,
@@ -530,26 +588,59 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
               ...clean,
               updatedAt: serverTimestamp(),
             };
-            if (!existingData?.createdAt) {
+            if (!(existingData?.createdAt instanceof Timestamp)) {
               patchPayload.createdAt = serverTimestamp();
             }
             await updateDoc(ref, patchPayload);
           }
         }
+      };
+
+      const changedKeys = Object.keys(clean).slice(0, 6).join(', ');
+      const targetLabel = `${opType} ${subcollection}/${id}${changedKeys ? ` [${changedKeys}]` : ''}`;
+
+      try {
+        await performWrite();
       } catch (err) {
-        notify(`Save failed: ${formatWriteError(err, `${opType} ${subcollection}/${id}`)}`, 'error');
+        const rawErr = err instanceof Error ? err.message : String(err);
+        if (
+          rawErr.includes('permission-denied') ||
+          rawErr.includes('Missing or insufficient permissions')
+        ) {
+          try {
+            ensuredMemberUidsRef.current.delete(currentUser.uid);
+            await ensureRegistryMember(currentUser);
+            await performWrite();
+            return;
+          } catch (retryErr) {
+            notify(
+              `Save failed: ${formatWriteError(retryErr, targetLabel)}`,
+              'error'
+            );
+            handleFirestoreError(retryErr, opType, path);
+          }
+        }
+        notify(`Save failed: ${formatWriteError(err, targetLabel)}`, 'error');
         handleFirestoreError(err, opType, path);
       }
     },
-    [notify]
+    [notify, ensureRegistryMember]
   );
 
   const removeDoc = useCallback(
     async (subcollection: string, rawId: string) => {
-      if (!auth.currentUser) {
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
         const msg = 'Not signed in with Google. Please reconnect and try again.';
         notify(`Delete failed: ${msg}`, 'error');
         throw new Error(msg);
+      }
+      if (!ensuredMemberUidsRef.current.has(currentUser.uid)) {
+        try {
+          await ensureRegistryMember(currentUser);
+        } catch {
+          // Proceed to delete
+        }
       }
       const id = sanitizeDocKey(rawId);
       const path = `registries/${REGISTRY_ID}/${subcollection}/${id}`;
@@ -560,7 +651,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(err, OperationType.DELETE, path);
       }
     },
-    [notify]
+    [notify, ensureRegistryMember]
   );
 
   const updateRegistrySettings = useCallback(
@@ -717,6 +808,132 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         'success'
       );
       return { ok: true, needsPasswordSetup: !hasPassword };
+    },
+    [citizens, upsertDoc, notify]
+  );
+
+  const completeCitizenPasskeySignIn = useCallback(
+    async (match: Citizen, passkeyId: string) => {
+      if (match.approvalStatus === 'Declined') {
+        return { ok: false, error: 'This Citizen ID application was declined by the government.' };
+      }
+
+      // Best-effort update of passkey lastUsedAt timestamp
+      const existingPasskeys = match.passkeys || [];
+      if (existingPasskeys.some((pk) => pk.id === passkeyId)) {
+        const nowIso = new Date().toISOString();
+        const updatedPasskeys = existingPasskeys.map((pk) =>
+          pk.id === passkeyId ? { ...pk, lastUsedAt: nowIso } : pk
+        );
+        try {
+          await upsertDoc(
+            'citizens',
+            match.id,
+            { passkeys: updatedPasskeys, setupClaimed: true },
+            false
+          );
+        } catch {
+          // Do not block sign-in if lastUsedAt timestamp write fails
+        }
+      }
+
+      setActiveCitizenId(match.id);
+      setRawOperatorSession(null);
+      try {
+        localStorage.setItem('civic_active_cz_id', match.id);
+        localStorage.removeItem('civic_operator_session');
+      } catch {
+        // ignore
+      }
+      notify(`Signed in with Passkey as ${match.username} (${match.docId})`, 'success');
+      return { ok: true };
+    },
+    [upsertDoc, notify]
+  );
+
+  const signInCitizenWithPasskey = useCallback(
+    async (identifier?: string) => {
+      const q = (identifier || '').trim().toLowerCase();
+      let targetCitizen: Citizen | undefined;
+      if (q) {
+        targetCitizen = citizens.find(
+          (c) => c.docId.toLowerCase() === q || c.username.toLowerCase() === q
+        );
+        if (!targetCitizen) {
+          return {
+            ok: false,
+            error: 'No Citizen ID (CZ) found matching that ID or Minecraft username.',
+          };
+        }
+      }
+
+      const authRes = await authenticateCitizenPasskey(citizens, { targetCitizen });
+      if (!authRes.ok || !authRes.citizen || !authRes.passkey) {
+        return {
+          ok: false,
+          error: authRes.error || 'Passkey sign-in failed.',
+          cancelled: authRes.cancelled,
+        };
+      }
+
+      return await completeCitizenPasskeySignIn(authRes.citizen, authRes.passkey.id);
+    },
+    [citizens, completeCitizenPasskeySignIn]
+  );
+
+  const registerCitizenPasskeyForAccount = useCallback(
+    async (citizenId: string, label?: string) => {
+      const target = citizens.find((c) => c.id === citizenId);
+      if (!target) {
+        return { ok: false, error: 'Citizen record not found.' };
+      }
+      const currentPasskeys = target.passkeys || [];
+      if (currentPasskeys.length >= 10) {
+        return {
+          ok: false,
+          error: 'Maximum of 10 Passkeys per CZ account reached. Remove an older Passkey first.',
+        };
+      }
+
+      const regRes = await registerCitizenPasskey(
+        target.docId,
+        target.username,
+        label,
+        currentPasskeys
+      );
+      if (!regRes.ok || !regRes.passkey) {
+        return { ok: false, error: regRes.error || 'Could not register Passkey.' };
+      }
+
+      const nextPasskeys = [...currentPasskeys, regRes.passkey].slice(0, 10);
+      await upsertDoc(
+        'citizens',
+        target.id,
+        {
+          passkeys: nextPasskeys,
+          setupClaimed: true,
+        },
+        false
+      );
+      notify(
+        `Passkey "${regRes.passkey.label}" added for ${target.username} (${target.docId}).`,
+        'success'
+      );
+      return { ok: true };
+    },
+    [citizens, upsertDoc, notify]
+  );
+
+  const removeCitizenPasskey = useCallback(
+    async (citizenId: string, passkeyId: string) => {
+      const target = citizens.find((c) => c.id === citizenId);
+      if (!target) {
+        return { ok: false, error: 'Citizen record not found.' };
+      }
+      const nextPasskeys = (target.passkeys || []).filter((pk) => pk.id !== passkeyId);
+      await upsertDoc('citizens', target.id, { passkeys: nextPasskeys }, false);
+      notify('Passkey removed from your CZ account.', 'info');
+      return { ok: true };
     },
     [citizens, upsertDoc, notify]
   );
@@ -1375,6 +1592,10 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         hasTool,
         checkAgentCzAccess,
         signInCitizenWithSetupCode,
+        signInCitizenWithPasskey,
+        completeCitizenPasskeySignIn,
+        registerCitizenPasskeyForAccount,
+        removeCitizenPasskey,
         setCitizenPrivatePassword,
         signOutCitizen,
         signInOperator,

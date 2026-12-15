@@ -221,10 +221,12 @@ export function QuickPayCustomerPanel({ citizen }: { citizen: Citizen }) {
           nextEnabled ? 'success' : 'info'
         );
       } catch (err) {
-        notify(
-          err instanceof Error ? err.message : 'Could not update Quick Pay setting.',
-          'error'
-        );
+        if (!(err instanceof Error && err.message.startsWith('{'))) {
+          notify(
+            err instanceof Error ? err.message : 'Could not update Quick Pay setting.',
+            'error'
+          );
+        }
       } finally {
         setBusy(false);
       }
@@ -296,10 +298,12 @@ export function QuickPayCustomerPanel({ citizen }: { citizen: Citizen }) {
         );
         notify(`One-Time Quick Pay code ready: ${code}`, 'success');
       } catch (err) {
-        notify(
-          err instanceof Error ? err.message : 'Could not generate Quick Pay code.',
-          'error'
-        );
+        if (!(err instanceof Error && err.message.startsWith('{'))) {
+          notify(
+            err instanceof Error ? err.message : 'Could not generate Quick Pay code.',
+            'error'
+          );
+        }
       } finally {
         setBusy(false);
       }
@@ -321,7 +325,9 @@ export function QuickPayCustomerPanel({ citizen }: { citizen: Citizen }) {
       await upsertDoc('finance', id, { status: 'Revoked' });
       notify('Quick Pay code cancelled.', 'info');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Could not cancel code.', 'error');
+      if (!(err instanceof Error && err.message.startsWith('{'))) {
+        notify(err instanceof Error ? err.message : 'Could not cancel code.', 'error');
+      }
     } finally {
       setBusy(false);
     }
@@ -404,10 +410,12 @@ export function QuickPayCustomerPanel({ citizen }: { citizen: Citizen }) {
         }
         setRevealFixed(true);
       } catch (err) {
-        notify(
-          err instanceof Error ? err.message : 'Could not update Fixed Quick Pay code.',
-          'error'
-        );
+        if (!(err instanceof Error && err.message.startsWith('{'))) {
+          notify(
+            err instanceof Error ? err.message : 'Could not update Fixed Quick Pay code.',
+            'error'
+          );
+        }
       } finally {
         setBusy(false);
       }
@@ -437,7 +445,9 @@ export function QuickPayCustomerPanel({ citizen }: { citizen: Citizen }) {
         'info'
       );
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Could not update status.', 'error');
+      if (!(err instanceof Error && err.message.startsWith('{'))) {
+        notify(err instanceof Error ? err.message : 'Could not update status.', 'error');
+      }
     } finally {
       setBusy(false);
     }
@@ -475,7 +485,9 @@ export function QuickPayCustomerPanel({ citizen }: { citizen: Citizen }) {
         });
         notify('Fixed Quick Pay card and per-tap limit updated.', 'success');
       } catch (err) {
-        notify(err instanceof Error ? err.message : 'Update failed.', 'error');
+        if (!(err instanceof Error && err.message.startsWith('{'))) {
+          notify(err instanceof Error ? err.message : 'Update failed.', 'error');
+        }
       } finally {
         setBusy(false);
       }

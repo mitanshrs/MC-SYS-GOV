@@ -6,18 +6,25 @@ import {
   KeyRound,
   Landmark,
   Lock,
+  Plus,
   Send,
   ShieldCheck,
   Smartphone,
+  Trash2,
+  Zap,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import { hashSecret, verifySecret } from '../lib/security';
 import {
   clearLocalDeviceAuthCredential,
-  hasLocalDeviceAuthCredential,
+  detectDefaultPasskeyLabel,
+  hasAnyDeviceAuthCredential,
+  isAutoDeviceAuthEnabled,
   isDeviceAuthSupported,
+  isPasskeySupported,
   isValidNumericPin,
   registerDeviceAuth,
+  setAutoDeviceAuthEnabled,
   verifyDeviceAuth,
 } from '../lib/deviceAuth';
 import { Citizen, FinanceRecord } from '../types/civic';
@@ -35,20 +42,35 @@ export function BankSecurityPinsPanel({
   citizenCards,
   compact = false,
 }: BankSecurityPinsPanelProps) {
-  const { upsertDoc, notify } = useCivic();
+  const {
+    upsertDoc,
+    registerCitizenPasskeyForAccount,
+    removeCitizenPasskey,
+    notify,
+  } = useCivic();
 
   // Device Auth state
   const [deviceSupported, setDeviceSupported] = useState<boolean | null>(null);
   const [localEnrolled, setLocalEnrolled] = useState(() =>
-    hasLocalDeviceAuthCredential(citizen.docId)
+    hasAnyDeviceAuthCredential(citizen.docId, citizen.passkeys)
+  );
+  const [autoPromptDeviceAuth, setAutoPromptDeviceAuth] = useState(() =>
+    isAutoDeviceAuthEnabled()
   );
   const [deviceBusy, setDeviceBusy] = useState(false);
   const [deviceError, setDeviceError] = useState('');
 
+  // CZ Passkey state (accessible right inside Bank Security too)
+  const [passkeyLabel, setPasskeyLabel] = useState(() => detectDefaultPasskeyLabel());
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeyError, setPasskeyError] = useState('');
+  const passkeySupported = useMemo(() => isPasskeySupported(), []);
+  const myPasskeys = citizen.passkeys || [];
+
   useEffect(() => {
-    setLocalEnrolled(hasLocalDeviceAuthCredential(citizen.docId));
+    setLocalEnrolled(hasAnyDeviceAuthCredential(citizen.docId, citizen.passkeys));
     void isDeviceAuthSupported().then((ok) => setDeviceSupported(ok));
-  }, [citizen.docId]);
+  }, [citizen.docId, citizen.passkeys]);
 
   // Bank PIN form
   const [bankCurPin, setBankCurPin] = useState('');
@@ -142,7 +164,7 @@ export function BankSecurityPinsPanel({
     setDeviceError('');
     setDeviceBusy(true);
     try {
-      const res = await verifyDeviceAuth(citizen.docId);
+      const res = await verifyDeviceAuth(citizen.docId, citizen.passkeys);
       if (!res.ok) {
         setDeviceError(res.error || 'Device Auth verification failed.');
         return;
@@ -152,6 +174,47 @@ export function BankSecurityPinsPanel({
       setDeviceError(extractErr(err, 'Device Auth verification failed.'));
     } finally {
       setDeviceBusy(false);
+    }
+  };
+
+  const handleToggleAutoPrompt = () => {
+    const next = !autoPromptDeviceAuth;
+    setAutoDeviceAuthEnabled(next);
+    setAutoPromptDeviceAuth(next);
+    notify(
+      next
+        ? 'Auto Device Auth enabled — biometric prompt launches automatically whenever auth is asked.'
+        : 'Auto Device Auth paused — you can still tap Device Auth manually on any prompt.',
+      'info'
+    );
+  };
+
+  const handleAddPasskey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasskeyError('');
+    setPasskeyBusy(true);
+    try {
+      const res = await registerCitizenPasskeyForAccount(citizen.id, passkeyLabel);
+      if (!res.ok) {
+        setPasskeyError(res.error || 'Could not register CZ Passkey.');
+        return;
+      }
+      setPasskeyLabel(detectDefaultPasskeyLabel());
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
+  const handleRemovePasskey = async (passkeyId: string) => {
+    setPasskeyError('');
+    setPasskeyBusy(true);
+    try {
+      const res = await removeCitizenPasskey(citizen.id, passkeyId);
+      if (!res.ok) {
+        setPasskeyError(res.error || 'Could not remove Passkey.');
+      }
+    } finally {
+      setPasskeyBusy(false);
     }
   };
 
@@ -357,9 +420,118 @@ export function BankSecurityPinsPanel({
           </div>
         </div>
 
+        {citizen.deviceAuthEnabled && localEnrolled && (
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2">
+              <Zap className="w-4 h-4 text-emerald-700 mt-0.5 shrink-0" />
+              <div>
+                <p className="text-xs font-semibold text-slate-900">
+                  Auto-Trigger Device Auth on Prompts
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Automatically presses Device Auth whenever Bank App unlock, UPI PIN, Card PIN, or Quick Pay verification is requested.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleAutoPrompt}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap transition-colors ${
+                autoPromptDeviceAuth
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                  : 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
+              }`}
+            >
+              {autoPromptDeviceAuth ? 'Auto-Trigger: ON' : 'Auto-Trigger: OFF'}
+            </button>
+          </div>
+        )}
+
         {deviceError && (
           <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
             {deviceError}
+          </p>
+        )}
+      </div>
+
+      {/* CZ Login Passkeys Card */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center shrink-0">
+              <KeyRound className="w-5 h-5 text-blue-700" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-900">
+                  CZ Login Passkeys (1-Tap Sign-In)
+                </h3>
+                <span className="font-mono text-[11px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded px-2 py-0.5">
+                  {myPasskeys.length} / 10 Enrolled
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 mt-1">
+                Sign in to your Citizen ID (CZ) and Civic Bank with a Passkey instead of typing your password. Passkeys also work seamlessly with Device Auth.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {myPasskeys.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {myPasskeys.map((pk) => (
+              <div
+                key={pk.id}
+                className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold text-slate-900 truncate">{pk.label}</p>
+                  <p className="text-[11px] font-mono text-slate-500">
+                    Added {new Date(pk.createdAt).toLocaleDateString()}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={passkeyBusy}
+                  onClick={() => void handleRemovePasskey(pk.id)}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 rounded cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Remove</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {passkeySupported ? (
+          <form onSubmit={(e) => void handleAddPasskey(e)} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              maxLength={60}
+              value={passkeyLabel}
+              onChange={(e) => setPasskeyLabel(e.target.value)}
+              placeholder="Passkey device label (e.g. Pixel 9, Windows Laptop)"
+              className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white"
+            />
+            <button
+              type="submit"
+              disabled={passkeyBusy || myPasskeys.length >= 10}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{passkeyBusy ? 'Waiting for Device...' : 'Add CZ Passkey'}</span>
+            </button>
+          </form>
+        ) : (
+          <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            Passkeys require a WebAuthn-capable browser or standalone installed app.
+          </p>
+        )}
+
+        {passkeyError && (
+          <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+            {passkeyError}
           </p>
         )}
       </div>

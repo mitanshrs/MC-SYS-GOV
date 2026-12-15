@@ -5,15 +5,18 @@ import {
   Building2,
   Copy,
   CreditCard,
+  Fingerprint,
   KeyRound,
   Landmark,
   Lock,
   LogOut,
   Map,
   Menu,
+  Plus,
   Route,
   ShieldCheck,
   Store,
+  Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -28,6 +31,11 @@ import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { FindBar } from './FindBar';
 import { PWAInstallButton } from './InstallAppsHub';
 import { navigateToAppMode } from '../hooks/usePWAInstall';
+import {
+  authenticateCitizenPasskey,
+  detectDefaultPasskeyLabel,
+  isPasskeySupported,
+} from '../lib/deviceAuth';
 
 type CitizenTab = 'dossier' | 'routes' | 'plots' | 'passes' | 'bank' | 'merchant' | 'requests_alerts';
 
@@ -42,6 +50,8 @@ export function CitizenPortal() {
     bankAlerts,
     taxBills,
     setCitizenPrivatePassword,
+    registerCitizenPasskeyForAccount,
+    removeCitizenPasskey,
     notify,
     signOutCitizen,
   } = useCivic();
@@ -57,6 +67,12 @@ export function CitizenPortal() {
   const [confirmPw, setConfirmPw] = useState('');
   const [pwError, setPwError] = useState('');
   const [pwBusy, setPwBusy] = useState(false);
+
+  // CZ Passkey enrollment / management state
+  const [passkeyLabel, setPasskeyLabel] = useState(() => detectDefaultPasskeyLabel());
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeyError, setPasskeyError] = useState('');
+  const passkeySupported = useMemo(() => isPasskeySupported(), []);
 
   const filteredRecords = useMemo(() => {
     const list = activeCitizen?.civicRecords || [];
@@ -115,6 +131,54 @@ export function CitizenPortal() {
       setShowPwForm(false);
     } finally {
       setPwBusy(false);
+    }
+  };
+
+  const myPasskeys = activeCitizen.passkeys || [];
+
+  const handleAddPasskey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasskeyError('');
+    setPasskeyBusy(true);
+    try {
+      const res = await registerCitizenPasskeyForAccount(activeCitizen.id, passkeyLabel);
+      if (!res.ok) {
+        setPasskeyError(res.error || 'Could not register Passkey.');
+        return;
+      }
+      setPasskeyLabel(detectDefaultPasskeyLabel());
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
+  const handleTestPasskey = async () => {
+    setPasskeyError('');
+    setPasskeyBusy(true);
+    try {
+      const res = await authenticateCitizenPasskey([activeCitizen], {
+        targetCitizen: activeCitizen,
+      });
+      if (!res.ok) {
+        setPasskeyError(res.error || 'Passkey verification failed.');
+        return;
+      }
+      notify(`Passkey verified (${res.passkey?.label || 'CZ Passkey'})`, 'success');
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
+  const handleRemovePasskey = async (passkeyId: string) => {
+    setPasskeyError('');
+    setPasskeyBusy(true);
+    try {
+      const res = await removeCitizenPasskey(activeCitizen.id, passkeyId);
+      if (!res.ok) {
+        setPasskeyError(res.error || 'Could not remove Passkey.');
+      }
+    } finally {
+      setPasskeyBusy(false);
     }
   };
 
@@ -396,6 +460,14 @@ export function CitizenPortal() {
                         {activeCitizen.setupCode}
                       </p>
                     )}
+                    {myPasskeys.length > 0 && (
+                      <p className="text-[11px] font-semibold text-blue-700 mt-0.5 flex items-center justify-end gap-1">
+                        <Fingerprint className="w-3 h-3" />
+                        <span>
+                          {myPasskeys.length} Passkey{myPasskeys.length === 1 ? '' : 's'} Active
+                        </span>
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -485,6 +557,99 @@ export function CitizenPortal() {
                     )}
                   </div>
                 )}
+
+                {/* CZ Login Passkeys Card */}
+                <div className="mt-4 bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                        <Fingerprint className="w-3.5 h-3.5 text-blue-700" />
+                        <span>CZ Login Passkeys</span>
+                        <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200">
+                          {myPasskeys.length} / 10
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        Sign in to your CZ Portal and Civic Bank with 1 tap using Face ID, Touch ID, Windows Hello, Android Biometrics, or synced passkeys — no password required.
+                      </p>
+                    </div>
+                    {myPasskeys.length > 0 && passkeySupported && (
+                      <button
+                        type="button"
+                        disabled={passkeyBusy}
+                        onClick={() => void handleTestPasskey()}
+                        className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                      >
+                        Test Passkey
+                      </button>
+                    )}
+                  </div>
+
+                  {myPasskeys.length > 0 && (
+                    <div className="space-y-1.5">
+                      {myPasskeys.map((pk) => (
+                        <div
+                          key={pk.id}
+                          className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-md px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">{pk.label}</p>
+                            <p className="text-[11px] font-mono text-slate-500">
+                              Added {new Date(pk.createdAt).toLocaleDateString()}
+                              {pk.lastUsedAt
+                                ? ` · Last used ${new Date(pk.lastUsedAt).toLocaleDateString()}`
+                                : ''}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={passkeyBusy}
+                            onClick={() => void handleRemovePasskey(pk.id)}
+                            aria-label={`Remove passkey ${pk.label}`}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 rounded cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Remove</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {passkeySupported ? (
+                    <form
+                      onSubmit={(e) => void handleAddPasskey(e)}
+                      className="flex flex-col sm:flex-row gap-2 pt-1"
+                    >
+                      <input
+                        type="text"
+                        maxLength={60}
+                        value={passkeyLabel}
+                        onChange={(e) => setPasskeyLabel(e.target.value)}
+                        placeholder="Passkey device name (e.g. My Phone, Windows PC)"
+                        className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                      />
+                      <button
+                        type="submit"
+                        disabled={passkeyBusy || myPasskeys.length >= 10}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{passkeyBusy ? 'Waiting for Device...' : 'Add Passkey'}</span>
+                      </button>
+                    </form>
+                  ) : (
+                    <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                      Passkeys require WebAuthn support. Open or install the standalone CZ Portal or Civic Bank app on your phone or PC to register a Passkey.
+                    </p>
+                  )}
+
+                  {passkeyError && (
+                    <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-1.5">
+                      {passkeyError}
+                    </p>
+                  )}
+                </div>
 
                 {/* Fixed Agent Access Code Card */}
                 <div className="mt-4 bg-slate-50 border border-slate-200 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">

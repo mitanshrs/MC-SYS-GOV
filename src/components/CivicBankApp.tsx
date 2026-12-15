@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Download,
@@ -14,7 +14,11 @@ import {
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import { verifySecret } from '../lib/security';
-import { hasLocalDeviceAuthCredential, verifyDeviceAuth } from '../lib/deviceAuth';
+import {
+  hasAnyDeviceAuthCredential,
+  isAutoDeviceAuthEnabled,
+  verifyDeviceAuth,
+} from '../lib/deviceAuth';
 import { navigateToAppMode, usePWAInstall } from '../hooks/usePWAInstall';
 import { CivicBankView } from './CivicBankView';
 import { BankPayView } from './BankPayView';
@@ -46,14 +50,19 @@ export function CivicBankApp() {
   const hasDeviceAuthReady = Boolean(
     activeCitizen?.deviceAuthEnabled &&
       activeCitizen?.docId &&
-      hasLocalDeviceAuthCredential(activeCitizen.docId)
+      hasAnyDeviceAuthCredential(activeCitizen.docId, activeCitizen.passkeys)
   );
   const lockEnabled = hasBankPin || hasDeviceAuthReady;
 
   const [unlocked, setUnlocked] = useState<boolean>(() => !lockEnabled);
   const [enteredPin, setEnteredPin] = useState('');
   const [lockError, setLockError] = useState('');
+  const [lockHint, setLockHint] = useState('');
   const [unlockBusy, setUnlockBusy] = useState(false);
+
+  const autoLockPromptedRef = useRef(false);
+  const isLockedRef = useRef(!unlocked);
+  isLockedRef.current = !unlocked;
 
   // If citizen switches or lock wasn't set initially, keep in sync safely
   useEffect(() => {
@@ -61,6 +70,51 @@ export function CivicBankApp() {
       setUnlocked(true);
     }
   }, [lockEnabled]);
+
+  const handleBiometricUnlock = useCallback(
+    async (isAutoTrigger = false) => {
+      if (!activeCitizen) return;
+      setLockError('');
+      setLockHint('');
+      setUnlockBusy(true);
+      try {
+        const res = await verifyDeviceAuth(activeCitizen.docId, activeCitizen.passkeys);
+        if (!isLockedRef.current) return;
+        if (!res.ok) {
+          if (isAutoTrigger && res.cancelled) {
+            setLockHint(
+              'Device Auth was dismissed. Tap "Unlock with Device Auth" or enter your Bank PIN.'
+            );
+          } else {
+            setLockError(res.error || 'Device authentication failed.');
+          }
+          return;
+        }
+        setUnlocked(true);
+        notify('Unlocked Civic Bank with Device Auth', 'success');
+      } finally {
+        setUnlockBusy(false);
+      }
+    },
+    [activeCitizen, notify]
+  );
+
+  // Auto-press Device Auth whenever the Bank App lock screen is shown
+  useEffect(() => {
+    if (unlocked) {
+      autoLockPromptedRef.current = false;
+      return;
+    }
+    if (
+      lockEnabled &&
+      hasDeviceAuthReady &&
+      isAutoDeviceAuthEnabled() &&
+      !autoLockPromptedRef.current
+    ) {
+      autoLockPromptedRef.current = true;
+      void handleBiometricUnlock(true);
+    }
+  }, [unlocked, lockEnabled, hasDeviceAuthReady, handleBiometricUnlock]);
 
   const myBanks = useMemo(
     () =>
@@ -123,22 +177,6 @@ export function CivicBankApp() {
     }
   };
 
-  const handleBiometricUnlock = async () => {
-    setLockError('');
-    setUnlockBusy(true);
-    try {
-      const res = await verifyDeviceAuth(activeCitizen.docId);
-      if (!res.ok) {
-        setLockError(res.error || 'Device authentication failed.');
-        return;
-      }
-      setUnlocked(true);
-      notify('Unlocked Civic Bank with Device Auth', 'success');
-    } finally {
-      setUnlockBusy(false);
-    }
-  };
-
   // Dedicated Bank App Lock Screen (PC & Mobile scaled)
   if (!unlocked && lockEnabled) {
     return (
@@ -160,15 +198,22 @@ export function CivicBankApp() {
           </div>
 
           {hasDeviceAuthReady && (
-            <button
-              type="button"
-              disabled={unlockBusy}
-              onClick={() => void handleBiometricUnlock()}
-              className="w-full flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl disabled:opacity-60 cursor-pointer transition-colors"
-            >
-              <Fingerprint className="w-5 h-5" />
-              <span>{unlockBusy ? 'Verifying Device...' : 'Unlock with Device Auth'}</span>
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={unlockBusy}
+                onClick={() => void handleBiometricUnlock(false)}
+                className="w-full flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl disabled:opacity-60 cursor-pointer transition-colors"
+              >
+                <Fingerprint className="w-5 h-5" />
+                <span>{unlockBusy ? 'Verifying Device...' : 'Unlock with Device Auth'}</span>
+              </button>
+              {lockHint && (
+                <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-center">
+                  {lockHint}
+                </p>
+              )}
+            </div>
           )}
 
           {hasBankPin && (

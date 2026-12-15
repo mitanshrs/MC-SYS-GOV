@@ -104,6 +104,16 @@ export interface CivicRecordEntry {
   approvedByMark: string;
 }
 
+export interface CitizenPasskey {
+  id: string; // Base64URL WebAuthn credentialId (rawId)
+  label: string; // Friendly device name, e.g. "iPhone · Safari"
+  publicKeySpki?: string; // Base64URL SubjectPublicKeyInfo for cryptographic signature verification
+  algorithm?: number; // COSE algorithm (-7 ES256, -257 RS256)
+  transports?: string[]; // WebAuthn transports (internal, hybrid, usb, ble, nfc)
+  createdAt: string; // ISO date string
+  lastUsedAt?: string; // ISO date string
+}
+
 export interface Citizen {
   id: string;
   docId: string; // CZ-xxxx
@@ -115,6 +125,7 @@ export interface Citizen {
   bankPinHash?: string; // Salted SHA-256 hash for unlocking Civic Bank App & bank security
   bankPinSet?: boolean;
   deviceAuthEnabled?: boolean; // Enables WebAuthn platform biometrics/passkey on trusted devices
+  passkeys?: CitizenPasskey[]; // Registered WebAuthn Passkeys for 1-tap CZ login & device verification (max 10)
   agentAccessCode?: string; // Fixed code given to Agents to create/manage under this CZ (no delete/ownership change)
   homeAreaCode: string;
   standing: 'Good Standing' | 'Flagged' | 'Restricted';
@@ -341,7 +352,11 @@ export interface BankTransaction {
     | 'TaxPayment'
     | 'PostpaidSettlement'
     | 'PassPurchase'
-    | 'CommissionPayout';
+    | 'CommissionPayout'
+    | 'InterestPayout'
+    | 'CreditInterest'
+    | 'Refund'
+    | 'CardPaymentTax';
   amountEmr?: number;
   amountIon?: number;
   counterparty?: string;
@@ -349,6 +364,17 @@ export interface BankTransaction {
   branchName?: string;
   tellerMark?: string;
   upiId?: string;
+  cardId?: string;
+  cardLast4?: string;
+  cardNetwork?: CardNetwork;
+  merchantId?: string;
+  merchantDocId?: string;
+  merchantName?: string;
+  paymentMethod?: 'QuickPay' | 'CardPOS' | 'CreditSpend' | 'UPI';
+  cardTaxEmr?: number;
+  cardTaxPaidBy?: 'Free' | 'Customer' | 'Merchant';
+  refunded?: boolean;
+  disputeStatus?: 'None' | 'Pending' | 'Refunded' | 'Declined';
   note: string;
 }
 
@@ -364,7 +390,7 @@ export interface FinanceRecord {
     | 'bank_alert'
     | 'merchant'
     | 'quick_pay';
-  docId: string; // BK-xxxx, BR-xxxx, TX-xxxx, SC-xxxx, CD-xxxx, BTR-xxxx, OTP-xxxx, ALR-xxxx, MR-xxxx, QP-xxxx
+  docId: string; // BK-xxxx, BR-xxxx, TX-xxxx, SC-xxxx, CD-xxxx, BTR-xxxx, OTP-xxxx, FRD-xxxx, ALR-xxxx, MR-xxxx, QP-xxxx
   citizenDocId?: string;
   // Branch & Multi-Account Banking fields
   branchCode?: string; // e.g. BR-MC01-MAIN
@@ -382,6 +408,9 @@ export interface FinanceRecord {
   appCodeWithdrawLimitEmr?: number;
   bigPaymentAlertEmr?: number;
   upiPayLimitEmr?: number; // Max single UPI payment on Bank Account or RuPay Credit Card
+  lastInterestCreditedAt?: string;
+  totalInterestEarnedEmr?: number;
+  lastMovementAt?: string;
   transactions?: BankTransaction[];
   // Card fields (kind === 'card')
   bankAccountId?: string;
@@ -393,12 +422,16 @@ export interface FinanceRecord {
   cardExpiry?: string;
   cardPinHash?: string; // Salted SHA-256 hash — required for Debit counter & Credit spend
   cardPinSet?: boolean;
+  cardExpThresholdPct?: number; // 11-30 (default 20): % of total limit where EXP is required; PIN required at 50%
   cardWithdrawalLimitEmr?: number; // Debit: fixed max 2,000 EMR; Credit: max 30% of creditLimitEmr
   transactionLimitEmr?: number; // Per-transaction card limit (Credit <= creditLimitEmr; Debit <= 5,000 EMR)
   quickPayEnabled?: boolean; // Visa & Mastercard only, disabled by default
   quickPayLimitEmr?: number; // Max 50% of transactionLimitEmr
   creditLimitEmr?: number; // Bank-assigned Spending Limit (Credit cards only)
   creditUsedEmr?: number;
+  interestRatePct?: number; // Credit card monthly interest rate based on card network
+  creditInterestAccruedEmr?: number; // Unpaid accrued credit card interest
+  lastInterestAppliedAt?: string;
   upiCreditEnabled?: boolean;
   // Merchant fields (kind === 'merchant')
   businessName?: string;
@@ -408,6 +441,10 @@ export interface FinanceRecord {
   totalSalesEmr?: number;
   totalTaxAccruedEmr?: number;
   totalTaxPaidEmr?: number;
+  cardTaxCollectedEmr?: number; // Card payment tax passed to customers
+  cardTaxPaidEmr?: number; // Card payment tax absorbed by merchant
+  fraudFlagged?: boolean; // Set by Bank Manager/Gov if business found fraudulent (unlocks Quick Pay refunds)
+  fraudReason?: string;
   // Quick Pay / Tap-to-Pay fields (kind === 'quick_pay')
   cardId?: string;
   quickPayCode?: string; // 6-8 digit tap-to-pay code
@@ -417,7 +454,7 @@ export interface FinanceRecord {
   lastUsedAt?: string;
   lastMerchantName?: string;
   // Bank Request fields (kind === 'bank_request')
-  requestType?: 'BranchTransfer' | 'WithdrawalCode';
+  requestType?: 'BranchTransfer' | 'WithdrawalCode' | 'FraudDispute';
   fromBranchCode?: string;
   toBranchCode?: string;
   toBranchName?: string;
@@ -426,8 +463,22 @@ export interface FinanceRecord {
   requestedAmountEmr?: number;
   requestedAmountIon?: number;
   reason?: string;
+  disputedTxId?: string;
+  disputedAmountEmr?: number;
+  disputeSourceType?: 'QuickPay' | 'CreditCard';
+  fraudProof?: string;
+  merchantId?: string;
+  merchantDocId?: string;
+  merchantName?: string;
   // Bank Alert fields (kind === 'bank_alert')
-  alertType?: 'BigPayment' | 'WithdrawalCode' | 'BranchChange' | 'CardActivity' | 'LimitChange';
+  alertType?:
+    | 'BigPayment'
+    | 'WithdrawalCode'
+    | 'BranchChange'
+    | 'CardActivity'
+    | 'LimitChange'
+    | 'FraudDispute'
+    | 'InterestPayout';
   severity?: 'info' | 'warning' | 'high';
   title?: string;
   message?: string;
@@ -451,7 +502,8 @@ export interface FinanceRecord {
     | 'Approved'
     | 'Declined'
     | 'Used'
-    | 'Expired';
+    | 'Expired'
+    | 'Refunded';
   paidCurrency?: string;
   // Scan fields
   checkpointCode?: string;

@@ -24,6 +24,10 @@ import {
 } from '../lib/currency';
 import { verifySecret } from '../lib/security';
 import { getBankAccountLimits, getCardLimits } from '../lib/bankLimits';
+import {
+  calculateMonthlyCreditCardInterest,
+  evaluateTransactionDisputePolicy,
+} from '../lib/bankEconomics';
 import { FindBar } from './FindBar';
 import { PinPromptModal } from './PinPromptModal';
 import { QuickPayCustomerPanel } from './QuickPayCustomerPanel';
@@ -57,6 +61,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     citizens,
     bankAccounts,
     bankCards,
+    merchants,
     taxBills,
     upsertDoc,
     notify,
@@ -89,7 +94,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   const myCreditCardsWithDue = useMemo(
     () =>
       myCards.filter(
-        (c) => c.cardType === 'Credit' && (c.creditUsedEmr ?? 0) > 0
+        (c) =>
+          c.cardType === 'Credit' &&
+          calculateMonthlyCreditCardInterest(c).totalDueEmr > 0
       ),
     [myCards]
   );
@@ -222,6 +229,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       'QuickPay',
       'TaxPayment',
       'Transfer',
+      'Refund',
+      'InterestPayout',
+      'CreditInterest',
     ]);
     const list: (BankTransaction & {
       accountDocId: string;
@@ -315,7 +325,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
 
   const totalEmr = myBanks.reduce((sum, b) => sum + (b.emeraldBalance ?? 0), 0);
   const totalCreditDue = myCreditCardsWithDue.reduce(
-    (sum, c) => sum + (c.creditUsedEmr ?? 0),
+    (sum, c) => sum + calculateMonthlyCreditCardInterest(c).totalDueEmr,
     0
   );
   const totalUnpaidTaxEmr = myUnpaidTaxes.reduce(
@@ -437,6 +447,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             counterparty: receiverLabel,
             upiId: recipientInput,
             branchCode: selectedSourceBank.branchCode,
+            paymentMethod: 'UPI',
+            cardTaxEmr: 0,
+            cardTaxPaidBy: 'Free',
             note: memoClean || `UPI payment to ${recipientInput}`,
           };
 
@@ -449,6 +462,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             counterparty: citizen.username,
             upiId: senderHandle,
             branchCode: receiverBank.branchCode,
+            paymentMethod: 'UPI',
+            cardTaxEmr: 0,
+            cardTaxPaidBy: 'Free',
             note: memoClean || `UPI received from ${senderHandle}`,
           };
 
@@ -562,6 +578,12 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
               counterparty: receiverLabel,
               upiId: recipientInput,
               branchCode: linkedBank.branchCode,
+              cardId: selectedSourceCard.id,
+              cardLast4: selectedSourceCard.cardLast4,
+              cardNetwork: selectedSourceCard.cardNetwork,
+              paymentMethod: 'CreditSpend',
+              cardTaxEmr: 0,
+              cardTaxPaidBy: 'Free',
               note:
                 memoClean ||
                 `RuPay Credit •••• ${selectedSourceCard.cardLast4} Pay Later to ${recipientInput}`,
@@ -651,7 +673,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       return;
     }
 
-    const due = card.creditUsedEmr ?? 0;
+    const interestInfo = calculateMonthlyCreditCardInterest(card);
+    const due = interestInfo.totalDueEmr;
     const rawInput = cardPayAmounts[card.id];
     const amt = rawInput !== undefined && rawInput.trim() !== '' ? Number(rawInput) : due;
 
@@ -676,6 +699,11 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       try {
         const txId = generateBankTxId('CC', card.cardNetwork || 'CARD');
         const timestamp = new Date().toISOString();
+        const accruedBefore = card.creditInterestAccruedEmr ?? 0;
+        const principalBefore = card.creditUsedEmr ?? 0;
+        const interestPaid = Math.min(accruedBefore, amt);
+        const principalPaid = Math.max(0, amt - interestPaid);
+
         const billTx: BankTransaction = {
           id: `tx_${Date.now()}_ccb`,
           txId,
@@ -684,7 +712,12 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           amountEmr: -amt,
           counterparty: `${card.cardNetwork} •••• ${card.cardLast4}`,
           branchCode: effectiveBillBank.branchCode,
-          note: `Credit card bill settlement (${card.docId})`,
+          cardId: card.id,
+          cardLast4: card.cardLast4,
+          cardNetwork: card.cardNetwork,
+          note: `Credit card bill settlement (${card.docId}${
+            interestPaid > 0 ? ` · includes ${interestPaid.toLocaleString()} EMR interest` : ''
+          })`,
         };
 
         await upsertDoc('finance', effectiveBillBank.id, {
@@ -693,7 +726,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         });
 
         await upsertDoc('finance', card.id, {
-          creditUsedEmr: Number(Math.max(0, due - amt).toFixed(2)),
+          creditInterestAccruedEmr: Number(Math.max(0, accruedBefore - interestPaid).toFixed(2)),
+          creditUsedEmr: Number(Math.max(0, principalBefore - principalPaid).toFixed(2)),
         });
 
         await maybeEmitBigPaymentAlert(
@@ -1313,8 +1347,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                   <span>
                     {selectedSourceBank?.upiPinSet || selectedSourceCard?.cardPinSet
-                      ? 'Protected by PIN & Device Auth verification before settlement'
-                      : 'Instant ledger settlement with unique receipt ID'}
+                      ? '0% payment tax on UPI & RuPay (Free) · Protected by PIN & Device Auth'
+                      : '0% payment tax on UPI & RuPay (Free) · Instant ledger settlement'}
                   </span>
                 </p>
               </div>
@@ -1374,9 +1408,12 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                 ) : (
                   <div className="divide-y divide-slate-100">
                     {myCreditCardsWithDue.map((card) => {
-                      const due = card.creditUsedEmr ?? 0;
+                      const interestInfo = calculateMonthlyCreditCardInterest(card);
+                      const principal = card.creditUsedEmr ?? 0;
+                      const accruedInt = card.creditInterestAccruedEmr ?? 0;
+                      const due = interestInfo.totalDueEmr;
                       const limit = card.creditLimitEmr ?? 0;
-                      const pct = limit > 0 ? Math.min(100, Math.round((due / limit) * 100)) : 0;
+                      const pct = limit > 0 ? Math.min(100, Math.round((principal / limit) * 100)) : 0;
                       const customVal = cardPayAmounts[card.id] ?? '';
 
                       return (
@@ -1387,14 +1424,21 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                                 {card.cardNetwork} Credit •••• {card.cardLast4}
                               </p>
                               <p className="text-xs font-mono text-slate-500">
-                                {card.docId} · Limit {limit.toLocaleString()} EMR · {pct}% used
+                                {card.docId} · Limit {limit.toLocaleString()} EMR · {pct}% used ·{' '}
+                                {interestInfo.ratePct}%/mo interest
                               </p>
+                              {accruedInt > 0 && (
+                                <p className="text-[11px] font-mono text-amber-700 mt-0.5">
+                                  Principal {principal.toLocaleString()} EMR + Accrued Interest{' '}
+                                  {accruedInt.toLocaleString()} EMR
+                                </p>
+                              )}
                             </div>
                             <div className="text-right">
                               <p className="text-base font-bold font-mono tabular-nums text-slate-900">
                                 {due.toLocaleString()} EMR
                               </p>
-                              <p className="text-[11px] text-slate-500">Balance due</p>
+                              <p className="text-[11px] text-slate-500">Total balance due</p>
                             </div>
                           </div>
 
@@ -1690,6 +1734,11 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                     !isIncoming &&
                     (tx.type === 'UPIPayment' || tx.type === 'CreditCardUPI') &&
                     Boolean(tx.upiId || tx.counterparty);
+                  const disputePolicy = evaluateTransactionDisputePolicy(
+                    tx,
+                    myCards,
+                    merchants
+                  );
 
                   return (
                     <div
@@ -1720,6 +1769,23 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                           <p className="text-[11px] font-mono text-slate-400 mt-0.5 truncate">
                             {tx.txId || tx.type} · {tx.accountDocId}
                           </p>
+                          {tx.refunded || tx.disputeStatus === 'Refunded' ? (
+                            <p className="text-[11px] font-semibold text-emerald-700 mt-0.5">
+                              Refunded
+                            </p>
+                          ) : tx.disputeStatus === 'Pending' ? (
+                            <p className="text-[11px] font-semibold text-amber-700 mt-0.5">
+                              Fraud Dispute Pending
+                            </p>
+                          ) : tx.type === 'QuickPay' && amt < 0 ? (
+                            <p className="text-[11px] text-amber-700 mt-0.5">
+                              Quick Pay: Non-refundable unless merchant fraud proven
+                            </p>
+                          ) : disputePolicy.canOpenDispute && amt < 0 ? (
+                            <p className="text-[11px] text-blue-700 mt-0.5">
+                              Fraud reportable in Accounts ledger (≥10% limit)
+                            </p>
+                          ) : null}
                         </div>
                       </div>
 
