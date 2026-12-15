@@ -12,7 +12,6 @@ import {
   KeyRound,
   Landmark,
   Lock,
-  Percent,
   Plus,
   Receipt,
   Search,
@@ -1676,57 +1675,6 @@ export function CivicBankView({
     await executeCreditCardSpend(card);
   };
 
-  // Apply Monthly Network-Based Credit Card Interest
-  const handleApplyCreditCardInterest = async (card: FinanceRecord) => {
-    if (!activeBank || card.cardType !== 'Credit') return;
-    const calc = calculateMonthlyCreditCardInterest(card);
-    if (calc.principalUsedEmr <= 0 || calc.nextCycleInterestEmr <= 0) {
-      notify('No unpaid credit balance to accrue interest on.', 'info');
-      return;
-    }
-    const nextAccrued = Number((calc.accruedInterestEmr + calc.nextCycleInterestEmr).toFixed(2));
-    const txId = generateBankTxId('CC', 'INT');
-    const isoNow = new Date().toISOString().slice(0, 40);
-    await runSafe(async () => {
-      await upsertDoc(
-        'finance',
-        card.id,
-        {
-          interestRatePct: calc.ratePct,
-          creditInterestAccruedEmr: nextAccrued,
-          lastInterestAppliedAt: isoNow,
-        },
-        false
-      );
-      await upsertDoc(
-        'finance',
-        activeBank.id,
-        {
-          transactions: [
-            {
-              id: `tx_${Date.now()}_cint`,
-              txId,
-              timestamp: nowStr(),
-              type: 'CreditInterest',
-              amountEmr: -calc.nextCycleInterestEmr,
-              cardId: card.id,
-              cardLast4: card.cardLast4,
-              cardNetwork: card.cardNetwork,
-              counterparty: `${card.cardNetwork} Credit •••• ${card.cardLast4}`,
-              note: `Monthly Credit Interest (${calc.ratePct}%/mo on ${calc.principalUsedEmr.toLocaleString()} EMR balance)`,
-            },
-            ...(activeBank.transactions || []),
-          ].slice(0, 100),
-        },
-        false
-      );
-      notify(
-        `Applied ${calc.nextCycleInterestEmr.toLocaleString()} EMR (${calc.ratePct}%/mo ${card.cardNetwork}) interest to •••• ${card.cardLast4}`,
-        'info'
-      );
-    });
-  };
-
   // Credit Monthly Automatic Idle-Balance Interest (2% -> 10% curve) to Bank Account
   const handleCreditBankIdleInterest = async () => {
     if (!activeBank) return;
@@ -1921,7 +1869,7 @@ export function CivicBankView({
       return;
     }
     if ((activeBank.emeraldBalance ?? 0) < due) {
-      notify(`Insufficient EMR balance (${activeBank.emeraldBalance ?? 0} EMR) to pay ${due} EMR bill (includes ${calc.accruedInterestEmr} EMR interest).`, 'error');
+      notify(`Insufficient EMR balance (${activeBank.emeraldBalance ?? 0} EMR) to pay ${due} EMR bill (auto-includes ${calc.accruedInterestEmr} EMR ${calc.ratePct}% interest).`, 'error');
       return;
     }
     const txId = generateBankTxId('CC', 'BILL');
@@ -1948,7 +1896,7 @@ export function CivicBankView({
               cardLast4: card.cardLast4,
               cardNetwork: card.cardNetwork,
               counterparty: `${card.cardNetwork} Credit •••• ${card.cardLast4}`,
-              note: `Settled ${card.cardNetwork} Credit Card Bill (${card.docId}${calc.accruedInterestEmr > 0 ? ` · incl. ${calc.accruedInterestEmr} EMR interest` : ''})`,
+              note: `Settled ${card.cardNetwork} Credit Card Bill (${card.docId}${calc.accruedInterestEmr > 0 ? ` · auto-incl. ${calc.accruedInterestEmr} EMR ${calc.ratePct}% interest` : ''})`,
             },
             ...(activeBank.transactions || []),
           ].slice(0, 100),
@@ -1961,7 +1909,7 @@ export function CivicBankView({
         `Big Credit Bill Payment (${due.toLocaleString()} EMR)`,
         `${txId}: Paid ${due.toLocaleString()} EMR bill for ${card.cardNetwork} Credit •••• ${card.cardLast4} from ${activeBank.docId}.`
       );
-      notify(`${txId}: Paid ${due.toLocaleString()} EMR bill for ${card.cardNetwork} Credit •••• ${card.cardLast4}`, 'success');
+      notify(`${txId}: Paid ${due.toLocaleString()} EMR bill for ${card.cardNetwork} Credit •••• ${card.cardLast4}${calc.accruedInterestEmr > 0 ? ` (incl. ${calc.accruedInterestEmr.toLocaleString()} EMR ${calc.ratePct}% interest)` : ''}`, 'success');
     });
   };
 
@@ -3538,7 +3486,7 @@ export function CivicBankView({
                                       {creditCalc.accruedInterestEmr > 0 && (
                                         <span className="text-amber-300">
                                           {' '}
-                                          +{creditCalc.accruedInterestEmr.toLocaleString()} int
+                                          +{creditCalc.accruedInterestEmr.toLocaleString()} ({creditCalc.ratePct}% auto)
                                         </span>
                                       )}
                                     </span>
@@ -3868,19 +3816,9 @@ export function CivicBankView({
                                       type="button"
                                       onClick={() => void handlePayCreditBill(card)}
                                       className="px-2.5 py-1 text-[11px] font-medium bg-emerald-600 text-white rounded-md hover:bg-emerald-700 cursor-pointer"
+                                      title={`Auto-includes ${creditCalc.accruedInterestEmr.toLocaleString()} EMR (${creditCalc.ratePct}% ${card.cardNetwork} interest)`}
                                     >
                                       Pay Bill ({creditCalc.totalDueEmr.toLocaleString()} EMR)
-                                    </button>
-                                  )}
-                                  {creditCalc.principalUsedEmr > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleApplyCreditCardInterest(card)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-amber-500/20 text-amber-200 border border-amber-400/30 rounded-md hover:bg-amber-500/30 cursor-pointer"
-                                      title={`Accrue ${creditCalc.ratePct}% monthly ${card.cardNetwork} interest (${creditCalc.nextCycleInterestEmr} EMR)`}
-                                    >
-                                      <Percent className="w-3 h-3" />
-                                      <span>+{creditCalc.ratePct}% Int</span>
                                     </button>
                                   )}
                                 </>

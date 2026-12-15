@@ -699,7 +699,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       try {
         const txId = generateBankTxId('CC', card.cardNetwork || 'CARD');
         const timestamp = new Date().toISOString();
-        const accruedBefore = card.creditInterestAccruedEmr ?? 0;
+        const accruedBefore = interestInfo.accruedInterestEmr;
         const principalBefore = card.creditUsedEmr ?? 0;
         const interestPaid = Math.min(accruedBefore, amt);
         const principalPaid = Math.max(0, amt - interestPaid);
@@ -716,7 +716,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           cardLast4: card.cardLast4,
           cardNetwork: card.cardNetwork,
           note: `Credit card bill settlement (${card.docId}${
-            interestPaid > 0 ? ` · includes ${interestPaid.toLocaleString()} EMR interest` : ''
+            interestPaid > 0
+              ? ` · auto-includes ${interestPaid.toLocaleString()} EMR (${interestInfo.ratePct}%) interest`
+              : ''
           })`,
         };
 
@@ -1410,7 +1412,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                     {myCreditCardsWithDue.map((card) => {
                       const interestInfo = calculateMonthlyCreditCardInterest(card);
                       const principal = card.creditUsedEmr ?? 0;
-                      const accruedInt = card.creditInterestAccruedEmr ?? 0;
+                      const accruedInt = interestInfo.accruedInterestEmr;
                       const due = interestInfo.totalDueEmr;
                       const limit = card.creditLimitEmr ?? 0;
                       const pct = limit > 0 ? Math.min(100, Math.round((principal / limit) * 100)) : 0;
@@ -1425,11 +1427,11 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                               </p>
                               <p className="text-xs font-mono text-slate-500">
                                 {card.docId} · Limit {limit.toLocaleString()} EMR · {pct}% used ·{' '}
-                                {interestInfo.ratePct}%/mo interest
+                                {interestInfo.ratePct}%/mo auto interest
                               </p>
                               {accruedInt > 0 && (
                                 <p className="text-[11px] font-mono text-amber-700 mt-0.5">
-                                  Principal {principal.toLocaleString()} EMR + Accrued Interest{' '}
+                                  Principal {principal.toLocaleString()} EMR + Auto Interest ({interestInfo.ratePct}%){' '}
                                   {accruedInt.toLocaleString()} EMR
                                 </p>
                               )}

@@ -107,11 +107,16 @@ export function calculateMonthlyCreditCardInterest(card: FinanceRecord): {
   const ratePct = getCreditCardInterestRatePct(card);
   const annualAprPct = Math.round(ratePct * 12 * 10) / 10;
   const principalUsedEmr = Math.max(0, Number(card.creditUsedEmr ?? 0));
-  const accruedInterestEmr = Math.max(0, Number(card.creditInterestAccruedEmr ?? 0));
+  const storedInterestEmr = Math.max(0, Number(card.creditInterestAccruedEmr ?? 0));
   const nextCycleInterestEmr =
     principalUsedEmr > 0
       ? Math.round(((principalUsedEmr * ratePct) / 100) * 100) / 100
       : 0;
+  // Automatically apply the card network's interest to unpaid balances without double-charging stored accrual
+  const accruedInterestEmr =
+    principalUsedEmr > 0
+      ? Math.max(storedInterestEmr, nextCycleInterestEmr)
+      : storedInterestEmr;
   const totalDueEmr = Math.round((principalUsedEmr + accruedInterestEmr) * 100) / 100;
 
   return {
