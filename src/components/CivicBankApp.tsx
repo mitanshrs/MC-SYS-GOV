@@ -8,6 +8,7 @@ import {
   Landmark,
   Lock,
   LogOut,
+  Send,
   ShieldCheck,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
@@ -15,11 +16,12 @@ import { verifySecret } from '../lib/security';
 import { hasLocalDeviceAuthCredential, verifyDeviceAuth } from '../lib/deviceAuth';
 import { navigateToAppMode, usePWAInstall } from '../hooks/usePWAInstall';
 import { CivicBankView } from './CivicBankView';
+import { BankPayView } from './BankPayView';
 import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { BankSecurityPinsPanel } from './BankSecurityPinsPanel';
 import { InstallAppsModal, PWAInstallButton } from './InstallAppsHub';
 
-type BankAppTab = 'banking' | 'alerts' | 'security';
+type BankAppTab = 'pay' | 'banking' | 'alerts' | 'security';
 
 export function CivicBankApp() {
   const {
@@ -248,7 +250,8 @@ export function CivicBankApp() {
     icon: React.ComponentType<{ className?: string }>;
     count?: number;
   }[] = [
-    { id: 'banking', label: 'Accounts, Cards & UPI', mobileLabel: 'Bank & UPI', icon: Landmark },
+    { id: 'banking', label: 'Accounts, Cards & UPI', mobileLabel: 'Accounts', icon: Landmark },
+    { id: 'pay', label: 'Pay & Bills', mobileLabel: 'Pay', icon: Send },
     {
       id: 'alerts',
       label: 'Requests & Alerts',
@@ -256,7 +259,7 @@ export function CivicBankApp() {
       icon: Bell,
       count: alertBadge > 0 ? alertBadge : undefined,
     },
-    { id: 'security', label: 'PINs & Device Auth', mobileLabel: 'PINs & Auth', icon: KeyRound },
+    { id: 'security', label: 'PINs & Device Auth', mobileLabel: 'PINs', icon: KeyRound },
   ];
 
   return (
@@ -438,6 +441,8 @@ export function CivicBankApp() {
             </div>
           )}
 
+          {tab === 'pay' && <BankPayView citizen={activeCitizen} />}
+
           {tab === 'banking' && (
             <CivicBankView
               scopedCitizenDocId={activeCitizen.docId}
@@ -462,7 +467,7 @@ export function CivicBankApp() {
 
       {/* Mobile Bottom Navigation Bar (Thumb-Friendly, Safe Area Aware) */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 pb-safe">
-        <div className="grid grid-cols-4 h-14">
+        <div className="grid grid-cols-5 h-14">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
