@@ -2,13 +2,62 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Federal Civic Registry — Minecraft Governance &amp; Transit Portal</title>
     <meta name="description" content="Minecraft governance, citizen ID (CZ), land plot coordinates, 4-tier train and highway transit, agent shops, postpaid, memberships, and civic banking portal." />
     <meta property="og:title" content="Federal Civic Registry — Minecraft Governance &amp; Transit Portal" />
     <meta property="og:description" content="Minecraft governance, citizen ID (CZ), land plot coordinates, 4-tier train and highway transit, agent shops, postpaid, memberships, and civic banking portal." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" id="theme-color-meta" content="#1d4ed8" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" id="apple-app-title" content="CZ Portal" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link id="apple-touch-icon" rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link id="app-manifest" rel="manifest" href="/manifest-cz.webmanifest" />
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var mode = params.get('app');
+        var cfg = {
+          bank: {
+            manifest: '/manifest-bank.webmanifest',
+            icon: '/icons/bank-180.png',
+            theme: '#047857',
+            shortTitle: 'Civic Bank',
+            pageTitle: 'Civic Bank & UPI — Federal Civic Registry',
+          },
+          cz: {
+            manifest: '/manifest-cz.webmanifest',
+            icon: '/icons/cz-180.png',
+            theme: '#1d4ed8',
+            shortTitle: 'CZ Portal',
+            pageTitle: 'CZ Citizen Portal — Federal Civic Registry',
+          },
+          worker: {
+            manifest: '/manifest-worker.webmanifest',
+            icon: '/icons/worker-180.png',
+            theme: '#0f172a',
+            shortTitle: 'Gov Worker',
+            pageTitle: 'Gov Worker Terminal — Federal Civic Registry',
+          },
+        };
+        var picked = mode && cfg[mode] ? cfg[mode] : null;
+        if (picked) {
+          var m = document.getElementById('app-manifest');
+          var i = document.getElementById('apple-touch-icon');
+          var t = document.getElementById('theme-color-meta');
+          var a = document.getElementById('apple-app-title');
+          if (m) m.setAttribute('href', picked.manifest);
+          if (i) i.setAttribute('href', picked.icon);
+          if (t) t.setAttribute('content', picked.theme);
+          if (a) a.setAttribute('content', picked.shortTitle);
+          document.title = picked.pageTitle;
+        }
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&family=Public+Sans:wght@400;500;600&display=swap" rel="stylesheet" />

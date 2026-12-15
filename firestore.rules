@@ -125,13 +125,16 @@ service cloud.firestore {
 
     function isValidCitizen(data) {
       return data.keys().hasAll(['docId', 'username', 'setupCode', 'setupClaimed', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'agentAccessCode', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'agentAccessCode', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
         && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
         && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
         && data.setupCode is string && data.setupCode.size() >= 4 && data.setupCode.size() <= 32
         && data.setupClaimed is bool
         && isValidOptionalString(data, 'passwordHash', 160)
         && isValidOptionalBool(data, 'passwordSet')
+        && isValidOptionalString(data, 'bankPinHash', 160)
+        && isValidOptionalBool(data, 'bankPinSet')
+        && isValidOptionalBool(data, 'deviceAuthEnabled')
         && isValidOptionalString(data, 'agentAccessCode', 32)
         && data.homeAreaCode is string && data.homeAreaCode.size() >= 1 && data.homeAreaCode.size() <= 40
         && data.standing in ['Good Standing', 'Flagged', 'Restricted']
@@ -298,8 +301,23 @@ service cloud.firestore {
 
     function isValidFinanceRecord(data) {
       return data.keys().hasAll(['kind', 'docId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['kind', 'docId', 'citizenDocId', 'branchCode', 'branchName', 'areaCode', 'accountType', 'accountLabel', 'upiIds', 'isDefaultUsernameReceive', 'emeraldBalance', 'matVaultIon', 'transactions', 'category', 'linkedPlotDocId', 'amountIon', 'status', 'paidCurrency', 'checkpointCode', 'lane', 'workerUsername', 'workerMark', 'travelerUsername', 'passCode', 'fromArea', 'toArea', 'verdict', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
-        && data.kind in ['bank', 'branch', 'tax', 'scan']
+        && data.keys().hasOnly([
+          'kind', 'docId', 'citizenDocId', 'branchCode', 'branchName', 'areaCode',
+          'accountType', 'accountLabel', 'upiIds', 'upiPinHash', 'upiPinSet', 'isDefaultUsernameReceive',
+          'usernameWithdrawLimitEmr', 'appCodeWithdrawLimitEmr', 'bigPaymentAlertEmr',
+          'emeraldBalance', 'matVaultIon', 'transactions',
+          'bankAccountId', 'bankDocId', 'cardType', 'cardNetwork', 'cardNumber',
+          'cardLast4', 'cardExpiry', 'cardPinHash', 'cardPinSet', 'cardWithdrawalLimitEmr', 'creditLimitEmr',
+          'creditUsedEmr', 'upiCreditEnabled',
+          'requestType', 'fromBranchCode', 'toBranchCode', 'toBranchName', 'toAreaCode',
+          'verificationCode', 'requestedAmountEmr', 'requestedAmountIon', 'reason',
+          'alertType', 'severity', 'title', 'message', 'amountEmr', 'read',
+          'category', 'linkedPlotDocId', 'amountIon', 'status', 'paidCurrency',
+          'checkpointCode', 'lane', 'workerUsername', 'workerMark', 'travelerUsername',
+          'passCode', 'fromArea', 'toArea', 'verdict',
+          'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.kind in ['bank', 'branch', 'tax', 'scan', 'card', 'bank_request', 'bank_alert']
         && data.docId is string && data.docId.size() >= 2 && data.docId.size() <= 40
         && isValidOptionalString(data, 'citizenDocId', 40)
         && isValidOptionalString(data, 'branchCode', 32)
@@ -308,10 +326,43 @@ service cloud.firestore {
         && isValidOptionalString(data, 'accountType', 30)
         && isValidOptionalString(data, 'accountLabel', 100)
         && isValidBoundedList(data, 'upiIds', 20)
+        && isValidOptionalString(data, 'upiPinHash', 160)
+        && isValidOptionalBool(data, 'upiPinSet')
         && isValidOptionalBool(data, 'isDefaultUsernameReceive')
+        && isValidOptionalNumber(data, 'usernameWithdrawLimitEmr')
+        && isValidOptionalNumber(data, 'appCodeWithdrawLimitEmr')
+        && isValidOptionalNumber(data, 'bigPaymentAlertEmr')
         && isValidOptionalNumber(data, 'emeraldBalance')
         && isValidOptionalNumber(data, 'matVaultIon')
         && isValidBoundedList(data, 'transactions', 120)
+        && isValidOptionalString(data, 'bankAccountId', 128)
+        && isValidOptionalString(data, 'bankDocId', 40)
+        && isValidOptionalString(data, 'cardType', 16)
+        && isValidOptionalString(data, 'cardNetwork', 24)
+        && isValidOptionalString(data, 'cardNumber', 32)
+        && isValidOptionalString(data, 'cardLast4', 8)
+        && isValidOptionalString(data, 'cardExpiry', 10)
+        && isValidOptionalString(data, 'cardPinHash', 160)
+        && isValidOptionalBool(data, 'cardPinSet')
+        && isValidOptionalNumber(data, 'cardWithdrawalLimitEmr')
+        && isValidOptionalNumber(data, 'creditLimitEmr')
+        && isValidOptionalNumber(data, 'creditUsedEmr')
+        && isValidOptionalBool(data, 'upiCreditEnabled')
+        && isValidOptionalString(data, 'requestType', 32)
+        && isValidOptionalString(data, 'fromBranchCode', 32)
+        && isValidOptionalString(data, 'toBranchCode', 32)
+        && isValidOptionalString(data, 'toBranchName', 120)
+        && isValidOptionalString(data, 'toAreaCode', 40)
+        && isValidOptionalString(data, 'verificationCode', 16)
+        && isValidOptionalNumber(data, 'requestedAmountEmr')
+        && isValidOptionalNumber(data, 'requestedAmountIon')
+        && isValidOptionalString(data, 'reason', 240)
+        && isValidOptionalString(data, 'alertType', 32)
+        && isValidOptionalString(data, 'severity', 16)
+        && isValidOptionalString(data, 'title', 120)
+        && isValidOptionalString(data, 'message', 320)
+        && isValidOptionalNumber(data, 'amountEmr')
+        && isValidOptionalBool(data, 'read')
         && isValidOptionalString(data, 'category', 40)
         && isValidOptionalString(data, 'linkedPlotDocId', 40)
         && isValidOptionalNumber(data, 'amountIon')
@@ -442,7 +493,7 @@ service cloud.firestore {
           && incoming().docId == existing().docId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'agentAccessCode', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'agentAccessCode', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'updatedAt'])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(citizenId) && (isRegistryMember(registryId) || isAdmin());
       }
@@ -592,7 +643,15 @@ service cloud.firestore {
           && incoming().kind == existing().kind
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['branchCode', 'branchName', 'areaCode', 'accountType', 'accountLabel', 'upiIds', 'isDefaultUsernameReceive', 'emeraldBalance', 'matVaultIon', 'transactions', 'status', 'paidCurrency', 'amountIon', 'approvedByMark', 'approvalStatus', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'branchCode', 'branchName', 'areaCode', 'accountType', 'accountLabel', 'upiIds',
+            'upiPinHash', 'upiPinSet',
+            'isDefaultUsernameReceive', 'usernameWithdrawLimitEmr', 'appCodeWithdrawLimitEmr',
+            'bigPaymentAlertEmr', 'emeraldBalance', 'matVaultIon', 'transactions',
+            'cardPinHash', 'cardPinSet', 'cardWithdrawalLimitEmr', 'creditLimitEmr', 'creditUsedEmr', 'upiCreditEnabled',
+            'status', 'paidCurrency', 'amountIon', 'reason', 'read',
+            'approvedByMark', 'approvalStatus', 'updatedAt'
+          ])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(financeId) && (isRegistryMember(registryId) || isAdmin());
       }

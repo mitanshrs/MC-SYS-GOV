@@ -29,7 +29,8 @@ export type GovTargetTab =
   | 'transit'
   | 'passes'
   | 'queue_staff'
-  | 'bank';
+  | 'bank'
+  | 'requests_alerts';
 
 interface IndexedDocument {
   key: string;
@@ -76,6 +77,9 @@ export function UniversalDocSearchView({
     approvals,
     branches,
     bankAccounts,
+    bankCards,
+    bankRequests,
+    bankAlerts,
     taxBills,
     scanLogs,
     hasTool,
@@ -471,7 +475,7 @@ export function UniversalDocSearchView({
       for (const tx of bk.transactions || []) {
         if (!tx.txId) continue;
         const txPrefix = tx.txId.split('-')[0] || 'TXN';
-        if (txPrefix !== 'DP' && txPrefix !== 'WD' && txPrefix !== 'UP') continue;
+        if (txPrefix !== 'DP' && txPrefix !== 'WD' && txPrefix !== 'UP' && txPrefix !== 'CC') continue;
         items.push({
           key: `btx:${bk.id}:${tx.id}`,
           docId: tx.txId,
@@ -481,6 +485,8 @@ export function UniversalDocSearchView({
               ? 'Bank Deposit Receipt'
               : txPrefix === 'WD'
               ? 'Bank Withdrawal Receipt'
+              : txPrefix === 'CC'
+              ? 'Credit Card Receipt'
               : 'Instant UPI Receipt',
           category: 'finance',
           title: `${tx.type} · ${owner ? owner.username : bk.citizenDocId || bk.docId}`,
@@ -530,6 +536,138 @@ export function UniversalDocSearchView({
           ],
         });
       }
+    }
+
+    // 4c. Debit & Credit Cards (CD)
+    for (const cd of bankCards) {
+      const owner = citizens.find((c) => c.docId === cd.citizenDocId);
+      items.push({
+        key: `cd:${cd.id}`,
+        docId: cd.docId,
+        prefix: 'CD',
+        typeLabel: `${cd.cardNetwork || 'Civic'} ${cd.cardType || 'Debit'} Card`,
+        category: 'finance',
+        title: `${cd.cardNetwork} ${cd.cardType} •••• ${cd.cardLast4 || ''} — ${owner ? owner.username : cd.citizenDocId || ''}`,
+        subtitle: `Account ${cd.bankDocId || '—'} · Branch ${cd.branchCode || '—'}${cd.cardType === 'Credit' ? ` · Credit Used ${cd.creditUsedEmr ?? 0}/${cd.creditLimitEmr ?? 0} EMR` : ` · Withdraw Limit ${cd.cardWithdrawalLimitEmr ?? 800} EMR`}`,
+        status: cd.status || 'Active',
+        statusTone: cd.status === 'Frozen' ? 'red' : 'emerald',
+        madeByMark: cd.madeByMark,
+        approvedByMark: cd.approvedByMark,
+        approvalStatus: cd.approvalStatus,
+        targetTab: 'bank',
+        searchTokens: [
+          cd.docId,
+          cd.cardNumber || '',
+          (cd.cardNumber || '').replace(/\s+/g, ''),
+          cd.cardLast4 || '',
+          cd.cardNetwork || '',
+          cd.cardType || '',
+          cd.bankDocId || '',
+          cd.branchCode || '',
+          cd.citizenDocId || '',
+          owner?.username || '',
+          cd.status || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Card Doc ID', value: cd.docId, mono: true },
+          { label: 'Card Number', value: cd.cardNumber || `•••• ${cd.cardLast4 || ''}`, mono: true },
+          { label: 'Network & Type', value: `${cd.cardNetwork} ${cd.cardType}${cd.upiCreditEnabled ? ' (UPI Credit Enabled)' : ''}` },
+          { label: 'Linked Bank Account', value: cd.bankDocId || '—', mono: true, jumpDocId: cd.bankDocId },
+          { label: 'Account Holder', value: owner ? `${owner.username} (${cd.citizenDocId})` : cd.citizenDocId || '—', mono: true, jumpDocId: cd.citizenDocId },
+          { label: 'Home Branch', value: cd.branchCode || '—', mono: true, jumpDocId: cd.branchCode },
+        ],
+      });
+    }
+
+    // 4d. Branch Transfer Requests (BTR) & Withdrawal Verification Requests (OTP — code masked)
+    for (const rq of bankRequests) {
+      const owner = citizens.find((c) => c.docId === rq.citizenDocId);
+      const isTransfer = rq.requestType === 'BranchTransfer';
+      items.push({
+        key: `brq:${rq.id}`,
+        docId: rq.docId,
+        prefix: isTransfer ? 'BTR' : 'OTP',
+        typeLabel: isTransfer ? 'Branch Transfer Request' : 'Bank App Withdrawal Code',
+        category: 'finance',
+        title: isTransfer
+          ? `${rq.bankDocId || ''} (${rq.fromBranchCode || '—'} → ${rq.toBranchCode || '—'})`
+          : `Withdrawal Verification · ${rq.bankDocId || ''}`,
+        subtitle: `${owner ? owner.username : rq.citizenDocId || ''} · Status ${rq.status || 'Pending'}${rq.requestedAmountEmr ? ` · ${rq.requestedAmountEmr} EMR` : ''}`,
+        status: rq.status || 'Pending',
+        statusTone:
+          rq.status === 'Approved' || rq.status === 'Used'
+            ? 'emerald'
+            : rq.status === 'Declined' || rq.status === 'Expired'
+            ? 'red'
+            : 'amber',
+        madeByMark: rq.madeByMark,
+        approvedByMark: rq.approvedByMark,
+        approvalStatus: rq.approvalStatus,
+        targetTab: 'requests_alerts',
+        searchTokens: [
+          rq.docId,
+          rq.requestType || '',
+          rq.bankDocId || '',
+          rq.citizenDocId || '',
+          owner?.username || '',
+          rq.fromBranchCode || '',
+          rq.toBranchCode || '',
+          rq.branchCode || '',
+          rq.status || '',
+          rq.reason || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Request Doc ID', value: rq.docId, mono: true },
+          { label: 'Bank Account', value: rq.bankDocId || '—', mono: true, jumpDocId: rq.bankDocId },
+          { label: 'Citizen', value: owner ? `${owner.username} (${rq.citizenDocId})` : rq.citizenDocId || '—', mono: true, jumpDocId: rq.citizenDocId },
+          isTransfer
+            ? { label: 'Branch Move', value: `${rq.fromBranchCode || '—'} → ${rq.toBranchCode || '—'}`, mono: true }
+            : { label: 'Verification Code', value: '•••••• (Citizen Bank App Only)', mono: true },
+          { label: 'Status', value: rq.status || 'Pending' },
+          { label: 'Notes', value: rq.reason || '—' },
+        ],
+      });
+    }
+
+    // 4e. Big Payment & Banking Alerts (ALR)
+    for (const al of bankAlerts) {
+      const owner = citizens.find((c) => c.docId === al.citizenDocId);
+      items.push({
+        key: `alr:${al.id}`,
+        docId: al.docId,
+        prefix: 'ALR',
+        typeLabel: `Banking Alert (${al.alertType || 'Info'})`,
+        category: 'finance',
+        title: al.title || 'Banking Alert',
+        subtitle: `${al.bankDocId || ''} · ${owner ? owner.username : al.citizenDocId || ''}${al.amountEmr ? ` · ${al.amountEmr} EMR` : ''}`,
+        status: al.read ? 'Read' : 'Unread',
+        statusTone: al.severity === 'high' ? 'red' : al.severity === 'warning' ? 'amber' : 'slate',
+        madeByMark: al.madeByMark,
+        targetTab: 'requests_alerts',
+        searchTokens: [
+          al.docId,
+          al.alertType || '',
+          al.title || '',
+          al.message || '',
+          al.bankDocId || '',
+          al.branchCode || '',
+          al.citizenDocId || '',
+          owner?.username || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Alert Doc ID', value: al.docId, mono: true },
+          { label: 'Bank Account', value: al.bankDocId || '—', mono: true, jumpDocId: al.bankDocId },
+          { label: 'Citizen', value: owner ? `${owner.username} (${al.citizenDocId})` : al.citizenDocId || '—', mono: true, jumpDocId: al.citizenDocId },
+          { label: 'Alert Type', value: `${al.alertType || 'Info'} (${al.severity || 'info'})` },
+          { label: 'Details', value: al.message || '—' },
+        ],
+      });
     }
 
     // 5. Tax Bills (TX)
@@ -891,6 +1029,9 @@ export function UniversalDocSearchView({
     passes,
     branches,
     bankAccounts,
+    bankCards,
+    bankRequests,
+    bankAlerts,
     taxBills,
     scanLogs,
     buildings,
@@ -934,6 +1075,9 @@ export function UniversalDocSearchView({
     }
     if (tab === 'bank') {
       return hasTool('bank') || hasTool('taxes');
+    }
+    if (tab === 'requests_alerts') {
+      return hasTool('bank') || hasTool('approvals');
     }
     return hasTool(tab);
   };

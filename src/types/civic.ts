@@ -19,6 +19,7 @@ export type StaffRank =
   | 'Station Checker'
   | 'City Entry Checker'
   | 'Bank Branch Teller'
+  | 'Bank Branch Manager'
   | 'Checkpoint Worker'
   | 'Doc Office Worker'
   | 'Gov Worker'
@@ -111,6 +112,9 @@ export interface Citizen {
   setupClaimed: boolean;
   passwordHash?: string; // Salted SHA-256 hash — never displayed or readable
   passwordSet?: boolean;
+  bankPinHash?: string; // Salted SHA-256 hash for unlocking Civic Bank App & bank security
+  bankPinSet?: boolean;
+  deviceAuthEnabled?: boolean; // Enables WebAuthn platform biometrics/passkey on trusted devices
   agentAccessCode?: string; // Fixed code given to Agents to create/manage under this CZ (no delete/ownership change)
   homeAreaCode: string;
   standing: 'Good Standing' | 'Flagged' | 'Restricted';
@@ -315,16 +319,22 @@ export interface ApprovalRequest {
 }
 
 export type BankAccountType = 'Savings' | 'Current' | 'Business';
+export type CardType = 'Debit' | 'Credit';
+export type CardNetwork = 'RuPay' | 'Visa' | 'Mastercard';
 
 export interface BankTransaction {
   id: string;
-  txId?: string; // DP-..., WD-..., UP-... unique receipt/reference ID
+  txId?: string; // DP-..., WD-..., UP-..., CC-... unique receipt/reference ID
   timestamp: string;
   type:
     | 'Deposit'
     | 'Withdrawal'
     | 'Transfer'
     | 'UPIPayment'
+    | 'CreditCardUPI'
+    | 'CreditCardSpend'
+    | 'CreditCardBill'
+    | 'BranchTransfer'
     | 'Exchange'
     | 'TaxPayment'
     | 'PostpaidSettlement'
@@ -342,8 +352,8 @@ export interface BankTransaction {
 
 export interface FinanceRecord {
   id: string;
-  kind: 'bank' | 'branch' | 'tax' | 'scan';
-  docId: string; // BK-xxxx, BR-xxxx, TX-xxxx, SC-xxxx
+  kind: 'bank' | 'branch' | 'tax' | 'scan' | 'card' | 'bank_request' | 'bank_alert';
+  docId: string; // BK-xxxx, BR-xxxx, TX-xxxx, SC-xxxx, CD-xxxx, BTR-xxxx, OTP-xxxx, ALR-xxxx
   citizenDocId?: string;
   // Branch & Multi-Account Banking fields
   branchCode?: string; // e.g. BR-MC01-MAIN
@@ -352,15 +362,62 @@ export interface FinanceRecord {
   accountType?: BankAccountType; // Savings | Current | Business
   accountLabel?: string; // e.g. Primary Savings, Apex Shop Operating
   upiIds?: string[]; // e.g. ['alex@civicpay', 'alex@mcbank']
+  upiPinHash?: string; // Salted SHA-256 hash — required to authorize UPI payments
+  upiPinSet?: boolean;
   isDefaultUsernameReceive?: boolean; // Routes MC username UPI payments to this account
   emeraldBalance?: number;
   matVaultIon?: number;
+  usernameWithdrawLimitEmr?: number;
+  appCodeWithdrawLimitEmr?: number;
+  bigPaymentAlertEmr?: number;
   transactions?: BankTransaction[];
+  // Card fields (kind === 'card')
+  bankAccountId?: string;
+  bankDocId?: string;
+  cardType?: CardType;
+  cardNetwork?: CardNetwork;
+  cardNumber?: string;
+  cardLast4?: string;
+  cardExpiry?: string;
+  cardPinHash?: string; // Salted SHA-256 hash — required for Debit counter & Credit spend
+  cardPinSet?: boolean;
+  cardWithdrawalLimitEmr?: number;
+  creditLimitEmr?: number;
+  creditUsedEmr?: number;
+  upiCreditEnabled?: boolean;
+  // Bank Request fields (kind === 'bank_request')
+  requestType?: 'BranchTransfer' | 'WithdrawalCode';
+  fromBranchCode?: string;
+  toBranchCode?: string;
+  toBranchName?: string;
+  toAreaCode?: string;
+  verificationCode?: string;
+  requestedAmountEmr?: number;
+  requestedAmountIon?: number;
+  reason?: string;
+  // Bank Alert fields (kind === 'bank_alert')
+  alertType?: 'BigPayment' | 'WithdrawalCode' | 'BranchChange' | 'CardActivity' | 'LimitChange';
+  severity?: 'info' | 'warning' | 'high';
+  title?: string;
+  message?: string;
+  amountEmr?: number;
+  read?: boolean;
   // Tax fields
   category?: 'Land' | 'Civic' | 'Transit';
   linkedPlotDocId?: string;
   amountIon?: number;
-  status?: 'Unpaid' | 'Paid' | 'Overdue' | 'Waived' | 'Active' | 'Pending';
+  status?:
+    | 'Unpaid'
+    | 'Paid'
+    | 'Overdue'
+    | 'Waived'
+    | 'Active'
+    | 'Pending'
+    | 'Frozen'
+    | 'Approved'
+    | 'Declined'
+    | 'Used'
+    | 'Expired';
   paidCurrency?: string;
   // Scan fields
   checkpointCode?: string;

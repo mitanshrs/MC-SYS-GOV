@@ -116,7 +116,7 @@ export function generateAgentAccessCode(): string {
 }
 
 export function generateBankTxId(
-  prefix: 'DP' | 'WD' | 'UP',
+  prefix: 'DP' | 'WD' | 'UP' | 'CC',
   branchOrScope?: string
 ): string {
   const rand = Math.floor(1000 + Math.random() * 9000);
@@ -125,6 +125,34 @@ export function generateBankTxId(
     return `${prefix}-${clean}-${rand}`;
   }
   return `${prefix}-${rand}`;
+}
+
+export function generateCardNumber(
+  network: 'RuPay' | 'Visa' | 'Mastercard'
+): { formatted: string; last4: string; expiry: string } {
+  const bin = network === 'RuPay' ? '6070' : network === 'Visa' ? '4532' : '5412';
+  const seg = () => String(Math.floor(1000 + Math.random() * 9000));
+  const g2 = seg();
+  const g3 = seg();
+  const g4 = seg();
+  return {
+    formatted: `${bin} ${g2} ${g3} ${g4}`,
+    last4: g4,
+    expiry: '12/30',
+  };
+}
+
+export function generateVerificationCode(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const arr = new Uint32Array(1);
+      crypto.getRandomValues(arr);
+      return String(100000 + (arr[0] % 900000));
+    }
+  } catch {
+    // Fallback below
+  }
+  return String(Math.floor(100000 + Math.random() * 900000));
 }
 
 export function sanitizeDocKey(raw: string): string {

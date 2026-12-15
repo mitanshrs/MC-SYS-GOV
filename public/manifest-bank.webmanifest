@@ -1,0 +1,32 @@
+{
+  "id": "/?app=bank",
+  "name": "Civic Bank & UPI",
+  "short_name": "Civic Bank",
+  "description": "Standalone Civic Bank & UPI app with Bank PIN, UPI PIN, Card PIN, Device Auth biometrics, RuPay/Visa/Mastercard cards, and real-time alerts.",
+  "start_url": "/?app=bank",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#047857",
+  "background_color": "#f8fafc",
+  "icons": [
+    {
+      "src": "/icons/bank-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/bank-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/bank-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

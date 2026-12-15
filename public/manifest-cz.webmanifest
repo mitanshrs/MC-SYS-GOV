@@ -1,0 +1,32 @@
+{
+  "id": "/?app=cz",
+  "name": "CZ Citizen Portal",
+  "short_name": "CZ Portal",
+  "description": "Citizen ID (CZ) portal for viewing land deeds, transit passes, civic banking, UPI, cards, and government requests on PC and mobile.",
+  "start_url": "/?app=cz",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#1d4ed8",
+  "background_color": "#f8fafc",
+  "icons": [
+    {
+      "src": "/icons/cz-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/cz-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/cz-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

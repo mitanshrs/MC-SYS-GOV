@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Ban,
+  Bell,
   Building2,
   Copy,
   CreditCard,
@@ -21,9 +22,12 @@ import { PlotMapperView } from './PlotMapperView';
 import { RoutePlannerView } from './RoutePlannerView';
 import { PassesPostpaidMembershipView } from './PassesPostpaidMembershipView';
 import { CivicBankView } from './CivicBankView';
+import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { FindBar } from './FindBar';
+import { PWAInstallButton } from './InstallAppsHub';
+import { navigateToAppMode } from '../hooks/usePWAInstall';
 
-type CitizenTab = 'dossier' | 'routes' | 'plots' | 'passes' | 'bank';
+type CitizenTab = 'dossier' | 'routes' | 'plots' | 'passes' | 'bank' | 'requests_alerts';
 
 export function CitizenPortal() {
   const {
@@ -32,6 +36,8 @@ export function CitizenPortal() {
     plots,
     passes,
     bankAccounts,
+    bankRequests,
+    bankAlerts,
     taxBills,
     setCitizenPrivatePassword,
     notify,
@@ -110,12 +116,41 @@ export function CitizenPortal() {
     }
   };
 
-  const navItems: { id: CitizenTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  const myPendingOtps = bankRequests.filter(
+    (r) =>
+      r.citizenDocId === activeCitizen.docId &&
+      r.requestType === 'WithdrawalCode' &&
+      r.status === 'Pending'
+  );
+  const myPendingTransfers = bankRequests.filter(
+    (r) =>
+      r.citizenDocId === activeCitizen.docId &&
+      r.requestType === 'BranchTransfer' &&
+      r.status === 'Pending'
+  );
+  const myUnreadAlerts = bankAlerts.filter(
+    (a) => a.citizenDocId === activeCitizen.docId && !a.read
+  );
+  const requestsAlertsBadge =
+    myPendingOtps.length + myPendingTransfers.length + myUnreadAlerts.length;
+
+  const navItems: {
+    id: CitizenTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    count?: number;
+  }[] = [
     { id: 'dossier', label: 'My Citizen ID (CZ)', icon: UserCheck },
     { id: 'routes', label: 'Route & Fare Lookup', icon: Route },
     { id: 'plots', label: 'My Plots & Mapper', icon: Map },
     { id: 'passes', label: 'Passes, PP & Memberships', icon: CreditCard },
-    { id: 'bank', label: 'Civic Bank & UPI Pay', icon: Landmark },
+    { id: 'bank', label: 'Civic Bank, Cards & UPI', icon: Landmark },
+    {
+      id: 'requests_alerts',
+      label: 'Requests & Alerts',
+      icon: Bell,
+      count: requestsAlertsBadge > 0 ? requestsAlertsBadge : undefined,
+    },
   ];
 
   const tabTitle = navItems.find((n) => n.id === tab)?.label || 'Citizen Portal';
@@ -142,20 +177,35 @@ export function CitizenPortal() {
                 setTab(item.id);
                 setMobileOpen(false);
               }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                 active
                   ? 'bg-blue-50 text-blue-800'
                   : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
               }`}
             >
-              <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-blue-700' : 'text-slate-400'}`} />
-              <span className="truncate">{item.label}</span>
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-blue-700' : 'text-slate-400'}`} />
+                <span className="truncate">{item.label}</span>
+              </span>
+              {item.count !== undefined && (
+                <span className="font-mono text-[11px] font-semibold text-red-700">
+                  {item.count}
+                </span>
+              )}
             </button>
           );
         })}
       </nav>
 
       <div className="p-3 border-t border-slate-200 space-y-1.5">
+        <button
+          type="button"
+          onClick={() => navigateToAppMode('bank')}
+          className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <Landmark className="w-4 h-4 text-emerald-700" />
+          <span>Open Civic Bank App</span>
+        </button>
         <button
           onClick={signOutCitizen}
           className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
@@ -191,8 +241,8 @@ export function CitizenPortal() {
       )}
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="bg-white border-b border-slate-200 px-6 py-3.5 flex items-center justify-between gap-4 sticky top-0 z-20">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between gap-3 sticky top-0 z-20 pt-safe">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               onClick={() => setMobileOpen((v) => !v)}
               className="lg:hidden p-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
@@ -201,23 +251,45 @@ export function CitizenPortal() {
               {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
             <div className="text-xs text-slate-500 truncate">
-              <span>Citizen Portal</span>
-              <span className="mx-2">/</span>
+              <span className="hidden sm:inline">Citizen Portal</span>
+              <span className="hidden sm:inline mx-2">/</span>
               <span className="font-semibold text-slate-900">{tabTitle}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0">
-            <span className="hidden sm:inline text-xs font-mono text-slate-600 tabular-nums">
+          <div className="flex items-center gap-2.5 sm:gap-4 shrink-0">
+            <span className="hidden md:inline text-xs font-mono text-slate-600 tabular-nums">
               1 ION = {emrPerIon} EMR
             </span>
-            <span className="text-xs text-slate-500 whitespace-nowrap">
+            <span className="hidden xl:inline text-xs text-slate-500 whitespace-nowrap">
               {hasPrivatePassword ? 'Private Password Active' : 'Set Private Password'}
             </span>
+            <PWAInstallButton compact />
           </div>
         </header>
 
-        <main className="flex-1 p-6 max-w-6xl w-full mx-auto space-y-6">
+        <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-8 max-w-6xl w-full mx-auto space-y-6">
+          {/* Live Bank App Verification Code Banner when a teller requests a high-value withdrawal */}
+          {myPendingOtps.length > 0 && tab !== 'requests_alerts' && (
+            <div className="bg-blue-50 border border-blue-300 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs text-blue-950">
+                <Bell className="w-4 h-4 text-blue-700 shrink-0" />
+                <span>
+                  <strong>Bank App Verification Code Ready:</strong>{' '}
+                  {myPendingOtps.length} active 6-digit withdrawal code
+                  {myPendingOtps.length === 1 ? '' : 's'} waiting for your branch withdrawal.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab('requests_alerts')}
+                className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer whitespace-nowrap"
+              >
+                Open Requests &amp; Alerts →
+              </button>
+            </div>
+          )}
+
           {/* Prompt newly signed-in citizens to create their personal private password */}
           {!hasPrivatePassword && (
             <div className="bg-blue-50 border border-blue-200 rounded-xl p-5 space-y-4">
@@ -568,8 +640,54 @@ export function CitizenPortal() {
           {tab === 'bank' && (
             <CivicBankView scopedCitizenDocId={activeCitizen.docId} readOnly />
           )}
+          {tab === 'requests_alerts' && (
+            <BankRequestsAlertsView scopedCitizenDocId={activeCitizen.docId} />
+          )}
         </main>
       </div>
+
+      {/* Mobile Bottom Navigation Bar for CZ Citizen Portal */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 pb-safe">
+        <div className="grid grid-cols-5 h-14">
+          {(
+            [
+              { id: 'dossier', label: 'My CZ', icon: UserCheck },
+              { id: 'routes', label: 'Routes', icon: Route },
+              { id: 'passes', label: 'Passes', icon: CreditCard },
+              { id: 'bank', label: 'Bank', icon: Landmark },
+              {
+                id: 'requests_alerts',
+                label: 'Alerts',
+                icon: Bell,
+                count: requestsAlertsBadge > 0 ? requestsAlertsBadge : undefined,
+              },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer ${
+                  active ? 'text-blue-700' : 'text-slate-500'
+                }`}
+              >
+                <div className="relative">
+                  <Icon className="w-5 h-5" />
+                  {'count' in item && item.count !== undefined && (
+                    <span className="absolute -top-1 -right-2 min-w-4 h-4 px-1 rounded-full bg-red-600 text-white text-[10px] font-mono font-bold flex items-center justify-center">
+                      {item.count}
+                    </span>
+                  )}
+                </div>
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }

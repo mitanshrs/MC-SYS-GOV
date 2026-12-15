@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Bell,
   ClipboardCheck,
   CreditCard,
   FileSearch,
@@ -26,7 +27,9 @@ import { TransitAndTerritoriesView } from './TransitAndTerritoriesView';
 import { PassesPostpaidMembershipView } from './PassesPostpaidMembershipView';
 import { GovStaffAndQueueView } from './GovStaffAndQueueView';
 import { CivicBankView } from './CivicBankView';
+import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { UniversalDocSearchView } from './UniversalDocSearchView';
+import { PWAInstallButton } from './InstallAppsHub';
 
 type GovTab =
   | 'overview'
@@ -38,7 +41,8 @@ type GovTab =
   | 'transit'
   | 'passes'
   | 'queue_staff'
-  | 'bank';
+  | 'bank'
+  | 'requests_alerts';
 
 export function GovToolsPortal() {
   const {
@@ -53,6 +57,8 @@ export function GovToolsPortal() {
     passes,
     approvals,
     bankAccounts,
+    bankRequests,
+    bankAlerts,
     taxBills,
     staff,
     changeOwnOperatorPin,
@@ -78,6 +84,9 @@ export function GovToolsPortal() {
   const [cIon, setCIon] = useState(0);
 
   const pendingCount = approvals.filter((a) => a.status === 'Pending').length;
+  const bankReqAlertCount =
+    bankRequests.filter((r) => r.requestType === 'BranchTransfer' && r.status === 'Pending')
+      .length + bankAlerts.filter((a) => !a.read && a.severity === 'high').length;
 
   // Strictly obey role allowedTools — workers ONLY see tools explicitly granted to their role and nothing else
   const canUseUniversalDocSearch = Boolean(operatorSession && hasTool('doc_search'));
@@ -196,6 +205,13 @@ export function GovToolsPortal() {
             icon: Landmark,
             allowed: hasTool('bank') || hasTool('taxes'),
           },
+          {
+            id: 'requests_alerts',
+            label: 'Requests & Alerts',
+            icon: Bell,
+            count: bankReqAlertCount > 0 ? bankReqAlertCount : undefined,
+            allowed: hasTool('bank') || hasTool('approvals'),
+          },
         ],
       },
     ];
@@ -203,7 +219,7 @@ export function GovToolsPortal() {
     return allGroups
       .map((g) => ({ ...g, items: g.items.filter((i) => i.allowed) }))
       .filter((g) => g.items.length > 0);
-  }, [operatorSession, hasTool, canUseUniversalDocSearch, pendingCount]);
+  }, [operatorSession, hasTool, canUseUniversalDocSearch, pendingCount, bankReqAlertCount]);
 
   const permittedTabIds = useMemo(
     () => groups.flatMap((g) => g.items.map((i) => i.id)),
@@ -328,8 +344,8 @@ export function GovToolsPortal() {
       )}
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="bg-white border-b border-slate-200 px-6 py-3.5 flex items-center justify-between gap-4 sticky top-0 z-20">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between gap-3 sticky top-0 z-20 pt-safe">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               onClick={() => setMobileOpen((v) => !v)}
               className="lg:hidden p-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
@@ -338,13 +354,13 @@ export function GovToolsPortal() {
               {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
             <div className="text-xs text-slate-500 truncate">
-              <span>{operatorSession.roleName || 'Government Tools'}</span>
-              <span className="mx-2">/</span>
+              <span className="hidden sm:inline">{operatorSession.roleName || 'Government Tools'}</span>
+              <span className="hidden sm:inline mx-2">/</span>
               <span className="font-semibold text-slate-900">{activeTitle}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             {canUseUniversalDocSearch && (
               <form
                 onSubmit={(e) => {
@@ -352,7 +368,7 @@ export function GovToolsPortal() {
                   setActiveDocSearchQuery(headerDocQuery.trim());
                   setTab('doc_search');
                 }}
-                className="hidden sm:flex items-center relative w-56 md:w-72"
+                className="hidden md:flex items-center relative w-52 lg:w-64"
               >
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
                 <input
@@ -369,10 +385,11 @@ export function GovToolsPortal() {
             <span className="hidden xl:inline text-xs font-mono text-slate-600 tabular-nums">
               1 ION = {emrPerIon} EMR
             </span>
+            <PWAInstallButton compact />
             {hasTool('citizens') && (
               <button
                 onClick={() => setTab('citizens')}
-                className="px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 New CZ ID
               </button>
@@ -380,7 +397,7 @@ export function GovToolsPortal() {
           </div>
         </header>
 
-        <main className="flex-1 p-6 max-w-6xl w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-8 max-w-6xl w-full mx-auto">
           {permittedTabIds.length === 0 && (
             <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
               <p className="text-sm font-semibold text-slate-900">
@@ -521,6 +538,9 @@ export function GovToolsPortal() {
           {tab === 'bank' && (hasTool('bank') || hasTool('taxes')) && (
             <CivicBankView isGovMode />
           )}
+          {tab === 'requests_alerts' && (hasTool('bank') || hasTool('approvals')) && (
+            <BankRequestsAlertsView isGovMode />
+          )}
         </main>
       </div>
 
@@ -613,6 +633,51 @@ export function GovToolsPortal() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Role-Aware Mobile Bottom Navigation Bar for Gov Worker App */}
+      {permittedTabIds.length > 0 && (
+        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 pb-safe">
+          <div className="flex items-stretch justify-around h-14">
+            {groups
+              .flatMap((g) => g.items)
+              .slice(0, 4)
+              .map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium cursor-pointer ${
+                      active ? 'text-blue-700' : 'text-slate-500'
+                    }`}
+                  >
+                    <div className="relative">
+                      <Icon className="w-5 h-5" />
+                      {item.count !== undefined && (
+                        <span className="absolute -top-1 -right-2 min-w-4 h-4 px-1 rounded-full bg-amber-600 text-white text-[10px] font-mono font-bold flex items-center justify-center">
+                          {item.count}
+                        </span>
+                      )}
+                    </div>
+                    <span className="truncate max-w-full">{item.label.split(' ')[0]}</span>
+                  </button>
+                );
+              })}
+            {permittedTabIds.length > 4 && (
+              <button
+                type="button"
+                onClick={() => setMobileOpen(true)}
+                className="flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+              >
+                <Menu className="w-5 h-5" />
+                <span>More</span>
+              </button>
+            )}
+          </div>
+        </nav>
       )}
     </div>
   );

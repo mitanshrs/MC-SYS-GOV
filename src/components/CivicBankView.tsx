@@ -1,15 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeftRight,
+  ArrowRightLeft,
   AtSign,
   Building2,
   CheckCircle2,
   Copy,
+  CreditCard,
+  KeyRound,
   Landmark,
   Lock,
   Plus,
   Receipt,
+  Search,
   Send,
+  ShieldCheck,
+  SlidersHorizontal,
+  Snowflake,
   Star,
   Trash2,
 } from 'lucide-react';
@@ -18,26 +26,37 @@ import {
   emrToIon,
   formatMat,
   generateBankTxId,
+  generateCardNumber,
   generateDocId,
+  generateVerificationCode,
   ionToEmr,
   matToIon,
 } from '../lib/currency';
-import { formatUpiId, sanitizeUpiName, UPI_PROVIDERS } from '../lib/security';
+import { formatUpiId, sanitizeUpiName, UPI_PROVIDERS, verifySecret } from '../lib/security';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
-import { BankAccountType, FinanceRecord } from '../types/civic';
+import { BankAccountType, CardNetwork, CardType, FinanceRecord } from '../types/civic';
 import { CitizenCodeInput } from './CitizenCodeInput';
 import { FindBar } from './FindBar';
+import { PinPromptModal } from './PinPromptModal';
+import { BankSecurityPinsPanel } from './BankSecurityPinsPanel';
 
 const ACCOUNT_TYPES: BankAccountType[] = ['Savings', 'Current', 'Business'];
+const CARD_NETWORKS: CardNetwork[] = ['RuPay', 'Visa', 'Mastercard'];
+
+const DEFAULT_USERNAME_LIMIT = 250;
+const DEFAULT_APP_CODE_LIMIT = 2000;
+const DEFAULT_BIG_ALERT_LIMIT = 500;
 
 export function CivicBankView({
   scopedCitizenDocId,
   isGovMode = false,
   readOnly = false,
+  hideSecuritySection = false,
 }: {
   scopedCitizenDocId?: string;
   isGovMode?: boolean;
   readOnly?: boolean;
+  hideSecuritySection?: boolean;
 }) {
   const {
     registry,
@@ -46,6 +65,8 @@ export function CivicBankView({
     plots,
     branches,
     bankAccounts,
+    bankCards,
+    bankRequests,
     taxBills,
     operatorSession,
     hasTool,
@@ -60,6 +81,7 @@ export function CivicBankView({
   const canIssueTaxes = !readOnly && isGovMode && hasTool('taxes');
 
   const [lookupBankCzId, setLookupBankCzId] = useState<string>('');
+  const [quickCardLookup, setQuickCardLookup] = useState<string>('');
   const targetCitizenDocId = scopedCitizenDocId || lookupBankCzId;
 
   const citizenBanks = useMemo(() => {
@@ -112,7 +134,10 @@ export function CivicBankView({
     );
   }, [branches, lockedBranchCodes]);
 
-  const canManageBranches = isBankTeller && lockedBranchCodes.length === 0;
+  const canManageBranches =
+    isBankTeller &&
+    lockedBranchCodes.length === 0 &&
+    operatorSession?.rank !== 'Bank Branch Teller';
 
   // Active Bank Branch for Teller Operations
   const [activeBranchId, setActiveBranchId] = useState<string>('');
@@ -127,17 +152,132 @@ export function CivicBankView({
   const activeBranch =
     availableBranches.find((br) => br.id === activeBranchId) || availableBranches[0];
 
+  // STRICT HOME-BRANCH OWNERSHIP: Only workers at the account's linked home branch can manage it!
+  const accountHomeBranchCode = (activeBank?.branchCode || 'BR-MC01-MAIN').toUpperCase();
+  const activeBranchCode = (activeBranch?.branchCode || activeBranch?.docId || '').toUpperCase();
+  const isAccountAtActiveBranch =
+    !isBankTeller ||
+    !activeBank ||
+    !activeBranch ||
+    accountHomeBranchCode === activeBranchCode;
+  const canEditLimits = Boolean(
+    activeBank && (!isGovMode || (isBankTeller && isAccountAtActiveBranch))
+  );
+
+  // Cards linked to activeBank, plus all RuPay Credit Cards owned by this citizen (for UPI Pay Later)
+  const activeBankCards = useMemo(() => {
+    if (!activeBank) return [];
+    return bankCards.filter(
+      (c) => c.bankAccountId === activeBank.id || c.bankDocId === activeBank.docId
+    );
+  }, [bankCards, activeBank]);
+
+  const activeDebitCards = useMemo(
+    () => activeBankCards.filter((c) => c.cardType === 'Debit' && c.status !== 'Frozen'),
+    [activeBankCards]
+  );
+
+  const citizenRuPayCreditCards = useMemo(() => {
+    const czId = activeBank?.citizenDocId || targetCitizenDocId;
+    if (!czId) return [];
+    return bankCards.filter(
+      (c) =>
+        c.citizenDocId === czId &&
+        c.cardType === 'Credit' &&
+        c.cardNetwork === 'RuPay' &&
+        c.upiCreditEnabled !== false &&
+        c.status !== 'Frozen'
+    );
+  }, [bankCards, activeBank?.citizenDocId, targetCitizenDocId]);
+
+  // Pending Branch Transfer Request for activeBank
+  const pendingTransferForAccount = useMemo(() => {
+    if (!activeBank) return undefined;
+    return bankRequests.find(
+      (r) =>
+        r.requestType === 'BranchTransfer' &&
+        r.status === 'Pending' &&
+        (r.bankAccountId === activeBank.id || r.bankDocId === activeBank.docId)
+    );
+  }, [bankRequests, activeBank]);
+
+  // Pending OTP Verification Requests for activeBank
+  const pendingOtpsForAccount = useMemo(() => {
+    if (!activeBank) return [];
+    return bankRequests.filter(
+      (r) =>
+        r.requestType === 'WithdrawalCode' &&
+        r.status === 'Pending' &&
+        (r.bankAccountId === activeBank.id || r.bankDocId === activeBank.docId)
+    );
+  }, [bankRequests, activeBank]);
+
   // Create Branch form
   const [showBranchMgr, setShowBranchMgr] = useState(false);
   const [newBrArea, setNewBrArea] = useState(areas[0]?.fullCode || 'MC-01');
   const [newBrShortCode, setNewBrShortCode] = useState('EAST');
   const [newBrName, setNewBrName] = useState('');
 
-  // Open New Account (Multiple Accounts: Savings / Current / Business)
+  // Open New Account
   const [showOpenAccount, setShowOpenAccount] = useState(false);
   const [newAccType, setNewAccType] = useState<BankAccountType>('Savings');
   const [newAccLabel, setNewAccLabel] = useState('');
   const [newAccBranchId, setNewAccBranchId] = useState('');
+
+  // Branch Change Request form (for cross-branch accounts)
+  const [transferReason, setTransferReason] = useState('');
+
+  // Limits & Alerts settings form
+  const [showLimitsPanel, setShowLimitsPanel] = useState(false);
+  const [limitUsernameEmr, setLimitUsernameEmr] = useState(DEFAULT_USERNAME_LIMIT);
+  const [limitAppCodeEmr, setLimitAppCodeEmr] = useState(DEFAULT_APP_CODE_LIMIT);
+  const [limitBigAlertEmr, setLimitBigAlertEmr] = useState(DEFAULT_BIG_ALERT_LIMIT);
+
+  useEffect(() => {
+    if (activeBank) {
+      setLimitUsernameEmr(activeBank.usernameWithdrawLimitEmr ?? DEFAULT_USERNAME_LIMIT);
+      setLimitAppCodeEmr(activeBank.appCodeWithdrawLimitEmr ?? DEFAULT_APP_CODE_LIMIT);
+      setLimitBigAlertEmr(activeBank.bigPaymentAlertEmr ?? DEFAULT_BIG_ALERT_LIMIT);
+    }
+  }, [activeBank?.id, activeBank?.usernameWithdrawLimitEmr, activeBank?.appCodeWithdrawLimitEmr, activeBank?.bigPaymentAlertEmr]);
+
+  // Withdrawal Verification State (Teller Counter)
+  const [verifyMethod, setVerifyMethod] = useState<'username' | 'debit_card' | 'app_code'>('username');
+  const [selectedDebitCardId, setSelectedDebitCardId] = useState<string>('');
+  const [enteredDebitCardPin, setEnteredDebitCardPin] = useState<string>('');
+  const [enteredAppCode, setEnteredAppCode] = useState<string>('');
+
+  // Security & PIN Prompt Modal state (UPI PIN, Card PIN, Device Auth)
+  const [showSecurityPanel, setShowSecurityPanel] = useState(false);
+  const [pinPrompt, setPinPrompt] = useState<{
+    title: string;
+    subtitle: string;
+    pinLabel: string;
+    pinLengthHint: string;
+    expectedHash: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+
+  useEffect(() => {
+    if (activeDebitCards.length > 0 && !activeDebitCards.some((c) => c.id === selectedDebitCardId)) {
+      setSelectedDebitCardId(activeDebitCards[0].id);
+    } else if (activeDebitCards.length === 0) {
+      setSelectedDebitCardId('');
+      if (verifyMethod === 'debit_card') setVerifyMethod('username');
+    }
+  }, [activeDebitCards, selectedDebitCardId, verifyMethod]);
+
+  // Card Issuance & Card Action forms
+  const [showIssueCard, setShowIssueCard] = useState(false);
+  const [newCardType, setNewCardType] = useState<CardType>('Debit');
+  const [newCardNetwork, setNewCardNetwork] = useState<CardNetwork>('RuPay');
+  const [newCardDebitLimit, setNewCardDebitLimit] = useState(800);
+  const [newCardCreditLimit, setNewCardCreditLimit] = useState(1000);
+  const [cardSpendTargetId, setCardSpendTargetId] = useState<string>('');
+  const [cardSpendAmt, setCardSpendAmt] = useState(50);
+  const [cardSpendMemo, setCardSpendMemo] = useState('');
+  const [editingDebitLimitCardId, setEditingDebitLimitCardId] = useState<string>('');
+  const [editingDebitLimitVal, setEditingDebitLimitVal] = useState<number>(800);
 
   // Last Teller Receipt Banner
   const [lastReceipt, setLastReceipt] = useState<{
@@ -158,12 +298,23 @@ export function CivicBankView({
   const [exchangeDir, setExchangeDir] = useState<'MAT_TO_EMR' | 'EMR_TO_MAT'>('MAT_TO_EMR');
   const [exchangeAmt, setExchangeAmt] = useState(100);
 
-  // UPI Payment State (Available in Citizen Portal & Bank Teller!)
+  // UPI Payment State (Bank Balance OR RuPay Credit Card!)
+  const [upiSource, setUpiSource] = useState<string>('bank'); // 'bank' | `card:${card.id}`
   const [upiTargetInput, setUpiTargetInput] = useState('');
   const [upiAmountEmr, setUpiAmountEmr] = useState(25);
   const [upiMemo, setUpiMemo] = useState('');
 
-  // Create Custom UPI ID (anyname + @provider from list)
+  // Reset UPI source if selected card is no longer available
+  useEffect(() => {
+    if (upiSource.startsWith('card:')) {
+      const cid = upiSource.slice(5);
+      if (!citizenRuPayCreditCards.some((c) => c.id === cid)) {
+        setUpiSource('bank');
+      }
+    }
+  }, [upiSource, citizenRuPayCreditCards]);
+
+  // Create Custom UPI ID
   const [newUpiName, setNewUpiName] = useState('');
   const [newUpiProvider, setNewUpiProvider] = useState<string>(UPI_PROVIDERS[0].handle);
 
@@ -220,7 +371,7 @@ export function CivicBankView({
     );
   }, [visibleTaxes, taxFind]);
 
-  // Live UPI Recipient Resolver (resolves either `name@provider` OR Minecraft username -> chosen default account)
+  // Live UPI Recipient Resolver
   const resolvedUpiRecipient = useMemo(() => {
     const raw = upiTargetInput.trim();
     if (!raw) return null;
@@ -241,7 +392,6 @@ export function CivicBankView({
       };
     }
 
-    // Username or CZ ID lookup -> routes to citizen's chosen Default Username Receive Account
     const holder = citizens.find(
       (c) => c.username.toLowerCase() === lower || c.docId.toLowerCase() === lower
     );
@@ -270,6 +420,90 @@ export function CivicBankView({
   }, [upiTargetInput, bankAccounts, citizens]);
 
   const nowStr = () => new Date().toISOString().slice(0, 16).replace('T', ' ');
+
+  // Helper: Fire a Big Payment Alert automatically when amountEmr >= account.bigPaymentAlertEmr
+  const maybeEmitBigPaymentAlert = async (
+    account: FinanceRecord,
+    amountEmrVal: number,
+    title: string,
+    message: string
+  ) => {
+    const threshold = account.bigPaymentAlertEmr ?? DEFAULT_BIG_ALERT_LIMIT;
+    if (threshold <= 0 || amountEmrVal < threshold) return;
+    const alertId = `fin_alr_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    await upsertDoc(
+      'finance',
+      alertId,
+      {
+        kind: 'bank_alert',
+        docId: generateDocId('ALR', account.areaCode || 'BIG'),
+        citizenDocId: account.citizenDocId || '',
+        bankAccountId: account.id,
+        bankDocId: account.docId,
+        branchCode: account.branchCode || 'BR-MC01-MAIN',
+        alertType: 'BigPayment',
+        severity: 'high',
+        title,
+        message: `${message} (Threshold: ${threshold.toLocaleString()} EMR)`,
+        amountEmr: Number(amountEmrVal.toFixed(2)),
+        read: false,
+        status: 'Active',
+        madeByMark: operatorSession?.officialMark || account.citizenDocId || 'CIVIC-BANK',
+      },
+      true
+    );
+  };
+
+  // Quick Card / Account Finder (Debit or Credit card number, last 4 digits, or CD-... docId)
+  const handleQuickCardFind = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = quickCardLookup.trim();
+    if (!raw) return;
+    const digitsOnly = raw.replace(/\D/g, '');
+    const lower = raw.toLowerCase();
+
+    const matchedCard = bankCards.find((c) => {
+      const cardDigits = (c.cardNumber || '').replace(/\D/g, '');
+      return (
+        c.docId.toLowerCase() === lower ||
+        (digitsOnly.length >= 4 && cardDigits === digitsOnly) ||
+        (digitsOnly.length === 4 && (c.cardLast4 || '') === digitsOnly) ||
+        (c.cardNumber || '').toLowerCase() === lower
+      );
+    });
+
+    if (!matchedCard) {
+      notify(`No card found matching "${raw}". Enter full 16-digit number, last 4 digits, or CD-... ID.`, 'error');
+      return;
+    }
+
+    const linkedBank = bankAccounts.find(
+      (b) => b.id === matchedCard.bankAccountId || b.docId === matchedCard.bankDocId
+    );
+    if (!linkedBank) {
+      notify(`Card ${matchedCard.docId} is not linked to an active bank account.`, 'error');
+      return;
+    }
+
+    if (linkedBank.citizenDocId) {
+      setLookupBankCzId(linkedBank.citizenDocId);
+    }
+    setSelectedBankId(linkedBank.id);
+
+    if (matchedCard.cardType === 'Debit' && matchedCard.status !== 'Frozen') {
+      setVerifyMethod('debit_card');
+      setSelectedDebitCardId(matchedCard.id);
+      notify(
+        `Card Verified (${matchedCard.cardNetwork} Debit •••• ${matchedCard.cardLast4}) — Loaded ${linkedBank.docId} (Limit ${(matchedCard.cardWithdrawalLimitEmr ?? 800).toLocaleString()} EMR)`,
+        'success'
+      );
+    } else {
+      notify(
+        `Found ${matchedCard.cardNetwork} ${matchedCard.cardType} •••• ${matchedCard.cardLast4} — Loaded ${linkedBank.docId}`,
+        'info'
+      );
+    }
+  };
 
   const handleCreateBranch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -318,7 +552,7 @@ export function CivicBankView({
       return;
     }
     const chosenBranch =
-      branches.find((br) => br.id === newAccBranchId) || activeBranch;
+      availableBranches.find((br) => br.id === newAccBranchId) || activeBranch;
     const existingForCz = bankAccounts.filter((b) => b.citizenDocId === czId);
     const typePrefix =
       newAccType === 'Business' ? 'B' : newAccType === 'Current' ? 'C' : 'S';
@@ -349,6 +583,9 @@ export function CivicBankView({
         isDefaultUsernameReceive: existingForCz.length === 0,
         emeraldBalance: 0,
         matVaultIon: 0,
+        usernameWithdrawLimitEmr: DEFAULT_USERNAME_LIMIT,
+        appCodeWithdrawLimitEmr: DEFAULT_APP_CODE_LIMIT,
+        bigPaymentAlertEmr: DEFAULT_BIG_ALERT_LIMIT,
         transactions: [],
         status: 'Active',
         madeByMark: mark,
@@ -360,7 +597,270 @@ export function CivicBankView({
     setSelectedBankId(id);
     setNewAccLabel('');
     setShowOpenAccount(false);
-    notify(`Opened ${newAccType} Account ${docId} at ${chosenBranch?.branchName || 'Main Branch'}`, 'success');
+    notify(`Opened ${newAccType} Account ${docId} linked to ${chosenBranch?.branchCode || 'Main Branch'}`, 'success');
+  };
+
+  // Send Branch Change Request to Manager (from the NEW branch when account belongs to a different branch)
+  const handleSendBranchTransferRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isBankTeller || !activeBank || !activeBranch) return;
+    if (isAccountAtActiveBranch) return;
+    if (pendingTransferForAccount) {
+      notify(`A branch transfer request (${pendingTransferForAccount.docId}) is already pending Manager review.`, 'info');
+      return;
+    }
+    const toCode = activeBranch.branchCode || activeBranch.docId;
+    const toName = activeBranch.branchName || toCode;
+    const toArea = activeBranch.areaCode || 'MC-01';
+    const reqDocId = generateDocId('BTR', toArea);
+    const mark = operatorSession?.officialMark || 'BANK-TELLER';
+
+    await upsertDoc(
+      'finance',
+      `fin_btr_${Date.now()}`,
+      {
+        kind: 'bank_request',
+        requestType: 'BranchTransfer',
+        docId: reqDocId,
+        citizenDocId: activeBank.citizenDocId || '',
+        bankAccountId: activeBank.id,
+        bankDocId: activeBank.docId,
+        branchCode: toCode,
+        fromBranchCode: activeBank.branchCode || 'BR-MC01-MAIN',
+        toBranchCode: toCode,
+        toBranchName: toName,
+        toAreaCode: toArea,
+        reason: transferReason.trim() || `Citizen requested branch change at ${toName} (${toCode})`,
+        status: 'Pending',
+        madeByMark: mark,
+        approvedByMark: 'Pending Manager',
+        approvalStatus: 'Pending_Gov_Worker',
+      },
+      true
+    );
+
+    await upsertDoc(
+      'finance',
+      `fin_alr_${Date.now()}_tr`,
+      {
+        kind: 'bank_alert',
+        docId: generateDocId('ALR', toArea),
+        citizenDocId: activeBank.citizenDocId || '',
+        bankAccountId: activeBank.id,
+        bankDocId: activeBank.docId,
+        branchCode: toCode,
+        alertType: 'BranchChange',
+        severity: 'info',
+        title: `Branch Transfer Requested (${activeBank.docId})`,
+        message: `Branch ${toCode} (${toName}) submitted request ${reqDocId} to move your account from ${activeBank.branchCode || 'BR-MC01-MAIN'} to ${toCode}. Awaiting Manager approval.`,
+        read: false,
+        status: 'Active',
+        madeByMark: mark,
+      },
+      true
+    );
+
+    setTransferReason('');
+    notify(`Sent Branch Transfer Request ${reqDocId} (${activeBank.branchCode} → ${toCode}) to Manager`, 'success');
+  };
+
+  // Save Account Withdrawal Limits & Big Payment Alert Threshold
+  const handleSaveLimits = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeBank || !canEditLimits) return;
+    const uLim = Math.max(0, Number(limitUsernameEmr) || 0);
+    const aLim = Math.max(uLim, Number(limitAppCodeEmr) || uLim);
+    const bLim = Math.max(0, Number(limitBigAlertEmr) || 0);
+
+    await upsertDoc(
+      'finance',
+      activeBank.id,
+      {
+        usernameWithdrawLimitEmr: uLim,
+        appCodeWithdrawLimitEmr: aLim,
+        bigPaymentAlertEmr: bLim,
+      },
+      false
+    );
+
+    await upsertDoc(
+      'finance',
+      `fin_alr_${Date.now()}_lim`,
+      {
+        kind: 'bank_alert',
+        docId: generateDocId('ALR', activeBank.areaCode || 'LIM'),
+        citizenDocId: activeBank.citizenDocId || '',
+        bankAccountId: activeBank.id,
+        bankDocId: activeBank.docId,
+        branchCode: activeBank.branchCode || 'BR-MC01-MAIN',
+        alertType: 'LimitChange',
+        severity: 'info',
+        title: `Limits Updated on ${activeBank.docId}`,
+        message: `Username withdrawal max: ${uLim} EMR · Bank App Code max: ${aLim} EMR · Big Payment Alert: ${bLim} EMR.`,
+        read: false,
+        status: 'Active',
+        madeByMark: operatorSession?.officialMark || activeBank.citizenDocId || 'HOLDER',
+      },
+      true
+    );
+
+    setShowLimitsPanel(false);
+    notify(`Saved withdrawal & alert limits for ${activeBank.docId}`, 'success');
+  };
+
+  // Send 6-Digit Bank App Verification Code (OTP) to Citizen's Requests & Alerts Tab
+  const handleSendWithdrawalCode = async (amountEmrPreview: number, amountIonPreview?: number) => {
+    if (!isBankTeller || !activeBank || !activeBranch || !isAccountAtActiveBranch) return;
+    const appMax = activeBank.appCodeWithdrawLimitEmr ?? DEFAULT_APP_CODE_LIMIT;
+    if (amountEmrPreview > appMax) {
+      notify(
+        `Amount (${amountEmrPreview} EMR) exceeds this account's maximum Bank App Code withdrawal limit (${appMax} EMR).`,
+        'error'
+      );
+      return;
+    }
+
+    const code = generateVerificationCode();
+    const otpDocId = generateDocId('OTP', activeBranch.areaCode || 'BNK');
+    const branchCode = activeBranch.branchCode || activeBranch.docId;
+    const mark = operatorSession?.officialMark || 'BANK-TELLER';
+
+    await upsertDoc(
+      'finance',
+      `fin_otp_${Date.now()}`,
+      {
+        kind: 'bank_request',
+        requestType: 'WithdrawalCode',
+        docId: otpDocId,
+        citizenDocId: activeBank.citizenDocId || '',
+        bankAccountId: activeBank.id,
+        bankDocId: activeBank.docId,
+        branchCode,
+        verificationCode: code,
+        requestedAmountEmr: amountEmrPreview,
+        requestedAmountIon: amountIonPreview,
+        reason: `In-branch withdrawal verification at ${activeBranch.branchName || branchCode}`,
+        status: 'Pending',
+        madeByMark: mark,
+      },
+      true
+    );
+
+    await upsertDoc(
+      'finance',
+      `fin_alr_${Date.now()}_otp`,
+      {
+        kind: 'bank_alert',
+        docId: generateDocId('ALR', activeBranch.areaCode || 'OTP'),
+        citizenDocId: activeBank.citizenDocId || '',
+        bankAccountId: activeBank.id,
+        bankDocId: activeBank.docId,
+        branchCode,
+        alertType: 'WithdrawalCode',
+        severity: 'warning',
+        title: `Bank App Verification Code Sent (${activeBank.docId})`,
+        message: `Teller ${mark} at ${branchCode} requested a withdrawal of ${amountEmrPreview.toLocaleString()} EMR. Open Requests & Alerts to read your 6-digit verification code.`,
+        amountEmr: amountEmrPreview,
+        read: false,
+        status: 'Active',
+        madeByMark: mark,
+      },
+      true
+    );
+
+    setVerifyMethod('app_code');
+    notify(
+      `Verification code (${otpDocId}) sent to citizen's Bank App Requests & Alerts tab. Ask the citizen for the 6-digit code.`,
+      'success'
+    );
+  };
+
+  // Validate Withdrawal Limit & Verification Method (shared for EMR & Mat Vault withdrawals)
+  const validateAndConsumeWithdrawalAuth = async (
+    effectiveEmr: number
+  ): Promise<{ ok: boolean; label: string }> => {
+    if (!activeBank) return { ok: false, label: '' };
+    const usernameMax = activeBank.usernameWithdrawLimitEmr ?? DEFAULT_USERNAME_LIMIT;
+    const appCodeMax = activeBank.appCodeWithdrawLimitEmr ?? DEFAULT_APP_CODE_LIMIT;
+
+    if (verifyMethod === 'username') {
+      if (effectiveEmr > usernameMax) {
+        notify(
+          `Exceeds Username Verification limit (${usernameMax} EMR). Switch to Debit Card or send a Bank App Verification Code (up to ${appCodeMax} EMR).`,
+          'error'
+        );
+        return { ok: false, label: '' };
+      }
+      return { ok: true, label: 'Username Verified' };
+    }
+
+    if (verifyMethod === 'debit_card') {
+      const card = activeDebitCards.find((c) => c.id === selectedDebitCardId);
+      if (!card) {
+        notify('Select an active Debit Card on this account for Card Verification.', 'error');
+        return { ok: false, label: '' };
+      }
+      const cardLim = card.cardWithdrawalLimitEmr ?? 800;
+      if (effectiveEmr > cardLim) {
+        notify(
+          `Exceeds ${card.cardNetwork} Debit Card (•••• ${card.cardLast4}) withdrawal limit (${cardLim} EMR). Send a Bank App Verification Code (up to ${appCodeMax} EMR).`,
+          'error'
+        );
+        return { ok: false, label: '' };
+      }
+      if (card.cardPinSet && card.cardPinHash) {
+        if (!enteredDebitCardPin.trim()) {
+          notify(
+            `Enter the 4-digit Card PIN for ${card.cardNetwork} Debit •••• ${card.cardLast4}.`,
+            'error'
+          );
+          return { ok: false, label: '' };
+        }
+        const pinOk = await verifySecret(enteredDebitCardPin.trim(), card.cardPinHash);
+        if (!pinOk) {
+          notify('Incorrect 4-digit Card PIN.', 'error');
+          return { ok: false, label: '' };
+        }
+        setEnteredDebitCardPin('');
+      }
+      return {
+        ok: true,
+        label: `${card.cardNetwork} Debit •••• ${card.cardLast4}${card.cardPinSet ? ' + PIN' : ''} Verified`,
+      };
+    }
+
+    // verifyMethod === 'app_code'
+    if (effectiveEmr > appCodeMax) {
+      notify(
+        `Exceeds maximum Bank App Code withdrawal limit (${appCodeMax} EMR). Update account limits first.`,
+        'error'
+      );
+      return { ok: false, label: '' };
+    }
+    const cleanedCode = enteredAppCode.trim();
+    if (!cleanedCode) {
+      notify('Enter the 6-digit Bank App Verification Code from the citizen’s Requests & Alerts tab.', 'error');
+      return { ok: false, label: '' };
+    }
+    const matchedOtp = pendingOtpsForAccount.find(
+      (r) => (r.verificationCode || '').trim() === cleanedCode
+    );
+    if (!matchedOtp) {
+      notify('Invalid or expired 6-digit Bank App Verification Code.', 'error');
+      return { ok: false, label: '' };
+    }
+
+    await upsertDoc(
+      'finance',
+      matchedOtp.id,
+      {
+        status: 'Used',
+        approvedByMark: operatorSession?.officialMark || 'BANK-TELLER',
+      },
+      false
+    );
+    setEnteredAppCode('');
+    return { ok: true, label: `Bank App Code Verified (${matchedOtp.docId})` };
   };
 
   const handleSetDefaultUsernameAccount = async (targetAccount: FinanceRecord) => {
@@ -427,11 +927,26 @@ export function CivicBankView({
       notify('Select or create a Bank Branch before processing deposits or withdrawals.', 'error');
       return;
     }
+    if (!isAccountAtActiveBranch) {
+      notify(
+        `Account ${activeBank.docId} belongs to ${activeBank.branchCode}. Only workers at ${activeBank.branchCode} can manage it.`,
+        'error'
+      );
+      return;
+    }
     const cur = activeBank.emeraldBalance ?? 0;
     if (dir === 'withdraw' && cur < emrAmount) {
       notify('Insufficient Emerald balance.', 'error');
       return;
     }
+
+    let authLabel = '';
+    if (dir === 'withdraw') {
+      const authRes = await validateAndConsumeWithdrawalAuth(emrAmount);
+      if (!authRes.ok) return;
+      authLabel = ` · ${authRes.label}`;
+    }
+
     const branchCode = activeBranch.branchCode || activeBranch.docId;
     const branchName = activeBranch.branchName || branchCode;
     const tellerMark = operatorSession?.officialMark || 'MC-01-GOV-D3-028';
@@ -456,17 +971,25 @@ export function CivicBankView({
             note:
               dir === 'deposit'
                 ? `In-Branch Cash Deposit at ${branchName}`
-                : `In-Branch Cash Withdrawal at ${branchName}`,
+                : `In-Branch Cash Withdrawal at ${branchName}${authLabel}`,
           },
           ...(activeBank.transactions || []),
         ].slice(0, 100),
       },
       false
     );
+
+    await maybeEmitBigPaymentAlert(
+      activeBank,
+      emrAmount,
+      `Big ${dir === 'deposit' ? 'Deposit' : 'Withdrawal'} (${emrAmount.toLocaleString()} EMR)`,
+      `${txId}: ${dir === 'deposit' ? 'Deposited' : 'Withdrew'} ${emrAmount.toLocaleString()} EMR on ${activeBank.docId} at ${branchCode}${authLabel}.`
+    );
+
     setLastReceipt({
       txId,
       kind: dir === 'deposit' ? 'In-Branch Deposit' : 'In-Branch Withdrawal',
-      summary: `${dir === 'deposit' ? '+' : '-'}${emrAmount} EMR on ${activeBank.docId}`,
+      summary: `${dir === 'deposit' ? '+' : '-'}${emrAmount} EMR on ${activeBank.docId}${authLabel}`,
       branch: `${branchCode} (${branchName})`,
     });
     notify(`${txId}: ${dir === 'deposit' ? 'Deposited' : 'Withdrew'} ${emrAmount} EMR at ${branchCode}`, 'success');
@@ -478,6 +1001,10 @@ export function CivicBankView({
       notify('Select or create a Bank Branch first.', 'error');
       return;
     }
+    if (!isAccountAtActiveBranch) {
+      notify(`Only workers at ${activeBank.branchCode} can manage this account.`, 'error');
+      return;
+    }
     const deltaIon = matToIon({ net: matNet, dia: matDia, gol: matGol, ion: matIon });
     if (deltaIon <= 0) return;
     const cur = activeBank.matVaultIon ?? 0;
@@ -485,6 +1012,15 @@ export function CivicBankView({
       notify('Insufficient Mat Vault holdings.', 'error');
       return;
     }
+
+    const eqEmr = ionToEmr(deltaIon, emrPerIon);
+    let authLabel = '';
+    if (dir === 'withdraw') {
+      const authRes = await validateAndConsumeWithdrawalAuth(eqEmr);
+      if (!authRes.ok) return;
+      authLabel = ` · ${authRes.label}`;
+    }
+
     const branchCode = activeBranch.branchCode || activeBranch.docId;
     const branchName = activeBranch.branchName || branchCode;
     const tellerMark = operatorSession?.officialMark || 'MC-01-GOV-D3-028';
@@ -505,24 +1041,32 @@ export function CivicBankView({
             branchCode,
             branchName,
             tellerMark,
-            note: `${dir === 'deposit' ? 'Stored' : 'Withdrew'} ${formatMat(deltaIon)} at ${branchName}`,
+            note: `${dir === 'deposit' ? 'Stored' : 'Withdrew'} ${formatMat(deltaIon)} at ${branchName}${authLabel}`,
           },
           ...(activeBank.transactions || []),
         ].slice(0, 100),
       },
       false
     );
+
+    await maybeEmitBigPaymentAlert(
+      activeBank,
+      eqEmr,
+      `Big Mat Vault ${dir === 'deposit' ? 'Deposit' : 'Withdrawal'} (${formatMat(deltaIon)})`,
+      `${txId}: ${dir === 'deposit' ? 'Deposited' : 'Withdrew'} ${formatMat(deltaIon)} (~${eqEmr.toLocaleString()} EMR) on ${activeBank.docId} at ${branchCode}${authLabel}.`
+    );
+
     setLastReceipt({
       txId,
       kind: dir === 'deposit' ? 'In-Branch Mat Deposit' : 'In-Branch Mat Withdrawal',
-      summary: `${dir === 'deposit' ? '+' : '-'}${formatMat(deltaIon)} on ${activeBank.docId}`,
+      summary: `${dir === 'deposit' ? '+' : '-'}${formatMat(deltaIon)} on ${activeBank.docId}${authLabel}`,
       branch: `${branchCode} (${branchName})`,
     });
     notify(`${txId}: ${dir === 'deposit' ? 'Deposited' : 'Withdrew'} ${formatMat(deltaIon)} at ${branchCode}`, 'success');
   };
 
   const handleExchange = async () => {
-    if (!isBankTeller || !activeBank || exchangeAmt <= 0) return;
+    if (!isBankTeller || !activeBank || exchangeAmt <= 0 || !isAccountAtActiveBranch) return;
     const branchCode = activeBranch?.branchCode || activeBranch?.docId;
     const branchName = activeBranch?.branchName;
     if (exchangeDir === 'MAT_TO_EMR') {
@@ -586,20 +1130,247 @@ export function CivicBankView({
     }
   };
 
-  const handleSendUpiPayment = async (e: React.FormEvent) => {
+  // Issue Debit or Credit Card (RuPay / Visa / Mastercard) — Home Branch Teller Only
+  const handleIssueCard = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isBankTeller || !activeBank || !isAccountAtActiveBranch) return;
+    const gen = generateCardNumber(newCardNetwork);
+    const docId = generateDocId('CD', activeBank.areaCode || 'BNK');
+    const mark = operatorSession?.officialMark || 'BANK-TELLER';
+    const isUpiCredit = newCardType === 'Credit' && newCardNetwork === 'RuPay';
+
+    await upsertDoc(
+      'finance',
+      `fin_cd_${Date.now()}`,
+      {
+        kind: 'card',
+        docId,
+        citizenDocId: activeBank.citizenDocId || '',
+        bankAccountId: activeBank.id,
+        bankDocId: activeBank.docId,
+        branchCode: activeBank.branchCode || activeBranch?.branchCode || 'BR-MC01-MAIN',
+        cardType: newCardType,
+        cardNetwork: newCardNetwork,
+        cardNumber: gen.formatted,
+        cardLast4: gen.last4,
+        cardExpiry: gen.expiry,
+        cardWithdrawalLimitEmr: newCardType === 'Debit' ? Math.max(50, newCardDebitLimit) : undefined,
+        creditLimitEmr: newCardType === 'Credit' ? Math.max(100, newCardCreditLimit) : undefined,
+        creditUsedEmr: newCardType === 'Credit' ? 0 : undefined,
+        upiCreditEnabled: isUpiCredit,
+        status: 'Active',
+        madeByMark: mark,
+        approvedByMark: mark,
+        approvalStatus: 'Approved',
+      },
+      true
+    );
+
+    await upsertDoc(
+      'finance',
+      `fin_alr_${Date.now()}_cd`,
+      {
+        kind: 'bank_alert',
+        docId: generateDocId('ALR', activeBank.areaCode || 'CRD'),
+        citizenDocId: activeBank.citizenDocId || '',
+        bankAccountId: activeBank.id,
+        bankDocId: activeBank.docId,
+        branchCode: activeBank.branchCode || 'BR-MC01-MAIN',
+        alertType: 'CardActivity',
+        severity: 'info',
+        title: `New ${newCardNetwork} ${newCardType} Card Issued (${docId})`,
+        message: `${newCardNetwork} ${newCardType} •••• ${gen.last4} linked to ${activeBank.docId}.${isUpiCredit ? ' Enabled for Pay-Later UPI payments!' : ''}`,
+        read: false,
+        status: 'Active',
+        madeByMark: mark,
+      },
+      true
+    );
+
+    setShowIssueCard(false);
+    notify(`Issued ${newCardNetwork} ${newCardType} Card ${docId} (•••• ${gen.last4})`, 'success');
+  };
+
+  const handleToggleFreezeCard = async (card: FinanceRecord) => {
+    const nextStatus = card.status === 'Frozen' ? 'Active' : 'Frozen';
+    await upsertDoc('finance', card.id, { status: nextStatus }, false);
+    if (activeBank) {
+      await upsertDoc(
+        'finance',
+        `fin_alr_${Date.now()}_frz`,
+        {
+          kind: 'bank_alert',
+          docId: generateDocId('ALR', activeBank.areaCode || 'CRD'),
+          citizenDocId: card.citizenDocId || activeBank.citizenDocId || '',
+          bankAccountId: activeBank.id,
+          bankDocId: activeBank.docId,
+          branchCode: activeBank.branchCode || 'BR-MC01-MAIN',
+          alertType: 'CardActivity',
+          severity: nextStatus === 'Frozen' ? 'warning' : 'info',
+          title: `Card ${nextStatus}: ${card.cardNetwork} ${card.cardType} •••• ${card.cardLast4}`,
+          message: `Card ${card.docId} is now ${nextStatus}.`,
+          read: false,
+          status: 'Active',
+          madeByMark: operatorSession?.officialMark || card.citizenDocId || 'HOLDER',
+        },
+        true
+      );
+    }
+    notify(`Card ${card.docId} is now ${nextStatus}`, 'info');
+  };
+
+  const handleSaveDebitCardLimit = async (card: FinanceRecord) => {
+    const val = Math.max(50, Number(editingDebitLimitVal) || 50);
+    await upsertDoc('finance', card.id, { cardWithdrawalLimitEmr: val }, false);
+    setEditingDebitLimitCardId('');
+    notify(`Updated ${card.cardNetwork} Debit •••• ${card.cardLast4} withdrawal limit to ${val} EMR`, 'success');
+  };
+
+  // Credit Card Direct Purchase (Pay Later — Visa / Mastercard / RuPay)
+  const executeCreditCardSpend = async (card: FinanceRecord) => {
+    if (!activeBank || cardSpendAmt <= 0 || card.status === 'Frozen') return;
+    const avail = (card.creditLimitEmr ?? 0) - (card.creditUsedEmr ?? 0);
+    if (cardSpendAmt > avail) {
+      notify(`Exceeds available credit (${avail.toLocaleString()} EMR) on ${card.cardNetwork} Credit •••• ${card.cardLast4}.`, 'error');
+      return;
+    }
+    const txId = generateBankTxId('CC', card.cardNetwork || 'CRD');
+    await upsertDoc(
+      'finance',
+      card.id,
+      { creditUsedEmr: Number(((card.creditUsedEmr ?? 0) + cardSpendAmt).toFixed(2)) },
+      false
+    );
+    await upsertDoc(
+      'finance',
+      activeBank.id,
+      {
+        transactions: [
+          {
+            id: `tx_${Date.now()}`,
+            txId,
+            timestamp: nowStr(),
+            type: 'CreditCardSpend',
+            amountEmr: -cardSpendAmt,
+            counterparty: `${card.cardNetwork} Credit •••• ${card.cardLast4}`,
+            note: cardSpendMemo.trim() || `Pay-Later Card Spend (${card.cardNetwork} •••• ${card.cardLast4})`,
+          },
+          ...(activeBank.transactions || []),
+        ].slice(0, 100),
+      },
+      false
+    );
+    await maybeEmitBigPaymentAlert(
+      activeBank,
+      cardSpendAmt,
+      `Big Credit Card Spend (${cardSpendAmt.toLocaleString()} EMR)`,
+      `${txId}: Charged ${cardSpendAmt.toLocaleString()} EMR to ${card.cardNetwork} Credit •••• ${card.cardLast4} (${cardSpendMemo.trim() || 'Pay Later'}).`
+    );
+    setCardSpendTargetId('');
+    setCardSpendMemo('');
+    notify(`${txId}: Charged ${cardSpendAmt} EMR to ${card.cardNetwork} Credit •••• ${card.cardLast4} (Pay Later)`, 'success');
+  };
+
+  const handleCreditCardSpend = async (card: FinanceRecord) => {
+    if (!activeBank || cardSpendAmt <= 0 || card.status === 'Frozen') return;
+    const avail = (card.creditLimitEmr ?? 0) - (card.creditUsedEmr ?? 0);
+    if (cardSpendAmt > avail) {
+      notify(`Exceeds available credit (${avail.toLocaleString()} EMR) on ${card.cardNetwork} Credit •••• ${card.cardLast4}.`, 'error');
+      return;
+    }
+    if (card.cardPinSet && card.cardPinHash) {
+      setPinPrompt({
+        title: `Authorize ${card.cardNetwork} Credit Spend`,
+        subtitle: `Charge ${cardSpendAmt.toLocaleString()} EMR to •••• ${card.cardLast4} (Pay Later)`,
+        pinLabel: 'Card PIN',
+        pinLengthHint: '4 digits',
+        expectedHash: card.cardPinHash,
+        onConfirm: async () => {
+          await executeCreditCardSpend(card);
+        },
+      });
+      return;
+    }
+    await executeCreditCardSpend(card);
+  };
+
+  // Settle Credit Card Bill from Linked Bank Account EMR Balance
+  const handlePayCreditBill = async (card: FinanceRecord) => {
+    if (!activeBank) return;
+    const due = card.creditUsedEmr ?? 0;
+    if (due <= 0) {
+      notify('No balance due on this credit card.', 'info');
+      return;
+    }
+    if ((activeBank.emeraldBalance ?? 0) < due) {
+      notify(`Insufficient EMR balance (${activeBank.emeraldBalance ?? 0} EMR) to pay ${due} EMR bill.`, 'error');
+      return;
+    }
+    const txId = generateBankTxId('CC', 'BILL');
+    await upsertDoc('finance', card.id, { creditUsedEmr: 0 }, false);
+    await upsertDoc(
+      'finance',
+      activeBank.id,
+      {
+        emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) - due).toFixed(2)),
+        transactions: [
+          {
+            id: `tx_${Date.now()}`,
+            txId,
+            timestamp: nowStr(),
+            type: 'CreditCardBill',
+            amountEmr: -due,
+            counterparty: `${card.cardNetwork} Credit •••• ${card.cardLast4}`,
+            note: `Settled ${card.cardNetwork} Credit Card Bill (${card.docId})`,
+          },
+          ...(activeBank.transactions || []),
+        ].slice(0, 100),
+      },
+      false
+    );
+    await maybeEmitBigPaymentAlert(
+      activeBank,
+      due,
+      `Big Credit Bill Payment (${due.toLocaleString()} EMR)`,
+      `${txId}: Paid ${due.toLocaleString()} EMR bill for ${card.cardNetwork} Credit •••• ${card.cardLast4} from ${activeBank.docId}.`
+    );
+    notify(`${txId}: Paid ${due.toLocaleString()} EMR bill for ${card.cardNetwork} Credit •••• ${card.cardLast4}`, 'success');
+  };
+
+  // Send Instant UPI Payment — Supports BOTH Bank Account Balance AND RuPay Credit Card (Pay Later)!
+  const executeUpiPayment = async () => {
     if (!activeBank || upiAmountEmr <= 0 || !resolvedUpiRecipient?.found) return;
     const targetBank = resolvedUpiRecipient.bank;
-    if (targetBank.id === activeBank.id) {
+
+    const usingRuPayCredit = upiSource.startsWith('card:');
+    const ruPayCard = usingRuPayCredit
+      ? citizenRuPayCreditCards.find((c) => c.id === upiSource.slice(5))
+      : undefined;
+
+    if (!usingRuPayCredit && targetBank.id === activeBank.id) {
       notify('Cannot send a UPI payment to the exact same bank account.', 'error');
       return;
     }
-    if ((activeBank.emeraldBalance ?? 0) < upiAmountEmr) {
+
+    if (usingRuPayCredit) {
+      if (!ruPayCard) {
+        notify('Selected RuPay Credit Card is not active.', 'error');
+        return;
+      }
+      const availCredit = (ruPayCard.creditLimitEmr ?? 0) - (ruPayCard.creditUsedEmr ?? 0);
+      if (availCredit < upiAmountEmr) {
+        notify(
+          `Insufficient RuPay Credit limit. Available: ${availCredit.toLocaleString()} EMR.`,
+          'error'
+        );
+        return;
+      }
+    } else if ((activeBank.emeraldBalance ?? 0) < upiAmountEmr) {
       notify('Insufficient Emerald balance in the selected source account.', 'error');
       return;
     }
 
-    const txId = generateBankTxId('UP', 'UPI');
+    const txId = generateBankTxId('UP', usingRuPayCredit ? 'RUPAY' : 'UPI');
     const senderHolder =
       citizens.find((c) => c.docId === activeBank.citizenDocId)?.username ||
       activeBank.citizenDocId ||
@@ -609,28 +1380,80 @@ export function CivicBankView({
         ? resolvedUpiRecipient.matchedHandle
         : `${resolvedUpiRecipient.holderName} (MC Username)`;
 
-    await upsertDoc(
-      'finance',
-      activeBank.id,
-      {
-        emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) - upiAmountEmr).toFixed(2)),
-        transactions: [
-          {
-            id: `tx_${Date.now()}`,
-            txId,
-            timestamp: nowStr(),
-            type: 'UPIPayment',
-            amountEmr: -upiAmountEmr,
-            counterparty: `${resolvedUpiRecipient.holderName} (${targetBank.docId})`,
-            upiId: resolvedUpiRecipient.matchedHandle,
-            note: upiMemo.trim() || `UPI Pay to ${receiverDisplay}`,
-          },
-          ...(activeBank.transactions || []),
-        ].slice(0, 100),
-      },
-      false
-    );
+    if (usingRuPayCredit && ruPayCard) {
+      // Pay via RuPay Credit Card on UPI (Pay Later!)
+      await upsertDoc(
+        'finance',
+        ruPayCard.id,
+        {
+          creditUsedEmr: Number(((ruPayCard.creditUsedEmr ?? 0) + upiAmountEmr).toFixed(2)),
+        },
+        false
+      );
 
+      const cardLinkedBank =
+        bankAccounts.find((b) => b.id === ruPayCard.bankAccountId) || activeBank;
+      await upsertDoc(
+        'finance',
+        cardLinkedBank.id,
+        {
+          transactions: [
+            {
+              id: `tx_${Date.now()}`,
+              txId,
+              timestamp: nowStr(),
+              type: 'CreditCardUPI',
+              amountEmr: -upiAmountEmr,
+              counterparty: `${resolvedUpiRecipient.holderName} (${targetBank.docId})`,
+              upiId: resolvedUpiRecipient.matchedHandle,
+              note:
+                upiMemo.trim() ||
+                `RuPay Credit UPI (•••• ${ruPayCard.cardLast4} · Pay Later) to ${receiverDisplay}`,
+            },
+            ...(cardLinkedBank.transactions || []),
+          ].slice(0, 100),
+        },
+        false
+      );
+
+      await maybeEmitBigPaymentAlert(
+        cardLinkedBank,
+        upiAmountEmr,
+        `Big RuPay Credit UPI Payment (${upiAmountEmr.toLocaleString()} EMR)`,
+        `${txId}: Paid ${upiAmountEmr.toLocaleString()} EMR via RuPay Credit •••• ${ruPayCard.cardLast4} to ${receiverDisplay}.`
+      );
+    } else {
+      await upsertDoc(
+        'finance',
+        activeBank.id,
+        {
+          emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) - upiAmountEmr).toFixed(2)),
+          transactions: [
+            {
+              id: `tx_${Date.now()}`,
+              txId,
+              timestamp: nowStr(),
+              type: 'UPIPayment',
+              amountEmr: -upiAmountEmr,
+              counterparty: `${resolvedUpiRecipient.holderName} (${targetBank.docId})`,
+              upiId: resolvedUpiRecipient.matchedHandle,
+              note: upiMemo.trim() || `UPI Pay to ${receiverDisplay}`,
+            },
+            ...(activeBank.transactions || []),
+          ].slice(0, 100),
+        },
+        false
+      );
+
+      await maybeEmitBigPaymentAlert(
+        activeBank,
+        upiAmountEmr,
+        `Big Outgoing UPI Payment (${upiAmountEmr.toLocaleString()} EMR)`,
+        `${txId}: Sent ${upiAmountEmr.toLocaleString()} EMR from ${activeBank.docId} to ${receiverDisplay}.`
+      );
+    }
+
+    // Credit Recipient Bank Account immediately
     await upsertDoc(
       'finance',
       targetBank.id,
@@ -643,9 +1466,11 @@ export function CivicBankView({
             timestamp: nowStr(),
             type: 'UPIPayment',
             amountEmr: upiAmountEmr,
-            counterparty: `${senderHolder} (${activeBank.docId})`,
+            counterparty: `${senderHolder} (${usingRuPayCredit ? 'RuPay Credit UPI' : activeBank.docId})`,
             upiId: resolvedUpiRecipient.matchedHandle,
-            note: upiMemo.trim() || `UPI Received from ${senderHolder} via ${receiverDisplay}`,
+            note:
+              upiMemo.trim() ||
+              `UPI Received from ${senderHolder}${usingRuPayCredit ? ' (RuPay Credit)' : ''} via ${receiverDisplay}`,
           },
           ...(targetBank.transactions || []),
         ].slice(0, 100),
@@ -653,9 +1478,84 @@ export function CivicBankView({
       false
     );
 
+    await maybeEmitBigPaymentAlert(
+      targetBank,
+      upiAmountEmr,
+      `Big Incoming UPI Payment (${upiAmountEmr.toLocaleString()} EMR)`,
+      `${txId}: Received ${upiAmountEmr.toLocaleString()} EMR into ${targetBank.docId} from ${senderHolder}.`
+    );
+
     setUpiMemo('');
     setUpiTargetInput('');
-    notify(`UPI Payment ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay}`, 'success');
+    notify(
+      usingRuPayCredit
+        ? `RuPay Credit UPI ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay} (Pay Later)`
+        : `UPI Payment ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay}`,
+      'success'
+    );
+  };
+
+  const handleSendUpiPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeBank || upiAmountEmr <= 0 || !resolvedUpiRecipient?.found) return;
+    const targetBank = resolvedUpiRecipient.bank;
+    const usingRuPayCredit = upiSource.startsWith('card:');
+    const ruPayCard = usingRuPayCredit
+      ? citizenRuPayCreditCards.find((c) => c.id === upiSource.slice(5))
+      : undefined;
+
+    if (!usingRuPayCredit && targetBank.id === activeBank.id) {
+      notify('Cannot send a UPI payment to the exact same bank account.', 'error');
+      return;
+    }
+
+    if (usingRuPayCredit) {
+      if (!ruPayCard) {
+        notify('Selected RuPay Credit Card is not active.', 'error');
+        return;
+      }
+      const availCredit = (ruPayCard.creditLimitEmr ?? 0) - (ruPayCard.creditUsedEmr ?? 0);
+      if (availCredit < upiAmountEmr) {
+        notify(`Insufficient RuPay Credit limit. Available: ${availCredit.toLocaleString()} EMR.`, 'error');
+        return;
+      }
+      const requiredHash =
+        ruPayCard.cardPinSet && ruPayCard.cardPinHash
+          ? ruPayCard.cardPinHash
+          : activeBank.upiPinSet && activeBank.upiPinHash
+          ? activeBank.upiPinHash
+          : '';
+      if (requiredHash) {
+        const isCardPin = Boolean(ruPayCard.cardPinSet && ruPayCard.cardPinHash);
+        setPinPrompt({
+          title: 'Authorize RuPay Credit UPI',
+          subtitle: `Pay ${upiAmountEmr.toLocaleString()} EMR to ${resolvedUpiRecipient.holderName} via RuPay •••• ${ruPayCard.cardLast4}`,
+          pinLabel: isCardPin ? 'RuPay Card PIN' : 'UPI PIN',
+          pinLengthHint: isCardPin ? '4 digits' : '4–6 digits',
+          expectedHash: requiredHash,
+          onConfirm: executeUpiPayment,
+        });
+        return;
+      }
+    } else {
+      if ((activeBank.emeraldBalance ?? 0) < upiAmountEmr) {
+        notify('Insufficient Emerald balance in the selected source account.', 'error');
+        return;
+      }
+      if (activeBank.upiPinSet && activeBank.upiPinHash) {
+        setPinPrompt({
+          title: 'Authorize Instant UPI Payment',
+          subtitle: `Send ${upiAmountEmr.toLocaleString()} EMR to ${resolvedUpiRecipient.holderName} (${resolvedUpiRecipient.matchedHandle})`,
+          pinLabel: 'UPI PIN',
+          pinLengthHint: '4–6 digits',
+          expectedHash: activeBank.upiPinHash,
+          onConfirm: executeUpiPayment,
+        });
+        return;
+      }
+    }
+
+    await executeUpiPayment();
   };
 
   const handlePayTax = async (tax: FinanceRecord, currency: 'EMR' | 'MAT') => {
@@ -686,6 +1586,12 @@ export function CivicBankView({
           ].slice(0, 100),
         },
         false
+      );
+      await maybeEmitBigPaymentAlert(
+        bank,
+        emrNeeded,
+        `Big Tax Payment (${emrNeeded.toLocaleString()} EMR)`,
+        `Paid Tax Bill ${tax.docId} (${emrNeeded.toLocaleString()} EMR) from ${bank.docId}.`
       );
     } else if (currency === 'MAT' && bank) {
       if ((bank.matVaultIon ?? 0) < amountIon) {
@@ -750,27 +1656,59 @@ export function CivicBankView({
     ? citizens.find((c) => c.docId === activeBank.citizenDocId)
     : undefined;
 
+  const usernameLim = activeBank?.usernameWithdrawLimitEmr ?? DEFAULT_USERNAME_LIMIT;
+  const appCodeLim = activeBank?.appCodeWithdrawLimitEmr ?? DEFAULT_APP_CODE_LIMIT;
+  const bigAlertLim = activeBank?.bigPaymentAlertEmr ?? DEFAULT_BIG_ALERT_LIMIT;
+  const activeSelectedDebit = activeDebitCards.find((c) => c.id === selectedDebitCardId);
+  const activeDebitLim = activeSelectedDebit?.cardWithdrawalLimitEmr ?? 800;
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-slate-900">
-            Civic Bank (BK), Branches (BR) &amp; UPI Payments
+            Civic Bank (BK), Cards, Limits &amp; UPI
           </h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            In-branch deposits &amp; withdrawals with receipt IDs (DP-/WD-), Savings/Current/Business multi-accounts, and instant UPI payments by handle or MC username.
+            Home-branch account management, Debit/Credit cards (RuPay UPI Credit, Visa, Mastercard), withdrawal verification limits, and instant UPI payments.
           </p>
         </div>
 
         {!scopedCitizenDocId && canUseBank && (
-          <div className="w-full md:w-80">
-            <CitizenCodeInput
-              label="Lookup Citizen Bank Accounts (CZ ID or Username)"
-              value={lookupBankCzId}
-              onChange={(czId) => setLookupBankCzId(czId)}
-              requireAgentAuth={false}
-              placeholder="Type CZ ID or exact MC username..."
-            />
+          <div className="flex flex-wrap items-end gap-3 w-full xl:w-auto">
+            <div className="w-full sm:w-72">
+              <CitizenCodeInput
+                label="Lookup Citizen (CZ ID or Username)"
+                value={lookupBankCzId}
+                onChange={(czId) => setLookupBankCzId(czId)}
+                requireAgentAuth={false}
+                placeholder="Type CZ ID or exact MC username..."
+              />
+            </div>
+            <form onSubmit={handleQuickCardFind} className="w-full sm:w-64">
+              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                Quick Find by Card # / Last 4 / CD-ID
+              </label>
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={quickCardLookup}
+                    onChange={(e) => setQuickCardLookup(e.target.value)}
+                    placeholder="e.g. 6101 or CD-MC01-6101"
+                    autoComplete="off"
+                    className="w-full pl-8 pr-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="px-3 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer shrink-0"
+                >
+                  Find
+                </button>
+              </div>
+            </form>
           </div>
         )}
       </div>
@@ -783,10 +1721,10 @@ export function CivicBankView({
               <Building2 className="w-4 h-4 text-blue-700" />
               <div>
                 <p className="text-xs font-semibold text-slate-900">
-                  Active Bank Branch Counter (Required for Cash Deposits &amp; Withdrawals)
+                  Active Bank Branch Counter (Home-Branch Lock Enforced)
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  Every in-branch deposit gets a unique <span className="font-mono">DP-</span> ID and every withdrawal gets a <span className="font-mono">WD-</span> ID stamped with this branch.
+                  Only workers at an account&apos;s home branch can manage it. Other branches can submit a <strong>Branch Change Request</strong> to the Manager.
                 </p>
               </div>
             </div>
@@ -1003,6 +1941,14 @@ export function CivicBankView({
             {citizenBanks.map((acc) => {
               const selected = activeBank?.id === acc.id;
               const accType = acc.accountType || 'Savings';
+              const accBranchMatches =
+                !isBankTeller ||
+                !activeBranch ||
+                (acc.branchCode || 'BR-MC01-MAIN').toUpperCase() === activeBranchCode;
+              const linkedCardsCount = bankCards.filter(
+                (c) => c.bankAccountId === acc.id || c.bankDocId === acc.docId
+              ).length;
+
               return (
                 <button
                   key={acc.id}
@@ -1023,7 +1969,7 @@ export function CivicBankView({
                         {acc.accountLabel || `${accType} Account`}
                       </p>
                     </div>
-                    {acc.isDefaultUsernameReceive && (
+                    {acc.isDefaultUsernameReceive ? (
                       <span
                         title="Default account when paid by Minecraft username"
                         className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 shrink-0"
@@ -1031,7 +1977,12 @@ export function CivicBankView({
                         <Star className="w-2.5 h-2.5 fill-amber-500 text-amber-600" />
                         <span>Username Pay</span>
                       </span>
-                    )}
+                    ) : isBankTeller && !accBranchMatches ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 shrink-0">
+                        <Lock className="w-2.5 h-2.5" />
+                        <span>Other Branch</span>
+                      </span>
+                    ) : null}
                   </div>
                   <p className="text-xs font-mono font-semibold text-emerald-700 mt-2 tabular-nums">
                     {(acc.emeraldBalance ?? 0).toLocaleString()} EMR
@@ -1040,8 +1991,7 @@ export function CivicBankView({
                     </span>
                   </p>
                   <p className="text-[11px] font-mono text-slate-500 mt-1 truncate">
-                    {acc.branchCode || 'BR-MC01-MAIN'} · {(acc.upiIds || []).length} UPI ID
-                    {(acc.upiIds || []).length === 1 ? '' : 's'}
+                    {acc.branchCode || 'BR-MC01-MAIN'} · {linkedCardsCount} card{linkedCardsCount === 1 ? '' : 's'} · {(acc.upiIds || []).length} UPI
                   </p>
                 </button>
               );
@@ -1074,9 +2024,10 @@ export function CivicBankView({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Account Balances, In-Branch Teller & UPI */}
+          {/* Left Column: Account Details, Home-Branch Counter, Limits, Cards & UPI */}
           {canUseBank && activeBank && (
             <div className="lg:col-span-7 space-y-5">
+              {/* Account Overview & Counter Card */}
               <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100">
                   <div className="flex items-start gap-2.5">
@@ -1094,7 +2045,7 @@ export function CivicBankView({
                           {holderCitizen ? `${holderCitizen.username} (${activeBank.citizenDocId})` : activeBank.citizenDocId}
                         </span>{' '}
                         · Home Branch:{' '}
-                        <span className="font-mono text-slate-700">
+                        <span className="font-mono font-semibold text-slate-900">
                           {activeBank.branchCode || 'BR-MC01-MAIN'}
                         </span>
                       </p>
@@ -1104,24 +2055,47 @@ export function CivicBankView({
                     <span className="text-xs font-mono text-emerald-700 font-medium">
                       1 ION = {emrPerIon} EMR
                     </span>
-                    {!activeBank.isDefaultUsernameReceive ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleSetDefaultUsernameAccount(activeBank)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-md hover:bg-amber-100 cursor-pointer whitespace-nowrap"
-                      >
-                        <Star className="w-3 h-3" />
-                        <span>Receive Username Payments Here</span>
-                      </button>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
-                        <Star className="w-3 h-3 fill-emerald-600 text-emerald-600" />
-                        <span>Default for MC Username Payments</span>
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {!isGovMode && !hideSecuritySection && holderCitizen && (
+                        <button
+                          type="button"
+                          onClick={() => setShowSecurityPanel((v) => !v)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+                        >
+                          <KeyRound className="w-3 h-3" />
+                          <span>{showSecurityPanel ? 'Hide PINs & Auth' : 'PINs & Device Auth'}</span>
+                        </button>
+                      )}
+                      {canEditLimits && (
+                        <button
+                          type="button"
+                          onClick={() => setShowLimitsPanel((v) => !v)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 cursor-pointer whitespace-nowrap"
+                        >
+                          <SlidersHorizontal className="w-3 h-3" />
+                          <span>Limits &amp; Alerts</span>
+                        </button>
+                      )}
+                      {!activeBank.isDefaultUsernameReceive ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleSetDefaultUsernameAccount(activeBank)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-md hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                        >
+                          <Star className="w-3 h-3" />
+                          <span>Username Pay Here</span>
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                          <Star className="w-3 h-3 fill-emerald-600 text-emerald-600" />
+                          <span>Default Username Pay</span>
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
 
+                {/* Balances */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="bg-slate-50 border border-slate-200 rounded-lg p-4">
                     <p className="text-xs text-slate-500">Emerald Banking Balance</p>
@@ -1140,69 +2114,314 @@ export function CivicBankView({
                   </div>
                 </div>
 
-                {/* In-Branch Deposit / Withdraw Counter (Strictly Teller Only) */}
-                {isBankTeller ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-slate-100">
-                    <div className="space-y-2">
+                {/* Compact Active Limits Bar */}
+                <div className="grid grid-cols-3 gap-2 text-[11px] bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 font-mono">
+                  <div>
+                    <span className="block font-sans text-slate-500">Username Limit</span>
+                    <strong className="text-slate-900">{usernameLim.toLocaleString()} EMR</strong>
+                  </div>
+                  <div>
+                    <span className="block font-sans text-slate-500">Bank App Code Limit</span>
+                    <strong className="text-blue-700">{appCodeLim.toLocaleString()} EMR</strong>
+                  </div>
+                  <div>
+                    <span className="block font-sans text-slate-500">Big Payment Alert</span>
+                    <strong className="text-red-700">≥ {bigAlertLim.toLocaleString()} EMR</strong>
+                  </div>
+                </div>
+
+                {/* Collapsible Withdrawal Limits & Big Payment Alert Settings */}
+                {showLimitsPanel && canEditLimits && (
+                  <form
+                    onSubmit={(e) => void handleSaveLimits(e)}
+                    className="bg-blue-50/50 border border-blue-200 rounded-xl p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
                       <p className="text-xs font-semibold text-slate-900">
-                        In-Branch Emerald Counter ({activeBranch?.branchCode || 'Select Branch'})
+                        Configure Withdrawal Limits &amp; Big Payment Alerts ({activeBank.docId})
                       </p>
-                      <div className="flex items-center gap-2">
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-slate-700 mb-1">
+                          Max Withdrawal (Username)
+                        </label>
                         <input
                           type="number"
-                          min={1}
-                          value={emrAmount}
-                          onChange={(e) => setEmrAmount(Number(e.target.value))}
-                          className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
+                          min={0}
+                          value={limitUsernameEmr}
+                          onChange={(e) => setLimitUsernameEmr(Number(e.target.value))}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
                         />
-                        <button
-                          type="button"
-                          onClick={() => void handleEmrMove('deposit')}
-                          className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 cursor-pointer"
-                        >
-                          Deposit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleEmrMove('withdraw')}
-                          className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 cursor-pointer"
-                        >
-                          Withdraw
-                        </button>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-700 mb-1">
+                          Max Withdrawal (Bank App Code)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={limitAppCodeEmr}
+                          onChange={(e) => setLimitAppCodeEmr(Number(e.target.value))}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-700 mb-1">
+                          Big Payment Alert (EMR ≥)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={limitBigAlertEmr}
+                          onChange={(e) => setLimitBigAlertEmr(Number(e.target.value))}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                        />
                       </div>
                     </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowLimitsPanel(false)}
+                        className="px-3 py-1.5 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
+                      >
+                        Save Limits
+                      </button>
+                    </div>
+                  </form>
+                )}
 
-                    <div className="space-y-2">
-                      <p className="text-xs font-semibold text-slate-900">
-                        In-Branch Mat Vault (NET / DIA / GOL / ION)
-                      </p>
-                      <div className="grid grid-cols-4 gap-1.5">
-                        <input type="number" min={0} value={matNet} onChange={(e) => setMatNet(Number(e.target.value))} placeholder="NET" title="Netherite (1000 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
-                        <input type="number" min={0} value={matDia} onChange={(e) => setMatDia(Number(e.target.value))} placeholder="DIA" title="Diamond (100 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
-                        <input type="number" min={0} value={matGol} onChange={(e) => setMatGol(Number(e.target.value))} placeholder="GOL" title="Gold (10 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
-                        <input type="number" min={0} value={matIon} onChange={(e) => setMatIon(Number(e.target.value))} placeholder="ION" title="Iron (1 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
+                {/* STRICT BRANCH OWNERSHIP LOCK OR IN-BRANCH COUNTER */}
+                {isBankTeller ? (
+                  !isAccountAtActiveBranch ? (
+                    <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3">
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                        <div className="text-xs text-amber-950 space-y-1">
+                          <p className="font-semibold">
+                            Branch Ownership Lock — Managed Exclusively by{' '}
+                            <span className="font-mono">{activeBank.branchCode || 'BR-MC01-MAIN'}</span>
+                          </p>
+                          <p className="text-amber-900">
+                            Your active counter is{' '}
+                            <strong className="font-mono">{activeBranch?.branchCode}</strong>. Deposits, withdrawals, currency exchange, and card issuance are blocked here. To move this account to{' '}
+                            <strong className="font-mono">{activeBranch?.branchCode}</strong>, submit a Branch Change Request to the Manager below.
+                          </p>
+                        </div>
                       </div>
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void handleMatVaultMove('deposit')}
-                          className="flex-1 px-2.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 cursor-pointer"
+
+                      {pendingTransferForAccount ? (
+                        <div className="bg-white border border-amber-300 rounded-lg px-3 py-2 text-xs text-amber-900 flex items-center gap-2">
+                          <ArrowRightLeft className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                          <span>
+                            Pending Manager Approval:{' '}
+                            <strong className="font-mono">{pendingTransferForAccount.docId}</strong> ({pendingTransferForAccount.fromBranchCode} → {pendingTransferForAccount.toBranchCode})
+                          </span>
+                        </div>
+                      ) : (
+                        <form
+                          onSubmit={(e) => void handleSendBranchTransferRequest(e)}
+                          className="flex flex-wrap items-center gap-2 pt-1"
                         >
-                          Deposit Mat
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleMatVaultMove('withdraw')}
-                          className="flex-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 cursor-pointer"
-                        >
-                          Withdraw Mat
-                        </button>
+                          <input
+                            type="text"
+                            value={transferReason}
+                            onChange={(e) => setTransferReason(e.target.value)}
+                            placeholder="Reason for branch transfer (optional)..."
+                            className="flex-1 min-w-48 px-3 py-1.5 text-xs bg-white border border-amber-300 rounded-lg"
+                          />
+                          <button
+                            type="submit"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-amber-700 rounded-lg hover:bg-amber-800 cursor-pointer whitespace-nowrap"
+                          >
+                            <ArrowRightLeft className="w-3.5 h-3.5" />
+                            <span>
+                              Request Branch Change → {activeBranch?.branchCode}
+                            </span>
+                          </button>
+                        </form>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-4 pt-3 border-t border-slate-100">
+                      {/* Withdrawal Verification Bar */}
+                      <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                            <ShieldCheck className="w-4 h-4 text-blue-700" />
+                            <span>Withdrawal Verification Method</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setVerifyMethod('username')}
+                              className={`px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer ${
+                                verifyMethod === 'username'
+                                  ? 'bg-slate-900 text-white'
+                                  : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              Username (≤ {usernameLim} EMR)
+                            </button>
+                            <button
+                              type="button"
+                              disabled={activeDebitCards.length === 0}
+                              onClick={() => setVerifyMethod('debit_card')}
+                              className={`px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer disabled:opacity-40 ${
+                                verifyMethod === 'debit_card'
+                                  ? 'bg-emerald-700 text-white'
+                                  : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              Debit Card {activeDebitCards.length > 0 ? `(≤ ${activeDebitLim} EMR)` : '(None)'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setVerifyMethod('app_code')}
+                              className={`px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer ${
+                                verifyMethod === 'app_code'
+                                  ? 'bg-blue-700 text-white'
+                                  : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              Bank App Code (≤ {appCodeLim} EMR)
+                            </button>
+                          </div>
+                        </div>
+
+                        {verifyMethod === 'debit_card' && activeDebitCards.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="text-slate-600">Active Debit Card:</span>
+                            <select
+                              value={selectedDebitCardId}
+                              onChange={(e) => {
+                                setSelectedDebitCardId(e.target.value);
+                                setEnteredDebitCardPin('');
+                              }}
+                              className="px-2.5 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                            >
+                              {activeDebitCards.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.cardNetwork} Debit •••• {c.cardLast4} (Limit {(c.cardWithdrawalLimitEmr ?? 800).toLocaleString()} EMR)
+                                  {c.cardPinSet ? ' · PIN Req' : ''}
+                                </option>
+                              ))}
+                            </select>
+                            {activeSelectedDebit?.cardPinSet && activeSelectedDebit?.cardPinHash && (
+                              <input
+                                type="password"
+                                inputMode="numeric"
+                                maxLength={4}
+                                value={enteredDebitCardPin}
+                                onChange={(e) =>
+                                  setEnteredDebitCardPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+                                }
+                                placeholder="4-digit Card PIN"
+                                autoComplete="off"
+                                className="w-36 px-2.5 py-1 text-xs font-mono tracking-widest bg-white border border-emerald-400 rounded-md"
+                              />
+                            )}
+                          </div>
+                        )}
+
+                        {verifyMethod === 'app_code' && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleSendWithdrawalCode(emrAmount)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 cursor-pointer whitespace-nowrap"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                              <span>Send 6-Digit Code to Citizen Bank App</span>
+                            </button>
+                            <input
+                              type="text"
+                              maxLength={6}
+                              value={enteredAppCode}
+                              onChange={(e) => setEnteredAppCode(e.target.value.replace(/\D/g, ''))}
+                              placeholder="Enter 6-digit code..."
+                              autoComplete="off"
+                              className="w-44 px-2.5 py-1.5 text-xs font-mono tracking-widest bg-white border border-blue-300 rounded-md"
+                            />
+                            {pendingOtpsForAccount.length > 0 && (
+                              <span className="text-[11px] font-mono text-blue-700">
+                                {pendingOtpsForAccount.length} active code{pendingOtpsForAccount.length === 1 ? '' : 's'} waiting
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Deposit / Withdraw Controls */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="space-y-2">
+                          <p className="text-xs font-semibold text-slate-900">
+                            In-Branch Emerald Counter ({activeBranch?.branchCode})
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="number"
+                              min={1}
+                              value={emrAmount}
+                              onChange={(e) => setEmrAmount(Number(e.target.value))}
+                              className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleEmrMove('deposit')}
+                              className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 cursor-pointer"
+                            >
+                              Deposit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleEmrMove('withdraw')}
+                              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 cursor-pointer"
+                            >
+                              Withdraw
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <p className="text-xs font-semibold text-slate-900">
+                            In-Branch Mat Vault (NET / DIA / GOL / ION)
+                          </p>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            <input type="number" min={0} value={matNet} onChange={(e) => setMatNet(Number(e.target.value))} placeholder="NET" title="Netherite (1000 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
+                            <input type="number" min={0} value={matDia} onChange={(e) => setMatDia(Number(e.target.value))} placeholder="DIA" title="Diamond (100 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
+                            <input type="number" min={0} value={matGol} onChange={(e) => setMatGol(Number(e.target.value))} placeholder="GOL" title="Gold (10 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
+                            <input type="number" min={0} value={matIon} onChange={(e) => setMatIon(Number(e.target.value))} placeholder="ION" title="Iron (1 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
+                          </div>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleMatVaultMove('deposit')}
+                              className="flex-1 px-2.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 cursor-pointer"
+                            >
+                              Deposit Mat
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleMatVaultMove('withdraw')}
+                              className="flex-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 cursor-pointer"
+                            >
+                              Withdraw Mat
+                            </button>
+                          </div>
+                        </div>
                       </div>
                     </div>
-                  </div>
+                  )
                 ) : (
                   <div className="pt-3 border-t border-slate-100 text-xs text-slate-600 bg-slate-50 rounded-lg p-3">
-                    <strong>In-Branch Deposits &amp; Withdrawals Only:</strong> To deposit or withdraw Emeralds/Mat currency, visit any official <strong>Civic Bank Branch</strong> counter — each deposit (<span className="font-mono">DP-</span>) and withdrawal (<span className="font-mono">WD-</span>) receives a unique receipt ID. You can send instant <strong>UPI Payments</strong> and manage your <strong>UPI IDs</strong> below.
+                    <strong>Home Branch Managed ({activeBank.branchCode || 'BR-MC01-MAIN'}):</strong> Visit your home branch for deposits/withdrawals. For withdrawals above <strong>{usernameLim} EMR</strong>, use an active Debit Card or read your 6-digit code in <strong>Requests &amp; Alerts</strong>. To change branches, visit the new branch to send a request to the Manager.
                   </div>
                 )}
 
@@ -1213,20 +2432,369 @@ export function CivicBankView({
                 />
               </div>
 
-              {/* UPI Instant Payment + UPI Handle Manager (Available to Citizens & Bank Tellers!) */}
+              {/* DEBIT & CREDIT CARDS PANEL (RuPay / Visa / Mastercard) */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CreditCard className="w-4 h-4 text-blue-700" />
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        Debit &amp; Credit Cards ({activeBankCards.length})
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        RuPay Credit supports UPI Pay-Later · Debit cards provide quick account lookup &amp; separate withdrawal limits.
+                      </p>
+                    </div>
+                  </div>
+                  {isBankTeller && isAccountAtActiveBranch && (
+                    <button
+                      type="button"
+                      onClick={() => setShowIssueCard((v) => !v)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{showIssueCard ? 'Cancel' : 'Issue Card'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {showIssueCard && isBankTeller && isAccountAtActiveBranch && (
+                  <form
+                    onSubmit={(e) => void handleIssueCard(e)}
+                    className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3.5 items-end"
+                  >
+                    <div>
+                      <label className="block text-[11px] text-slate-600 mb-1">Card Type</label>
+                      <select
+                        value={newCardType}
+                        onChange={(e) => setNewCardType(e.target.value as CardType)}
+                        className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                      >
+                        <option value="Debit">Debit Card</option>
+                        <option value="Credit">Credit Card (Pay Later)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-600 mb-1">Card Network</label>
+                      <select
+                        value={newCardNetwork}
+                        onChange={(e) => setNewCardNetwork(e.target.value as CardNetwork)}
+                        className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                      >
+                        {CARD_NETWORKS.map((net) => (
+                          <option key={net} value={net}>
+                            {net}
+                            {newCardType === 'Credit' && net === 'RuPay' ? ' (UPI Pay Later)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-600 mb-1">
+                        {newCardType === 'Debit' ? 'Card Withdraw Limit (EMR)' : 'Credit Limit (EMR)'}
+                      </label>
+                      <input
+                        type="number"
+                        min={50}
+                        value={newCardType === 'Debit' ? newCardDebitLimit : newCardCreditLimit}
+                        onChange={(e) =>
+                          newCardType === 'Debit'
+                            ? setNewCardDebitLimit(Number(e.target.value))
+                            : setNewCardCreditLimit(Number(e.target.value))
+                        }
+                        className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      className="px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      Issue {newCardNetwork} {newCardType}
+                    </button>
+                  </form>
+                )}
+
+                {activeBankCards.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-3 text-center">
+                    No Debit or Credit cards linked to {activeBank.docId} yet.
+                    {isBankTeller && isAccountAtActiveBranch
+                      ? ' Click "Issue Card" to issue a RuPay, Visa, or Mastercard.'
+                      : ' Visit your home branch to issue a RuPay, Visa, or Mastercard.'}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {activeBankCards.map((card) => {
+                      const isCredit = card.cardType === 'Credit';
+                      const isFrozen = card.status === 'Frozen';
+                      const isRuPayUpi = isCredit && card.cardNetwork === 'RuPay' && card.upiCreditEnabled !== false;
+                      const creditUsed = card.creditUsedEmr ?? 0;
+                      const creditLimit = card.creditLimitEmr ?? 1000;
+                      const creditAvail = Math.max(0, creditLimit - creditUsed);
+
+                      return (
+                        <div
+                          key={card.id}
+                          className={`border rounded-xl p-4 space-y-3 ${
+                            isFrozen
+                              ? 'bg-slate-100/80 border-slate-300 opacity-80'
+                              : isCredit
+                              ? 'bg-slate-900 text-white border-slate-800'
+                              : 'bg-slate-50 border-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`text-xs font-bold tracking-wide ${
+                                    isCredit && !isFrozen ? 'text-white' : 'text-slate-900'
+                                  }`}
+                                >
+                                  {card.cardNetwork} {card.cardType}
+                                </span>
+                                {isRuPayUpi && (
+                                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+                                    UPI Pay Later
+                                  </span>
+                                )}
+                                {isFrozen && (
+                                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-red-100 text-red-700">
+                                    FROZEN
+                                  </span>
+                                )}
+                                {card.cardPinSet && (
+                                  <span
+                                    className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                                      isCredit && !isFrozen
+                                        ? 'bg-white/15 text-slate-200'
+                                        : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                    }`}
+                                  >
+                                    PIN Set
+                                  </span>
+                                )}
+                              </div>
+                              <p
+                                className={`text-[11px] font-mono mt-0.5 ${
+                                  isCredit && !isFrozen ? 'text-slate-400' : 'text-slate-500'
+                                }`}
+                              >
+                                {card.docId} · Exp {card.cardExpiry || '12/30'}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(card.cardNumber || card.docId);
+                                notify(`Copied card number ${card.cardNumber || card.docId}`, 'info');
+                              }}
+                              className={`p-1.5 rounded-md cursor-pointer ${
+                                isCredit && !isFrozen
+                                  ? 'text-slate-300 hover:bg-slate-800'
+                                  : 'text-slate-500 hover:bg-slate-200'
+                              }`}
+                              title="Copy card number"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <p
+                            className={`text-sm font-mono font-semibold tracking-wider tabular-nums ${
+                              isCredit && !isFrozen ? 'text-white' : 'text-slate-900'
+                            }`}
+                          >
+                            {card.cardNumber || `•••• •••• •••• ${card.cardLast4}`}
+                          </p>
+
+                          {isCredit ? (
+                            <div className="space-y-1.5 text-xs">
+                              <div className="flex items-center justify-between font-mono tabular-nums">
+                                <span className={isFrozen ? 'text-slate-600' : 'text-slate-300'}>
+                                  Used: <strong>{creditUsed.toLocaleString()} EMR</strong>
+                                </span>
+                                <span className={isFrozen ? 'text-slate-600' : 'text-emerald-300'}>
+                                  Avail: <strong>{creditAvail.toLocaleString()} EMR</strong>
+                                </span>
+                              </div>
+                              <p className={`text-[11px] ${isFrozen ? 'text-slate-500' : 'text-slate-400'}`}>
+                                Total Credit Limit: {creditLimit.toLocaleString()} EMR
+                                {card.cardNetwork !== 'RuPay' ? ' · Card Pay-Later (Non-UPI)' : ''}
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="text-xs space-y-1">
+                              {editingDebitLimitCardId === card.id ? (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="number"
+                                    min={50}
+                                    value={editingDebitLimitVal}
+                                    onChange={(e) => setEditingDebitLimitVal(Number(e.target.value))}
+                                    className="w-24 px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSaveDebitCardLimit(card)}
+                                    className="px-2 py-1 text-[11px] font-medium text-white bg-blue-700 rounded cursor-pointer"
+                                  >
+                                    Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingDebitLimitCardId('')}
+                                    className="px-2 py-1 text-[11px] text-slate-600 cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <p className="font-mono text-slate-700">
+                                  Debit Withdraw Limit:{' '}
+                                  <strong className="text-emerald-700">
+                                    {(card.cardWithdrawalLimitEmr ?? 800).toLocaleString()} EMR
+                                  </strong>
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Credit Card Quick Pay-Later Spend Inline Box */}
+                          {isCredit && cardSpendTargetId === card.id && !isFrozen && (
+                            <div className="bg-slate-800 border border-slate-700 rounded-lg p-2.5 space-y-2">
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={cardSpendAmt}
+                                  onChange={(e) => setCardSpendAmt(Number(e.target.value))}
+                                  placeholder="EMR"
+                                  className="px-2 py-1 text-xs font-mono bg-slate-900 text-white border border-slate-600 rounded"
+                                />
+                                <input
+                                  type="text"
+                                  value={cardSpendMemo}
+                                  onChange={(e) => setCardSpendMemo(e.target.value)}
+                                  placeholder="Merchant / Memo"
+                                  className="px-2 py-1 text-xs bg-slate-900 text-white border border-slate-600 rounded"
+                                />
+                              </div>
+                              <div className="flex justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setCardSpendTargetId('')}
+                                  className="px-2 py-1 text-[11px] text-slate-300 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCreditCardSpend(card)}
+                                  className="px-2.5 py-1 text-[11px] font-medium text-white bg-emerald-600 rounded hover:bg-emerald-700 cursor-pointer"
+                                >
+                                  Charge Card
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Card Action Buttons */}
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            {isCredit && !isFrozen && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setCardSpendTargetId(cardSpendTargetId === card.id ? '' : card.id)}
+                                  className="px-2.5 py-1 text-[11px] font-medium bg-white/10 text-white border border-white/20 rounded-md hover:bg-white/20 cursor-pointer"
+                                >
+                                  Pay Later Spend
+                                </button>
+                                {creditUsed > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handlePayCreditBill(card)}
+                                    className="px-2.5 py-1 text-[11px] font-medium bg-emerald-600 text-white rounded-md hover:bg-emerald-700 cursor-pointer"
+                                  >
+                                    Pay Bill ({creditUsed} EMR)
+                                  </button>
+                                )}
+                              </>
+                            )}
+                            {!isCredit && canEditLimits && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingDebitLimitCardId(card.id);
+                                  setEditingDebitLimitVal(card.cardWithdrawalLimitEmr ?? 800);
+                                }}
+                                className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                              >
+                                Edit Limit
+                              </button>
+                            )}
+                            {canEditLimits && (
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleFreezeCard(card)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer ${
+                                  isCredit && !isFrozen
+                                    ? 'bg-white/10 text-slate-200 border border-white/20 hover:bg-white/20'
+                                    : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-100'
+                                }`}
+                              >
+                                <Snowflake className="w-3 h-3" />
+                                <span>{isFrozen ? 'Unfreeze' : 'Freeze'}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* UPI Instant Payment (with RuPay Credit Card option!) + UPI Handle Manager */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                {/* Send UPI Payment (by UPI ID or MC Username) */}
                 <form
                   onSubmit={(e) => void handleSendUpiPayment(e)}
                   className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
                 >
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
                     <Send className="w-4 h-4 text-emerald-700" />
-                    <span>Instant UPI Pay (UPI ID or MC Username)</span>
+                    <span>Instant UPI Pay (Bank or RuPay Credit)</span>
                   </div>
                   <p className="text-[11px] text-slate-500">
-                    Pay using any <span className="font-mono">name@provider</span> UPI ID or type a player&apos;s Minecraft username to send straight to their chosen receiving account.
+                    Pay using any <span className="font-mono">name@provider</span> or MC username. Active <strong>RuPay Credit Cards</strong> can pay on UPI now and settle later!
                   </p>
+
+                  {/* Payment Source Selector: Bank Balance vs RuPay Credit Card */}
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      Pay From Source
+                    </label>
+                    <select
+                      value={upiSource}
+                      onChange={(e) => setUpiSource(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                    >
+                      <option value="bank">
+                        Bank Balance — {activeBank.docId} ({(activeBank.emeraldBalance ?? 0).toLocaleString()} EMR)
+                      </option>
+                      {citizenRuPayCreditCards.map((cc) => {
+                        const avail = Math.max(
+                          0,
+                          (cc.creditLimitEmr ?? 0) - (cc.creditUsedEmr ?? 0)
+                        );
+                        return (
+                          <option key={cc.id} value={`card:${cc.id}`}>
+                            RuPay Credit •••• {cc.cardLast4} — Pay Later ({avail.toLocaleString()} EMR avail)
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
                   <div>
                     <label className="block text-[11px] font-medium text-slate-700 mb-1">
                       Recipient UPI ID or MC Username
@@ -1292,7 +2860,9 @@ export function CivicBankView({
                     disabled={!resolvedUpiRecipient?.found || upiAmountEmr <= 0}
                     className="w-full py-2 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-40 cursor-pointer"
                   >
-                    Send {upiAmountEmr > 0 ? `${upiAmountEmr} EMR` : ''} via UPI
+                    {upiSource.startsWith('card:')
+                      ? `Pay ${upiAmountEmr > 0 ? `${upiAmountEmr} EMR` : ''} via RuPay Credit UPI (Pay Later)`
+                      : `Send ${upiAmountEmr > 0 ? `${upiAmountEmr} EMR` : ''} via UPI`}
                   </button>
                 </form>
 
@@ -1386,8 +2956,8 @@ export function CivicBankView({
                 </div>
               </div>
 
-              {/* In-Branch Currency Exchange (Teller Mode Only) */}
-              {isBankTeller && (
+              {/* In-Branch Currency Exchange (Home Branch Teller Mode Only) */}
+              {isBankTeller && isAccountAtActiveBranch && (
                 <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
                     <ArrowLeftRight className="w-4 h-4 text-blue-700" />
@@ -1425,7 +2995,7 @@ export function CivicBankView({
             </div>
           )}
 
-          {/* Right Column: Bank Ledger (with DP-/WD-/UP- IDs) & Tax Bills */}
+          {/* Right Column: Bank Ledger (DP-/WD-/UP-/CC-/BTR-) & Tax Bills */}
           <div className={`${canUseBank && activeBank ? 'lg:col-span-5' : 'lg:col-span-12'} space-y-5`}>
             {canUseBank && activeBank && (
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
@@ -1436,13 +3006,13 @@ export function CivicBankView({
                   <FindBar
                     value={bankTxFind}
                     onChange={setBankTxFind}
-                    placeholder="Find by DP-/WD-/UP- ID, branch, UPI handle, memo, or date..."
+                    placeholder="Find by DP-/WD-/UP-/CC- ID, branch, UPI handle, memo, or date..."
                     matchCount={filteredBankTxs.length}
                     totalCount={(activeBank.transactions || []).length}
                     compact
                   />
                 )}
-                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
                   {filteredBankTxs.length === 0 ? (
                     <p className="text-xs text-slate-400 py-4 text-center">
                       {(activeBank.transactions || []).length === 0
@@ -1497,125 +3067,161 @@ export function CivicBankView({
 
             {/* Tax Bills (Hidden for Bank-Only Branch Tellers) */}
             {(!isGovMode || hasTool('taxes')) && (
-            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-              <div className="flex items-center gap-2">
-                <Receipt className="w-4 h-4 text-blue-700" />
-                <h3 className="text-sm font-semibold text-slate-900">Tax Assessments (TX)</h3>
-              </div>
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <div className="flex items-center gap-2">
+                  <Receipt className="w-4 h-4 text-blue-700" />
+                  <h3 className="text-sm font-semibold text-slate-900">Tax Assessments (TX)</h3>
+                </div>
 
-              {canIssueTaxes && (
-                <form
-                  onSubmit={(e) => void handleIssueTax(e)}
-                  className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5"
-                >
-                  <CitizenCodeInput
-                    label="Taxpayer CZ ID or Username"
-                    value={taxCitizenDocId}
-                    onChange={(czId) => setTaxCitizenDocId(czId)}
-                    requireAgentAuth={false}
-                    placeholder="Type taxpayer CZ ID or exact username"
-                  />
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={taxCategory}
-                      onChange={(e) => setTaxCategory(e.target.value as 'Land' | 'Civic' | 'Transit')}
-                      className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                    >
-                      <option value="Land">Land Tax</option>
-                      <option value="Civic">Civic Tax</option>
-                      <option value="Transit">Transit Tax</option>
-                    </select>
-                    <input
-                      type="number"
-                      min={1}
-                      value={taxAmountIon}
-                      onChange={(e) => setTaxAmountIon(Number(e.target.value))}
-                      className="w-24 px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                {canIssueTaxes && (
+                  <form
+                    onSubmit={(e) => void handleIssueTax(e)}
+                    className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5"
+                  >
+                    <CitizenCodeInput
+                      label="Taxpayer CZ ID or Username"
+                      value={taxCitizenDocId}
+                      onChange={(czId) => setTaxCitizenDocId(czId)}
+                      requireAgentAuth={false}
+                      placeholder="Type taxpayer CZ ID or exact username"
                     />
-                    <button
-                      type="button"
-                      onClick={autoCalcLandTax}
-                      disabled={!taxCitizenDocId}
-                      className="px-2.5 py-1.5 text-xs text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-40 cursor-pointer whitespace-nowrap"
-                    >
-                      10% Plots
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={!taxCitizenDocId}
-                      className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
-                    >
-                      Issue TX
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              <FindBar
-                value={taxFind}
-                onChange={setTaxFind}
-                placeholder="Find tax bills by TX ID, CZ ID, plot ID, category, or status..."
-                matchCount={filteredTaxes.length}
-                totalCount={visibleTaxes.length}
-                compact
-              />
-
-              <div className="space-y-3">
-                {filteredTaxes.length === 0 ? (
-                  <p className="text-xs text-slate-400 text-center py-4">
-                    {visibleTaxes.length === 0
-                      ? 'No tax bills on record.'
-                      : 'No tax bills match your search.'}
-                  </p>
-                ) : (
-                  filteredTaxes.map((t) => (
-                    <div key={t.id} className="border border-slate-200 rounded-lg p-3.5">
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <p className="text-xs font-mono font-semibold text-slate-900">
-                            {t.docId} · {t.category} Tax
-                          </p>
-                          <p className="text-xs text-slate-500 mt-0.5">
-                            Citizen {t.citizenDocId}
-                            {t.linkedPlotDocId ? ` · Plot ${t.linkedPlotDocId}` : ''} ·{' '}
-                            <strong className={t.status === 'Paid' ? 'text-emerald-700' : 'text-amber-700'}>
-                              {t.status}
-                            </strong>
-                          </p>
-                        </div>
-                        <DualCurrencyDisplay compact ion={t.amountIon ?? 0} emrPerIon={emrPerIon} />
-                      </div>
-                      {!readOnly && t.status !== 'Paid' && (
-                        <div className="flex items-center gap-2 mt-3">
-                          <button
-                            type="button"
-                            onClick={() => void handlePayTax(t, 'EMR')}
-                            className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 cursor-pointer"
-                          >
-                            Pay via Bank EMR
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handlePayTax(t, 'MAT')}
-                            className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 cursor-pointer"
-                          >
-                            Pay via Mat Vault
-                          </button>
-                        </div>
-                      )}
-                      <ProvenanceStamp
-                        madeByMark={t.madeByMark}
-                        approvedByMark={t.approvedByMark}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={taxCategory}
+                        onChange={(e) => setTaxCategory(e.target.value as 'Land' | 'Civic' | 'Transit')}
+                        className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                      >
+                        <option value="Land">Land Tax</option>
+                        <option value="Civic">Civic Tax</option>
+                        <option value="Transit">Transit Tax</option>
+                      </select>
+                      <input
+                        type="number"
+                        min={1}
+                        value={taxAmountIon}
+                        onChange={(e) => setTaxAmountIon(Number(e.target.value))}
+                        className="w-24 px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
                       />
+                      <button
+                        type="button"
+                        onClick={autoCalcLandTax}
+                        disabled={!taxCitizenDocId}
+                        className="px-2.5 py-1.5 text-xs text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                      >
+                        10% Plots
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={!taxCitizenDocId}
+                        className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                      >
+                        Issue TX
+                      </button>
                     </div>
-                  ))
+                  </form>
                 )}
+
+                <FindBar
+                  value={taxFind}
+                  onChange={setTaxFind}
+                  placeholder="Find tax bills by TX ID, CZ ID, plot ID, category, or status..."
+                  matchCount={filteredTaxes.length}
+                  totalCount={visibleTaxes.length}
+                  compact
+                />
+
+                <div className="space-y-3">
+                  {filteredTaxes.length === 0 ? (
+                    <p className="text-xs text-slate-400 text-center py-4">
+                      {visibleTaxes.length === 0
+                        ? 'No tax bills on record.'
+                        : 'No tax bills match your search.'}
+                    </p>
+                  ) : (
+                    filteredTaxes.map((t) => (
+                      <div key={t.id} className="border border-slate-200 rounded-lg p-3.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <p className="text-xs font-mono font-semibold text-slate-900">
+                              {t.docId} · {t.category} Tax
+                            </p>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                              Citizen {t.citizenDocId}
+                              {t.linkedPlotDocId ? ` · Plot ${t.linkedPlotDocId}` : ''} ·{' '}
+                              <strong className={t.status === 'Paid' ? 'text-emerald-700' : 'text-amber-700'}>
+                                {t.status}
+                              </strong>
+                            </p>
+                          </div>
+                          <DualCurrencyDisplay compact ion={t.amountIon ?? 0} emrPerIon={emrPerIon} />
+                        </div>
+                        {!readOnly && t.status !== 'Paid' && (
+                          <div className="flex items-center gap-2 mt-3">
+                            <button
+                              type="button"
+                              onClick={() => void handlePayTax(t, 'EMR')}
+                              className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 cursor-pointer"
+                            >
+                              Pay via Bank EMR
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handlePayTax(t, 'MAT')}
+                              className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 cursor-pointer"
+                            >
+                              Pay via Mat Vault
+                            </button>
+                          </div>
+                        )}
+                        <ProvenanceStamp
+                          madeByMark={t.madeByMark}
+                          approvedByMark={t.approvedByMark}
+                        />
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
-            </div>
             )}
           </div>
         </div>
       )}
+
+      {/* Collapsible Bank PIN, UPI PIN, Card PIN & Device Auth Panel (Citizen Portal Mode) */}
+      {!isGovMode && !hideSecuritySection && showSecurityPanel && holderCitizen && (
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-5">
+          <BankSecurityPinsPanel
+            citizen={holderCitizen}
+            citizenBanks={citizenBanks}
+            citizenCards={bankCards.filter((c) => c.citizenDocId === holderCitizen.docId)}
+            compact
+          />
+        </div>
+      )}
+
+      {/* Masked PIN & Device Auth Verification Modal */}
+      <PinPromptModal
+        open={Boolean(pinPrompt)}
+        title={pinPrompt?.title || 'Verify PIN'}
+        subtitle={pinPrompt?.subtitle || ''}
+        pinLabel={pinPrompt?.pinLabel}
+        pinLengthHint={pinPrompt?.pinLengthHint}
+        citizenDocId={holderCitizen?.docId}
+        allowDeviceAuth={Boolean(holderCitizen?.deviceAuthEnabled)}
+        onVerifyPin={async (entered) => {
+          if (!pinPrompt) return { ok: false, error: 'Verification cancelled.' };
+          const ok = await verifySecret(entered, pinPrompt.expectedHash);
+          return ok
+            ? { ok: true }
+            : { ok: false, error: `Incorrect ${pinPrompt.pinLabel}. Try again.` };
+        }}
+        onVerified={() => {
+          const action = pinPrompt?.onConfirm;
+          setPinPrompt(null);
+          if (action) void action();
+        }}
+        onCancel={() => setPinPrompt(null)}
+      />
     </div>
   );
 }

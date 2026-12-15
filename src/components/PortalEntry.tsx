@@ -3,15 +3,23 @@ import {
   ArrowRight,
   Building2,
   Database,
+  Download,
   Eye,
   EyeOff,
   KeyRound,
+  Landmark,
   Lock,
   LogOut,
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
+import {
+  getCurrentAppMode,
+  INSTALLABLE_APPS,
+  navigateToAppMode,
+} from '../hooks/usePWAInstall';
+import { InstallAppsModal, PWAInstallButton } from './InstallAppsHub';
 
 export function PortalEntry() {
   const {
@@ -32,7 +40,11 @@ export function PortalEntry() {
     seedStarterWorld,
   } = useCivic();
 
-  const [mode, setMode] = useState<'citizen' | 'gov'>('citizen');
+  const appMode = getCurrentAppMode();
+  const [mode, setMode] = useState<'citizen' | 'gov'>(() =>
+    appMode === 'worker' ? 'gov' : 'citizen'
+  );
+  const [showInstallHub, setShowInstallHub] = useState(false);
   const [czIdentifier, setCzIdentifier] = useState('');
   const [czSecret, setCzSecret] = useState('');
   const [showCzSecret, setShowCzSecret] = useState(false);
@@ -168,23 +180,37 @@ export function PortalEntry() {
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
-      <header className="bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between gap-8">
-        <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-          {registry?.name || 'Federal Civic Registry'}
-        </span>
-        <div className="flex items-center gap-4 text-xs text-slate-600 shrink-0">
-          <span className="hidden sm:inline truncate max-w-[200px]">{user.email}</span>
+      <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3 pt-safe">
+        <div className="flex items-center gap-2.5 min-w-0">
+          {appMode !== 'hub' && (
+            <img
+              src={INSTALLABLE_APPS[appMode].icon192}
+              alt={INSTALLABLE_APPS[appMode].shortName}
+              className="w-7 h-7 rounded-lg border border-slate-200 shrink-0"
+            />
+          )}
+          <span className="font-display text-base sm:text-lg font-bold tracking-tight text-slate-900 truncate">
+            {appMode === 'bank'
+              ? 'Civic Bank & UPI'
+              : appMode === 'worker'
+              ? 'Gov Worker Terminal'
+              : registry?.name || 'Federal Civic Registry'}
+          </span>
+        </div>
+        <div className="flex items-center gap-2.5 sm:gap-4 text-xs text-slate-600 shrink-0">
+          <PWAInstallButton compact />
+          <span className="hidden md:inline truncate max-w-[180px]">{user.email}</span>
           <button
             onClick={() => void signOutGoogle()}
             className="inline-flex items-center gap-1.5 text-slate-600 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>Disconnect</span>
+            <span className="hidden sm:inline">Disconnect</span>
           </button>
         </div>
       </header>
 
-      <main className="flex-1 flex flex-col items-center justify-center p-6">
+      <main className="flex-1 flex flex-col items-center justify-center p-4 sm:p-6 pb-safe">
         <div className="w-full max-w-lg space-y-5">
           {/* Empty-world one-click starter seed (Owner only) */}
           {citizens.length === 0 && isRegistryOwner && (
@@ -210,17 +236,31 @@ export function PortalEntry() {
 
           {mode === 'citizen' ? (
             <>
-              {/* Primary Card: Sign in to CZ */}
-              <div className="bg-white border border-slate-200 rounded-xl p-8">
-                <div className="flex items-center gap-2 text-xs font-mono text-blue-700 mb-2">
-                  <UserCheck className="w-4 h-4" />
-                  <span>Citizen Portal · CZ Dossier &amp; UPI Pay</span>
+              {/* Primary Card: Sign in to CZ / Civic Bank */}
+              <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
+                <div
+                  className={`flex items-center gap-2 text-xs font-mono mb-2 ${
+                    appMode === 'bank' ? 'text-emerald-700' : 'text-blue-700'
+                  }`}
+                >
+                  {appMode === 'bank' ? (
+                    <Landmark className="w-4 h-4" />
+                  ) : (
+                    <UserCheck className="w-4 h-4" />
+                  )}
+                  <span>
+                    {appMode === 'bank'
+                      ? 'Civic Bank App · Bank PIN, UPI PIN, Cards & Device Auth'
+                      : 'Citizen Portal · CZ Dossier & UPI Pay'}
+                  </span>
                 </div>
-                <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
-                  Sign in to your CZ
+                <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+                  {appMode === 'bank' ? 'Sign in to Civic Bank' : 'Sign in to your CZ'}
                 </h1>
                 <p className="text-sm text-slate-600 mt-1.5 mb-6">
-                  First-time citizens sign in using the Setup Code given by a CZ Maker, then create a private password only you know.
+                  {appMode === 'bank'
+                    ? 'Sign in with your Citizen ID (CZ) or Minecraft username to open your standalone Civic Bank & UPI app with Bank PIN and Device Auth.'
+                    : 'First-time citizens sign in using the Setup Code given by a CZ Maker, then create a private password only you know.'}
                 </p>
 
                 <form onSubmit={(e) => void handleCitizenSubmit(e)} className="space-y-4">
@@ -270,9 +310,19 @@ export function PortalEntry() {
                   <button
                     type="submit"
                     disabled={czBusy}
-                    className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 transition-colors cursor-pointer"
+                    className={`w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white rounded-lg disabled:opacity-60 transition-colors cursor-pointer ${
+                      appMode === 'bank'
+                        ? 'bg-emerald-700 hover:bg-emerald-800'
+                        : 'bg-blue-700 hover:bg-blue-800'
+                    }`}
                   >
-                    <span>{czBusy ? 'Verifying...' : 'Sign in to CZ'}</span>
+                    <span>
+                      {czBusy
+                        ? 'Verifying...'
+                        : appMode === 'bank'
+                        ? 'Open Civic Bank App'
+                        : 'Sign in to CZ'}
+                    </span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </form>
@@ -497,8 +547,59 @@ export function PortalEntry() {
               )}
             </div>
           )}
+
+          {/* Installable Standalone Apps Bar (PC & Mobile) */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-slate-900">
+                  Install as Dedicated Apps (PC &amp; Mobile)
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Launch or install Civic Bank, CZ Portal, and Gov Worker separately on your home screen or desktop.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInstallHub(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Install Guide</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {(['bank', 'cz', 'worker'] as const).map((key) => {
+                const cfg = INSTALLABLE_APPS[key];
+                const active = appMode === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => navigateToAppMode(key)}
+                    className={`flex flex-col items-center gap-1.5 p-2.5 rounded-xl border text-center transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'
+                    }`}
+                  >
+                    <img
+                      src={cfg.icon192}
+                      alt={cfg.shortName}
+                      className="w-8 h-8 rounded-lg"
+                    />
+                    <span className="text-[11px] font-semibold leading-tight">
+                      {cfg.shortName}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </main>
+
+      <InstallAppsModal open={showInstallHub} onClose={() => setShowInstallHub(false)} />
     </div>
   );
 }

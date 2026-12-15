@@ -65,7 +65,7 @@ export function isFieldCheckerRank(rank?: string): boolean {
 }
 
 export function isBankBranchRank(rank?: string): boolean {
-  return rank === 'Bank Branch Teller';
+  return rank === 'Bank Branch Teller' || rank === 'Bank Branch Manager';
 }
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
@@ -86,6 +86,22 @@ function resolveRoleForWorker(
   }
   if (worker.rank === 'Official Gov') {
     return allRoles.find((r) => r.id === 'role_official_gov') || DEFAULT_ROLES[0];
+  }
+  if (worker.rank === 'Bank Branch Manager') {
+    return {
+      id: `dynamic_bank_mgr_${worker.assignedCheckpointCode || 'all'}`,
+      code: `BANK-MGR-${worker.assignedCheckpointCode || 'ALL'}`,
+      name: worker.assignedCheckpointCode
+        ? `Bank Branch Manager (${worker.assignedCheckpointCode})`
+        : 'Bank Branch Manager',
+      allowedTools: ['bank', 'approvals'],
+      allowedCheckpointCodes: worker.assignedCheckpointCode ? [worker.assignedCheckpointCode] : [],
+      allowedLaneCodes: [],
+      canApproveGovWorker: true,
+      canApproveOfficialGov: false,
+      canDeleteOrTransfer: false,
+      instantApproval: true,
+    };
   }
   if (isBankBranchRank(worker.rank)) {
     return {
@@ -207,6 +223,9 @@ export interface CivicContextValue {
   shops: StaffRecord[];
   branches: FinanceRecord[];
   bankAccounts: FinanceRecord[];
+  bankCards: FinanceRecord[];
+  bankRequests: FinanceRecord[];
+  bankAlerts: FinanceRecord[];
   taxBills: FinanceRecord[];
   scanLogs: FinanceRecord[];
 
@@ -1257,6 +1276,9 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const shops = staff.filter((s) => s.kind === 'shop');
   const branches = finance.filter((f) => f.kind === 'branch');
   const bankAccounts = finance.filter((f) => f.kind === 'bank');
+  const bankCards = finance.filter((f) => f.kind === 'card');
+  const bankRequests = finance.filter((f) => f.kind === 'bank_request');
+  const bankAlerts = finance.filter((f) => f.kind === 'bank_alert');
   const taxBills = finance.filter((f) => f.kind === 'tax');
   const scanLogs = finance.filter((f) => f.kind === 'scan');
 
@@ -1304,6 +1326,9 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         shops,
         branches,
         bankAccounts,
+        bankCards,
+        bankRequests,
+        bankAlerts,
         taxBills,
         scanLogs,
         seedStarterWorld,

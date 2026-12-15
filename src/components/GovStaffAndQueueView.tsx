@@ -1313,6 +1313,12 @@ export function GovStaffAndQueueView() {
                           );
                         if (bankRole) setWrkRoleId(bankRole.id);
                         setWrkCheckpoint(branches[0]?.branchCode || branches[0]?.docId || '');
+                      } else if (nextRank === 'Bank Branch Manager') {
+                        const mgrRole =
+                          roles.find((r) => r.id === 'role_bank_manager') ||
+                          roles.find((r) => r.allowedTools.includes('bank') && r.canApproveGovWorker);
+                        if (mgrRole) setWrkRoleId(mgrRole.id);
+                        setWrkCheckpoint('');
                       } else if (nextRank === 'Station Checker') {
                         setWrkCheckpoint(stations[0]?.code || '');
                       } else if (nextRank === 'City Entry Checker') {
@@ -1327,6 +1333,7 @@ export function GovStaffAndQueueView() {
                     <option value="Station Checker">Station Ticket Checker (WRK-...)</option>
                     <option value="City Entry Checker">City Entry Checker (WRK-...)</option>
                     <option value="Bank Branch Teller">Bank Branch Teller (WRK-...)</option>
+                    <option value="Bank Branch Manager">Bank Branch Manager (WRK-...)</option>
                     <option value="Doc Office Worker">Doc Office Worker (...-GOV-...)</option>
                     <option value="Official Gov">Official Gov Director (...-GOV-...)</option>
                   </select>
