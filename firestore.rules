@@ -45,19 +45,19 @@ service cloud.firestore {
     }
 
     function isValidOptionalString(data, field, maxLen) {
-      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
     }
 
     function isValidOptionalNumber(data, field) {
-      return !(field in data) || (data[field] is number);
+      return !(field in data) || data[field] == null || (data[field] is number);
     }
 
     function isValidOptionalBool(data, field) {
-      return !(field in data) || (data[field] is bool);
+      return !(field in data) || data[field] == null || (data[field] is bool);
     }
 
     function isValidBoundedList(data, field, maxItems) {
-      return !(field in data) || (data[field] is list && data[field].size() <= maxItems);
+      return !(field in data) || data[field] == null || (data[field] is list && data[field].size() <= maxItems);
     }
 
     function isValidApprovalStatus(val) {

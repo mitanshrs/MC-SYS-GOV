@@ -173,6 +173,8 @@ export function BankRequestsAlertsView({
         false
       );
       notify(`Verification code ${req.docId} marked expired`, 'info');
+    } catch {
+      // Error toast already surfaced by CivicContext
     } finally {
       setBusyId(null);
     }
@@ -217,7 +219,7 @@ export function BankRequestsAlertsView({
               note: `Branch transferred from ${req.fromBranchCode || targetAccount.branchCode || 'Prior Branch'} to ${newBranchCode} (${newBranchName}) — Approved by ${operatorSession.officialMark}`,
             },
             ...(targetAccount.transactions || []),
-          ],
+          ].slice(0, 100),
         },
         false
       );
@@ -268,6 +270,8 @@ export function BankRequestsAlertsView({
       );
 
       notify(`Approved branch transfer ${req.docId} → ${newBranchCode}`, 'success');
+    } catch {
+      // Error toast already surfaced by CivicContext
     } finally {
       setBusyId(null);
     }
@@ -314,6 +318,8 @@ export function BankRequestsAlertsView({
         true
       );
       notify(`Declined branch transfer ${req.docId}`, 'info');
+    } catch {
+      // Error toast already surfaced by CivicContext
     } finally {
       setBusyId(null);
     }
@@ -323,16 +329,22 @@ export function BankRequestsAlertsView({
     setBusyId(alert.id);
     try {
       await upsertDoc('finance', alert.id, { read: true }, false);
+    } catch {
+      // Error toast already surfaced by CivicContext
     } finally {
       setBusyId(null);
     }
   };
 
   const handleMarkAllRead = async () => {
-    for (const a of unreadAlerts) {
-      await upsertDoc('finance', a.id, { read: true }, false);
+    try {
+      for (const a of unreadAlerts) {
+        await upsertDoc('finance', a.id, { read: true }, false);
+      }
+      notify('All visible alerts marked as read', 'success');
+    } catch {
+      // Error toast already surfaced by CivicContext
     }
-    notify('All visible alerts marked as read', 'success');
   };
 
   const showCodes = subFilter === 'all' || subFilter === 'codes';

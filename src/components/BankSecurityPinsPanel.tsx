@@ -97,6 +97,17 @@ export function BankSecurityPinsPanel({
   const hasUpiPin = Boolean(selectedUpiBank?.upiPinSet && selectedUpiBank?.upiPinHash);
   const hasCardPin = Boolean(selectedCard?.cardPinSet && selectedCard?.cardPinHash);
 
+  const extractErr = (err: unknown, fallback: string) => {
+    const raw = err instanceof Error ? err.message : String(err);
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (parsed?.error) return parsed.error;
+    } catch {
+      // plain string
+    }
+    return raw || fallback;
+  };
+
   const handleToggleDeviceAuth = async () => {
     setDeviceError('');
     setDeviceBusy(true);
@@ -120,6 +131,8 @@ export function BankSecurityPinsPanel({
         'Device Auth enabled! You can now unlock Civic Bank & authorize UPI/Card actions using biometrics or device screen lock.',
         'success'
       );
+    } catch (err) {
+      setDeviceError(extractErr(err, 'Could not save Device Auth preference.'));
     } finally {
       setDeviceBusy(false);
     }
@@ -135,6 +148,8 @@ export function BankSecurityPinsPanel({
         return;
       }
       notify('Device Auth verified successfully on this device.', 'success');
+    } catch (err) {
+      setDeviceError(extractErr(err, 'Device Auth verification failed.'));
     } finally {
       setDeviceBusy(false);
     }
@@ -171,6 +186,8 @@ export function BankSecurityPinsPanel({
       setBankNewPin('');
       setBankConfirmPin('');
       notify('Bank PIN saved and encrypted. It unlocks your standalone Civic Bank app.', 'success');
+    } catch (err) {
+      setBankPinErr(extractErr(err, 'Could not save Bank PIN.'));
     } finally {
       setBankPinBusy(false);
     }
@@ -208,6 +225,8 @@ export function BankSecurityPinsPanel({
       setUpiNewPin('');
       setUpiConfirmPin('');
       notify(`UPI PIN encrypted for ${selectedUpiBank.docId}. Required on every UPI payment.`, 'success');
+    } catch (err) {
+      setUpiPinErr(extractErr(err, 'Could not save UPI PIN.'));
     } finally {
       setUpiPinBusy(false);
     }
@@ -248,6 +267,8 @@ export function BankSecurityPinsPanel({
         `4-digit Card PIN encrypted for ${selectedCard.cardNetwork} ${selectedCard.cardType} •••• ${selectedCard.cardLast4}.`,
         'success'
       );
+    } catch (err) {
+      setCardPinErr(extractErr(err, 'Could not save Card PIN.'));
     } finally {
       setCardPinBusy(false);
     }

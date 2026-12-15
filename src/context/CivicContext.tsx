@@ -68,12 +68,51 @@ export function isBankBranchRank(rank?: string): boolean {
   return rank === 'Bank Branch Teller' || rank === 'Bank Branch Manager';
 }
 
-function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined) out[k] = v;
+function sanitizeFirestoreValue(val: unknown): unknown {
+  if (val === undefined) return undefined;
+  if (val === null) return null;
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : 0;
   }
-  return out;
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => sanitizeFirestoreValue(item))
+      .filter((item) => item !== undefined);
+  }
+  if (typeof val === 'object') {
+    const proto = Object.getPrototypeOf(val);
+    if (proto !== Object.prototype && proto !== null) {
+      // Preserve Firestore FieldValue, Timestamp, Date, etc.
+      return val;
+    }
+    const cleanObj: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      const cleaned = sanitizeFirestoreValue(v);
+      if (cleaned !== undefined) {
+        cleanObj[k] = cleaned;
+      }
+    }
+    return cleanObj;
+  }
+  return val;
+}
+
+function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
+  return sanitizeFirestoreValue(obj) as Record<string, unknown>;
+}
+
+function formatWriteError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
+    return 'Permission denied by Firestore rules. Ensure you are signed in with a verified Google account and retry.';
+  }
+  if (raw.includes('Quota exceeded')) {
+    return 'Firestore daily quota exceeded. Please try again after midnight Pacific.';
+  }
+  if (raw.includes('Unsupported field value')) {
+    return 'Invalid field value blocked by Firestore. Please check your inputs and try again.';
+  }
+  return raw.length > 180 ? `${raw.slice(0, 177)}...` : raw;
 }
 
 function resolveRoleForWorker(
@@ -481,21 +520,26 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           }
         }
       } catch (err) {
+        notify(`Save failed: ${formatWriteError(err)}`, 'error');
         handleFirestoreError(err, isCreate ? OperationType.CREATE : OperationType.UPDATE, path);
       }
     },
-    []
+    [notify]
   );
 
-  const removeDoc = useCallback(async (subcollection: string, rawId: string) => {
-    const id = sanitizeDocKey(rawId);
-    const path = `registries/${REGISTRY_ID}/${subcollection}/${id}`;
-    try {
-      await deleteDoc(doc(db, 'registries', REGISTRY_ID, subcollection, id));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, path);
-    }
-  }, []);
+  const removeDoc = useCallback(
+    async (subcollection: string, rawId: string) => {
+      const id = sanitizeDocKey(rawId);
+      const path = `registries/${REGISTRY_ID}/${subcollection}/${id}`;
+      try {
+        await deleteDoc(doc(db, 'registries', REGISTRY_ID, subcollection, id));
+      } catch (err) {
+        notify(`Delete failed: ${formatWriteError(err)}`, 'error');
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+    },
+    [notify]
+  );
 
   const updateRegistrySettings = useCallback(
     async (
@@ -509,6 +553,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         });
         notify('Registry settings saved to Firebase', 'success');
       } catch (err) {
+        notify(`Settings update failed: ${formatWriteError(err)}`, 'error');
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },

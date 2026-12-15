@@ -15,8 +15,7 @@ export default defineConfig(() => {
         injectRegister: 'auto',
         manifest: false,
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
         includeAssets: [
           'icon.svg',

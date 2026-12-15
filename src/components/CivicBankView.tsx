@@ -421,6 +421,14 @@ export function CivicBankView({
 
   const nowStr = () => new Date().toISOString().slice(0, 16).replace('T', ' ');
 
+  const runSafe = async (fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch {
+      // CivicContext.upsertDoc already surfaced a clear toast error and logged details.
+    }
+  };
+
   // Helper: Fire a Big Payment Alert automatically when amountEmr >= account.bigPaymentAlertEmr
   const maybeEmitBigPaymentAlert = async (
     account: FinanceRecord,
@@ -437,18 +445,18 @@ export function CivicBankView({
       {
         kind: 'bank_alert',
         docId: generateDocId('ALR', account.areaCode || 'BIG'),
-        citizenDocId: account.citizenDocId || '',
-        bankAccountId: account.id,
-        bankDocId: account.docId,
-        branchCode: account.branchCode || 'BR-MC01-MAIN',
+        citizenDocId: (account.citizenDocId || '').slice(0, 40),
+        bankAccountId: account.id.slice(0, 128),
+        bankDocId: account.docId.slice(0, 40),
+        branchCode: (account.branchCode || 'BR-MC01-MAIN').slice(0, 32),
         alertType: 'BigPayment',
         severity: 'high',
-        title,
-        message: `${message} (Threshold: ${threshold.toLocaleString()} EMR)`,
+        title: title.slice(0, 120),
+        message: `${message} (Threshold: ${threshold.toLocaleString()} EMR)`.slice(0, 320),
         amountEmr: Number(amountEmrVal.toFixed(2)),
         read: false,
         status: 'Active',
-        madeByMark: operatorSession?.officialMark || account.citizenDocId || 'CIVIC-BANK',
+        madeByMark: (operatorSession?.officialMark || account.citizenDocId || 'CIVIC-BANK').slice(0, 80),
       },
       true
     );
@@ -514,33 +522,35 @@ export function CivicBankView({
       notify('Enter both a Branch Code and Branch Name.', 'error');
       return;
     }
-    const branchCode = `BR-${cleanArea}-${cleanShort}`;
+    const branchCode = `BR-${cleanArea}-${cleanShort}`.slice(0, 32);
     if (branches.some((b) => (b.branchCode || b.docId).toUpperCase() === branchCode)) {
       notify(`Branch ${branchCode} already exists.`, 'error');
       return;
     }
     const id = `fin_br_${Date.now()}`;
-    const mark = operatorSession?.officialMark || 'MC-01-GOV-D3-028';
-    await upsertDoc(
-      'finance',
-      id,
-      {
-        kind: 'branch',
-        docId: branchCode,
-        branchCode,
-        branchName: newBrName.trim(),
-        areaCode: newBrArea,
-        status: 'Active',
-        madeByMark: mark,
-        approvedByMark: mark,
-        approvalStatus: 'Approved',
-      },
-      true
-    );
-    setActiveBranchId(id);
-    setNewBrName('');
-    setNewBrShortCode('');
-    notify(`Created Bank Branch ${branchCode} (${newBrName.trim()})`, 'success');
+    const mark = (operatorSession?.officialMark || 'MC-01-GOV-D3-028').slice(0, 80);
+    await runSafe(async () => {
+      await upsertDoc(
+        'finance',
+        id,
+        {
+          kind: 'branch',
+          docId: branchCode,
+          branchCode,
+          branchName: newBrName.trim().slice(0, 120),
+          areaCode: newBrArea.slice(0, 40),
+          status: 'Active',
+          madeByMark: mark,
+          approvedByMark: mark,
+          approvalStatus: 'Approved',
+        },
+        true
+      );
+      setActiveBranchId(id);
+      setNewBrName('');
+      setNewBrShortCode('');
+      notify(`Created Bank Branch ${branchCode} (${newBrName.trim()})`, 'success');
+    });
   };
 
   const handleOpenBankAccount = async (e?: React.FormEvent) => {
@@ -558,46 +568,49 @@ export function CivicBankView({
       newAccType === 'Business' ? 'B' : newAccType === 'Current' ? 'C' : 'S';
     const docId = generateDocId('BK', `${typePrefix}${czId.slice(-3)}`);
     const id = `fin_bk_${Date.now()}`;
-    const mark = operatorSession?.officialMark || 'MC-01-GOV-D3-028';
-    const label =
+    const mark = (operatorSession?.officialMark || 'MC-01-GOV-D3-028').slice(0, 80);
+    const label = (
       newAccLabel.trim() ||
       (newAccType === 'Business'
         ? 'Business Operating Account'
         : newAccType === 'Current'
         ? 'Current Account'
-        : 'Personal Savings');
+        : 'Personal Savings')
+    ).slice(0, 100);
 
-    await upsertDoc(
-      'finance',
-      id,
-      {
-        kind: 'bank',
-        docId,
-        citizenDocId: czId,
-        branchCode: chosenBranch?.branchCode || chosenBranch?.docId || 'BR-MC01-MAIN',
-        branchName: chosenBranch?.branchName || 'Marcus Central Main Branch',
-        areaCode: chosenBranch?.areaCode || 'MC-01',
-        accountType: newAccType,
-        accountLabel: label,
-        upiIds: [],
-        isDefaultUsernameReceive: existingForCz.length === 0,
-        emeraldBalance: 0,
-        matVaultIon: 0,
-        usernameWithdrawLimitEmr: DEFAULT_USERNAME_LIMIT,
-        appCodeWithdrawLimitEmr: DEFAULT_APP_CODE_LIMIT,
-        bigPaymentAlertEmr: DEFAULT_BIG_ALERT_LIMIT,
-        transactions: [],
-        status: 'Active',
-        madeByMark: mark,
-        approvedByMark: mark,
-        approvalStatus: 'Approved',
-      },
-      true
-    );
-    setSelectedBankId(id);
-    setNewAccLabel('');
-    setShowOpenAccount(false);
-    notify(`Opened ${newAccType} Account ${docId} linked to ${chosenBranch?.branchCode || 'Main Branch'}`, 'success');
+    await runSafe(async () => {
+      await upsertDoc(
+        'finance',
+        id,
+        {
+          kind: 'bank',
+          docId,
+          citizenDocId: czId.slice(0, 40),
+          branchCode: (chosenBranch?.branchCode || chosenBranch?.docId || 'BR-MC01-MAIN').slice(0, 32),
+          branchName: (chosenBranch?.branchName || 'Marcus Central Main Branch').slice(0, 120),
+          areaCode: (chosenBranch?.areaCode || 'MC-01').slice(0, 40),
+          accountType: newAccType,
+          accountLabel: label,
+          upiIds: [],
+          isDefaultUsernameReceive: existingForCz.length === 0,
+          emeraldBalance: 0,
+          matVaultIon: 0,
+          usernameWithdrawLimitEmr: DEFAULT_USERNAME_LIMIT,
+          appCodeWithdrawLimitEmr: DEFAULT_APP_CODE_LIMIT,
+          bigPaymentAlertEmr: DEFAULT_BIG_ALERT_LIMIT,
+          transactions: [],
+          status: 'Active',
+          madeByMark: mark,
+          approvedByMark: mark,
+          approvalStatus: 'Approved',
+        },
+        true
+      );
+      setSelectedBankId(id);
+      setNewAccLabel('');
+      setShowOpenAccount(false);
+      notify(`Opened ${newAccType} Account ${docId} linked to ${chosenBranch?.branchCode || 'Main Branch'}`, 'success');
+    });
   };
 
   // Send Branch Change Request to Manager (from the NEW branch when account belongs to a different branch)
@@ -609,59 +622,61 @@ export function CivicBankView({
       notify(`A branch transfer request (${pendingTransferForAccount.docId}) is already pending Manager review.`, 'info');
       return;
     }
-    const toCode = activeBranch.branchCode || activeBranch.docId;
-    const toName = activeBranch.branchName || toCode;
-    const toArea = activeBranch.areaCode || 'MC-01';
+    const toCode = (activeBranch.branchCode || activeBranch.docId).slice(0, 32);
+    const toName = (activeBranch.branchName || toCode).slice(0, 120);
+    const toArea = (activeBranch.areaCode || 'MC-01').slice(0, 40);
     const reqDocId = generateDocId('BTR', toArea);
-    const mark = operatorSession?.officialMark || 'BANK-TELLER';
+    const mark = (operatorSession?.officialMark || 'BANK-TELLER').slice(0, 80);
 
-    await upsertDoc(
-      'finance',
-      `fin_btr_${Date.now()}`,
-      {
-        kind: 'bank_request',
-        requestType: 'BranchTransfer',
-        docId: reqDocId,
-        citizenDocId: activeBank.citizenDocId || '',
-        bankAccountId: activeBank.id,
-        bankDocId: activeBank.docId,
-        branchCode: toCode,
-        fromBranchCode: activeBank.branchCode || 'BR-MC01-MAIN',
-        toBranchCode: toCode,
-        toBranchName: toName,
-        toAreaCode: toArea,
-        reason: transferReason.trim() || `Citizen requested branch change at ${toName} (${toCode})`,
-        status: 'Pending',
-        madeByMark: mark,
-        approvedByMark: 'Pending Manager',
-        approvalStatus: 'Pending_Gov_Worker',
-      },
-      true
-    );
+    await runSafe(async () => {
+      await upsertDoc(
+        'finance',
+        `fin_btr_${Date.now()}`,
+        {
+          kind: 'bank_request',
+          requestType: 'BranchTransfer',
+          docId: reqDocId,
+          citizenDocId: (activeBank.citizenDocId || '').slice(0, 40),
+          bankAccountId: activeBank.id,
+          bankDocId: activeBank.docId,
+          branchCode: toCode,
+          fromBranchCode: (activeBank.branchCode || 'BR-MC01-MAIN').slice(0, 32),
+          toBranchCode: toCode,
+          toBranchName: toName,
+          toAreaCode: toArea,
+          reason: (transferReason.trim() || `Citizen requested branch change at ${toName} (${toCode})`).slice(0, 240),
+          status: 'Pending',
+          madeByMark: mark,
+          approvedByMark: 'Pending Manager',
+          approvalStatus: 'Pending_Gov_Worker',
+        },
+        true
+      );
 
-    await upsertDoc(
-      'finance',
-      `fin_alr_${Date.now()}_tr`,
-      {
-        kind: 'bank_alert',
-        docId: generateDocId('ALR', toArea),
-        citizenDocId: activeBank.citizenDocId || '',
-        bankAccountId: activeBank.id,
-        bankDocId: activeBank.docId,
-        branchCode: toCode,
-        alertType: 'BranchChange',
-        severity: 'info',
-        title: `Branch Transfer Requested (${activeBank.docId})`,
-        message: `Branch ${toCode} (${toName}) submitted request ${reqDocId} to move your account from ${activeBank.branchCode || 'BR-MC01-MAIN'} to ${toCode}. Awaiting Manager approval.`,
-        read: false,
-        status: 'Active',
-        madeByMark: mark,
-      },
-      true
-    );
+      await upsertDoc(
+        'finance',
+        `fin_alr_${Date.now()}_tr`,
+        {
+          kind: 'bank_alert',
+          docId: generateDocId('ALR', toArea),
+          citizenDocId: (activeBank.citizenDocId || '').slice(0, 40),
+          bankAccountId: activeBank.id,
+          bankDocId: activeBank.docId,
+          branchCode: toCode,
+          alertType: 'BranchChange',
+          severity: 'info',
+          title: `Branch Transfer Requested (${activeBank.docId})`.slice(0, 120),
+          message: `Branch ${toCode} (${toName}) submitted request ${reqDocId} to move your account from ${activeBank.branchCode || 'BR-MC01-MAIN'} to ${toCode}. Awaiting Manager approval.`.slice(0, 320),
+          read: false,
+          status: 'Active',
+          madeByMark: mark,
+        },
+        true
+      );
 
-    setTransferReason('');
-    notify(`Sent Branch Transfer Request ${reqDocId} (${activeBank.branchCode} → ${toCode}) to Manager`, 'success');
+      setTransferReason('');
+      notify(`Sent Branch Transfer Request ${reqDocId} (${activeBank.branchCode} → ${toCode}) to Manager`, 'success');
+    });
   };
 
   // Save Account Withdrawal Limits & Big Payment Alert Threshold
@@ -672,40 +687,42 @@ export function CivicBankView({
     const aLim = Math.max(uLim, Number(limitAppCodeEmr) || uLim);
     const bLim = Math.max(0, Number(limitBigAlertEmr) || 0);
 
-    await upsertDoc(
-      'finance',
-      activeBank.id,
-      {
-        usernameWithdrawLimitEmr: uLim,
-        appCodeWithdrawLimitEmr: aLim,
-        bigPaymentAlertEmr: bLim,
-      },
-      false
-    );
+    await runSafe(async () => {
+      await upsertDoc(
+        'finance',
+        activeBank.id,
+        {
+          usernameWithdrawLimitEmr: uLim,
+          appCodeWithdrawLimitEmr: aLim,
+          bigPaymentAlertEmr: bLim,
+        },
+        false
+      );
 
-    await upsertDoc(
-      'finance',
-      `fin_alr_${Date.now()}_lim`,
-      {
-        kind: 'bank_alert',
-        docId: generateDocId('ALR', activeBank.areaCode || 'LIM'),
-        citizenDocId: activeBank.citizenDocId || '',
-        bankAccountId: activeBank.id,
-        bankDocId: activeBank.docId,
-        branchCode: activeBank.branchCode || 'BR-MC01-MAIN',
-        alertType: 'LimitChange',
-        severity: 'info',
-        title: `Limits Updated on ${activeBank.docId}`,
-        message: `Username withdrawal max: ${uLim} EMR · Bank App Code max: ${aLim} EMR · Big Payment Alert: ${bLim} EMR.`,
-        read: false,
-        status: 'Active',
-        madeByMark: operatorSession?.officialMark || activeBank.citizenDocId || 'HOLDER',
-      },
-      true
-    );
+      await upsertDoc(
+        'finance',
+        `fin_alr_${Date.now()}_lim`,
+        {
+          kind: 'bank_alert',
+          docId: generateDocId('ALR', activeBank.areaCode || 'LIM'),
+          citizenDocId: (activeBank.citizenDocId || '').slice(0, 40),
+          bankAccountId: activeBank.id,
+          bankDocId: activeBank.docId,
+          branchCode: (activeBank.branchCode || 'BR-MC01-MAIN').slice(0, 32),
+          alertType: 'LimitChange',
+          severity: 'info',
+          title: `Limits Updated on ${activeBank.docId}`.slice(0, 120),
+          message: `Username withdrawal max: ${uLim} EMR · Bank App Code max: ${aLim} EMR · Big Payment Alert: ${bLim} EMR.`.slice(0, 320),
+          read: false,
+          status: 'Active',
+          madeByMark: (operatorSession?.officialMark || activeBank.citizenDocId || 'HOLDER').slice(0, 80),
+        },
+        true
+      );
 
-    setShowLimitsPanel(false);
-    notify(`Saved withdrawal & alert limits for ${activeBank.docId}`, 'success');
+      setShowLimitsPanel(false);
+      notify(`Saved withdrawal & alert limits for ${activeBank.docId}`, 'success');
+    });
   };
 
   // Send 6-Digit Bank App Verification Code (OTP) to Citizen's Requests & Alerts Tab
@@ -725,54 +742,56 @@ export function CivicBankView({
     const branchCode = activeBranch.branchCode || activeBranch.docId;
     const mark = operatorSession?.officialMark || 'BANK-TELLER';
 
-    await upsertDoc(
-      'finance',
-      `fin_otp_${Date.now()}`,
-      {
-        kind: 'bank_request',
-        requestType: 'WithdrawalCode',
-        docId: otpDocId,
-        citizenDocId: activeBank.citizenDocId || '',
-        bankAccountId: activeBank.id,
-        bankDocId: activeBank.docId,
-        branchCode,
-        verificationCode: code,
-        requestedAmountEmr: amountEmrPreview,
-        requestedAmountIon: amountIonPreview,
-        reason: `In-branch withdrawal verification at ${activeBranch.branchName || branchCode}`,
-        status: 'Pending',
-        madeByMark: mark,
-      },
-      true
-    );
+    await runSafe(async () => {
+      await upsertDoc(
+        'finance',
+        `fin_otp_${Date.now()}`,
+        {
+          kind: 'bank_request',
+          requestType: 'WithdrawalCode',
+          docId: otpDocId,
+          citizenDocId: (activeBank.citizenDocId || '').slice(0, 40),
+          bankAccountId: activeBank.id,
+          bankDocId: activeBank.docId,
+          branchCode: branchCode.slice(0, 32),
+          verificationCode: code,
+          requestedAmountEmr: amountEmrPreview,
+          requestedAmountIon: amountIonPreview,
+          reason: `In-branch withdrawal verification at ${activeBranch.branchName || branchCode}`.slice(0, 240),
+          status: 'Pending',
+          madeByMark: mark.slice(0, 80),
+        },
+        true
+      );
 
-    await upsertDoc(
-      'finance',
-      `fin_alr_${Date.now()}_otp`,
-      {
-        kind: 'bank_alert',
-        docId: generateDocId('ALR', activeBranch.areaCode || 'OTP'),
-        citizenDocId: activeBank.citizenDocId || '',
-        bankAccountId: activeBank.id,
-        bankDocId: activeBank.docId,
-        branchCode,
-        alertType: 'WithdrawalCode',
-        severity: 'warning',
-        title: `Bank App Verification Code Sent (${activeBank.docId})`,
-        message: `Teller ${mark} at ${branchCode} requested a withdrawal of ${amountEmrPreview.toLocaleString()} EMR. Open Requests & Alerts to read your 6-digit verification code.`,
-        amountEmr: amountEmrPreview,
-        read: false,
-        status: 'Active',
-        madeByMark: mark,
-      },
-      true
-    );
+      await upsertDoc(
+        'finance',
+        `fin_alr_${Date.now()}_otp`,
+        {
+          kind: 'bank_alert',
+          docId: generateDocId('ALR', activeBranch.areaCode || 'OTP'),
+          citizenDocId: (activeBank.citizenDocId || '').slice(0, 40),
+          bankAccountId: activeBank.id,
+          bankDocId: activeBank.docId,
+          branchCode: branchCode.slice(0, 32),
+          alertType: 'WithdrawalCode',
+          severity: 'warning',
+          title: `Bank App Verification Code Sent (${activeBank.docId})`.slice(0, 120),
+          message: `Teller ${mark} at ${branchCode} requested a withdrawal of ${amountEmrPreview.toLocaleString()} EMR. Open Requests & Alerts to read your 6-digit verification code.`.slice(0, 320),
+          amountEmr: amountEmrPreview,
+          read: false,
+          status: 'Active',
+          madeByMark: mark.slice(0, 80),
+        },
+        true
+      );
 
-    setVerifyMethod('app_code');
-    notify(
-      `Verification code (${otpDocId}) sent to citizen's Bank App Requests & Alerts tab. Ask the citizen for the 6-digit code.`,
-      'success'
-    );
+      setVerifyMethod('app_code');
+      notify(
+        `Verification code (${otpDocId}) sent to citizen's Bank App Requests & Alerts tab. Ask the citizen for the 6-digit code.`,
+        'success'
+      );
+    });
   };
 
   // Validate Withdrawal Limit & Verification Method (shared for EMR & Mat Vault withdrawals)
@@ -865,22 +884,24 @@ export function CivicBankView({
 
   const handleSetDefaultUsernameAccount = async (targetAccount: FinanceRecord) => {
     if (!targetAccount.citizenDocId) return;
-    const siblings = bankAccounts.filter((b) => b.citizenDocId === targetAccount.citizenDocId);
-    for (const acc of siblings) {
-      const shouldBeDefault = acc.id === targetAccount.id;
-      if (Boolean(acc.isDefaultUsernameReceive) !== shouldBeDefault) {
-        await upsertDoc(
-          'finance',
-          acc.id,
-          { isDefaultUsernameReceive: shouldBeDefault },
-          false
-        );
+    await runSafe(async () => {
+      const siblings = bankAccounts.filter((b) => b.citizenDocId === targetAccount.citizenDocId);
+      for (const acc of siblings) {
+        const shouldBeDefault = acc.id === targetAccount.id;
+        if (Boolean(acc.isDefaultUsernameReceive) !== shouldBeDefault) {
+          await upsertDoc(
+            'finance',
+            acc.id,
+            { isDefaultUsernameReceive: shouldBeDefault },
+            false
+          );
+        }
       }
-    }
-    notify(
-      `Username UPI payments will now go to ${targetAccount.accountLabel || targetAccount.docId} (${targetAccount.accountType || 'Savings'})`,
-      'success'
-    );
+      notify(
+        `Username UPI payments will now go to ${targetAccount.accountLabel || targetAccount.docId} (${targetAccount.accountType || 'Savings'})`,
+        'success'
+      );
+    });
   };
 
   const handleAddUpiId = async (e: React.FormEvent) => {
@@ -904,21 +925,25 @@ export function CivicBankView({
       notify('Maximum 20 UPI IDs per bank account reached.', 'error');
       return;
     }
-    await upsertDoc(
-      'finance',
-      activeBank.id,
-      { upiIds: [...existingList, fullUpi] },
-      false
-    );
-    setNewUpiName('');
-    notify(`Registered UPI ID ${fullUpi} on ${activeBank.docId}`, 'success');
+    await runSafe(async () => {
+      await upsertDoc(
+        'finance',
+        activeBank.id,
+        { upiIds: [...existingList, fullUpi] },
+        false
+      );
+      setNewUpiName('');
+      notify(`Registered UPI ID ${fullUpi} on ${activeBank.docId}`, 'success');
+    });
   };
 
   const handleRemoveUpiId = async (upiToRemove: string) => {
     if (!activeBank) return;
     const nextList = (activeBank.upiIds || []).filter((u) => u !== upiToRemove);
-    await upsertDoc('finance', activeBank.id, { upiIds: nextList }, false);
-    notify(`Removed UPI ID ${upiToRemove}`, 'info');
+    await runSafe(async () => {
+      await upsertDoc('finance', activeBank.id, { upiIds: nextList }, false);
+      notify(`Removed UPI ID ${upiToRemove}`, 'info');
+    });
   };
 
   const handleEmrMove = async (dir: 'deposit' | 'withdraw') => {
@@ -940,59 +965,61 @@ export function CivicBankView({
       return;
     }
 
-    let authLabel = '';
-    if (dir === 'withdraw') {
-      const authRes = await validateAndConsumeWithdrawalAuth(emrAmount);
-      if (!authRes.ok) return;
-      authLabel = ` · ${authRes.label}`;
-    }
+    await runSafe(async () => {
+      let authLabel = '';
+      if (dir === 'withdraw') {
+        const authRes = await validateAndConsumeWithdrawalAuth(emrAmount);
+        if (!authRes.ok) return;
+        authLabel = ` · ${authRes.label}`;
+      }
 
-    const branchCode = activeBranch.branchCode || activeBranch.docId;
-    const branchName = activeBranch.branchName || branchCode;
-    const tellerMark = operatorSession?.officialMark || 'MC-01-GOV-D3-028';
-    const txId = generateBankTxId(dir === 'deposit' ? 'DP' : 'WD', activeBranch.areaCode || branchCode);
-    const next = dir === 'deposit' ? cur + emrAmount : cur - emrAmount;
+      const branchCode = activeBranch.branchCode || activeBranch.docId;
+      const branchName = activeBranch.branchName || branchCode;
+      const tellerMark = operatorSession?.officialMark || 'MC-01-GOV-D3-028';
+      const txId = generateBankTxId(dir === 'deposit' ? 'DP' : 'WD', activeBranch.areaCode || branchCode);
+      const next = dir === 'deposit' ? cur + emrAmount : cur - emrAmount;
 
-    await upsertDoc(
-      'finance',
-      activeBank.id,
-      {
-        emeraldBalance: Number(next.toFixed(2)),
-        transactions: [
-          {
-            id: `tx_${Date.now()}`,
-            txId,
-            timestamp: nowStr(),
-            type: dir === 'deposit' ? 'Deposit' : 'Withdrawal',
-            amountEmr: dir === 'deposit' ? emrAmount : -emrAmount,
-            branchCode,
-            branchName,
-            tellerMark,
-            note:
-              dir === 'deposit'
-                ? `In-Branch Cash Deposit at ${branchName}`
-                : `In-Branch Cash Withdrawal at ${branchName}${authLabel}`,
-          },
-          ...(activeBank.transactions || []),
-        ].slice(0, 100),
-      },
-      false
-    );
+      await upsertDoc(
+        'finance',
+        activeBank.id,
+        {
+          emeraldBalance: Number(next.toFixed(2)),
+          transactions: [
+            {
+              id: `tx_${Date.now()}`,
+              txId,
+              timestamp: nowStr(),
+              type: dir === 'deposit' ? 'Deposit' : 'Withdrawal',
+              amountEmr: dir === 'deposit' ? emrAmount : -emrAmount,
+              branchCode,
+              branchName,
+              tellerMark,
+              note:
+                dir === 'deposit'
+                  ? `In-Branch Cash Deposit at ${branchName}`
+                  : `In-Branch Cash Withdrawal at ${branchName}${authLabel}`,
+            },
+            ...(activeBank.transactions || []),
+          ].slice(0, 100),
+        },
+        false
+      );
 
-    await maybeEmitBigPaymentAlert(
-      activeBank,
-      emrAmount,
-      `Big ${dir === 'deposit' ? 'Deposit' : 'Withdrawal'} (${emrAmount.toLocaleString()} EMR)`,
-      `${txId}: ${dir === 'deposit' ? 'Deposited' : 'Withdrew'} ${emrAmount.toLocaleString()} EMR on ${activeBank.docId} at ${branchCode}${authLabel}.`
-    );
+      await maybeEmitBigPaymentAlert(
+        activeBank,
+        emrAmount,
+        `Big ${dir === 'deposit' ? 'Deposit' : 'Withdrawal'} (${emrAmount.toLocaleString()} EMR)`,
+        `${txId}: ${dir === 'deposit' ? 'Deposited' : 'Withdrew'} ${emrAmount.toLocaleString()} EMR on ${activeBank.docId} at ${branchCode}${authLabel}.`
+      );
 
-    setLastReceipt({
-      txId,
-      kind: dir === 'deposit' ? 'In-Branch Deposit' : 'In-Branch Withdrawal',
-      summary: `${dir === 'deposit' ? '+' : '-'}${emrAmount} EMR on ${activeBank.docId}${authLabel}`,
-      branch: `${branchCode} (${branchName})`,
+      setLastReceipt({
+        txId,
+        kind: dir === 'deposit' ? 'In-Branch Deposit' : 'In-Branch Withdrawal',
+        summary: `${dir === 'deposit' ? '+' : '-'}${emrAmount} EMR on ${activeBank.docId}${authLabel}`,
+        branch: `${branchCode} (${branchName})`,
+      });
+      notify(`${txId}: ${dir === 'deposit' ? 'Deposited' : 'Withdrew'} ${emrAmount} EMR at ${branchCode}`, 'success');
     });
-    notify(`${txId}: ${dir === 'deposit' ? 'Deposited' : 'Withdrew'} ${emrAmount} EMR at ${branchCode}`, 'success');
   };
 
   const handleMatVaultMove = async (dir: 'deposit' | 'withdraw') => {
@@ -1013,121 +1040,125 @@ export function CivicBankView({
       return;
     }
 
-    const eqEmr = ionToEmr(deltaIon, emrPerIon);
-    let authLabel = '';
-    if (dir === 'withdraw') {
-      const authRes = await validateAndConsumeWithdrawalAuth(eqEmr);
-      if (!authRes.ok) return;
-      authLabel = ` · ${authRes.label}`;
-    }
+    await runSafe(async () => {
+      const eqEmr = ionToEmr(deltaIon, emrPerIon);
+      let authLabel = '';
+      if (dir === 'withdraw') {
+        const authRes = await validateAndConsumeWithdrawalAuth(eqEmr);
+        if (!authRes.ok) return;
+        authLabel = ` · ${authRes.label}`;
+      }
 
-    const branchCode = activeBranch.branchCode || activeBranch.docId;
-    const branchName = activeBranch.branchName || branchCode;
-    const tellerMark = operatorSession?.officialMark || 'MC-01-GOV-D3-028';
-    const txId = generateBankTxId(dir === 'deposit' ? 'DP' : 'WD', activeBranch.areaCode || branchCode);
+      const branchCode = activeBranch.branchCode || activeBranch.docId;
+      const branchName = activeBranch.branchName || branchCode;
+      const tellerMark = operatorSession?.officialMark || 'MC-01-GOV-D3-028';
+      const txId = generateBankTxId(dir === 'deposit' ? 'DP' : 'WD', activeBranch.areaCode || branchCode);
 
-    await upsertDoc(
-      'finance',
-      activeBank.id,
-      {
-        matVaultIon: dir === 'deposit' ? cur + deltaIon : cur - deltaIon,
-        transactions: [
-          {
-            id: `tx_${Date.now()}`,
-            txId,
-            timestamp: nowStr(),
-            type: dir === 'deposit' ? 'Deposit' : 'Withdrawal',
-            amountIon: dir === 'deposit' ? deltaIon : -deltaIon,
-            branchCode,
-            branchName,
-            tellerMark,
-            note: `${dir === 'deposit' ? 'Stored' : 'Withdrew'} ${formatMat(deltaIon)} at ${branchName}${authLabel}`,
-          },
-          ...(activeBank.transactions || []),
-        ].slice(0, 100),
-      },
-      false
-    );
+      await upsertDoc(
+        'finance',
+        activeBank.id,
+        {
+          matVaultIon: dir === 'deposit' ? cur + deltaIon : cur - deltaIon,
+          transactions: [
+            {
+              id: `tx_${Date.now()}`,
+              txId,
+              timestamp: nowStr(),
+              type: dir === 'deposit' ? 'Deposit' : 'Withdrawal',
+              amountIon: dir === 'deposit' ? deltaIon : -deltaIon,
+              branchCode,
+              branchName,
+              tellerMark,
+              note: `${dir === 'deposit' ? 'Stored' : 'Withdrew'} ${formatMat(deltaIon)} at ${branchName}${authLabel}`,
+            },
+            ...(activeBank.transactions || []),
+          ].slice(0, 100),
+        },
+        false
+      );
 
-    await maybeEmitBigPaymentAlert(
-      activeBank,
-      eqEmr,
-      `Big Mat Vault ${dir === 'deposit' ? 'Deposit' : 'Withdrawal'} (${formatMat(deltaIon)})`,
-      `${txId}: ${dir === 'deposit' ? 'Deposited' : 'Withdrew'} ${formatMat(deltaIon)} (~${eqEmr.toLocaleString()} EMR) on ${activeBank.docId} at ${branchCode}${authLabel}.`
-    );
+      await maybeEmitBigPaymentAlert(
+        activeBank,
+        eqEmr,
+        `Big Mat Vault ${dir === 'deposit' ? 'Deposit' : 'Withdrawal'} (${formatMat(deltaIon)})`,
+        `${txId}: ${dir === 'deposit' ? 'Deposited' : 'Withdrew'} ${formatMat(deltaIon)} (~${eqEmr.toLocaleString()} EMR) on ${activeBank.docId} at ${branchCode}${authLabel}.`
+      );
 
-    setLastReceipt({
-      txId,
-      kind: dir === 'deposit' ? 'In-Branch Mat Deposit' : 'In-Branch Mat Withdrawal',
-      summary: `${dir === 'deposit' ? '+' : '-'}${formatMat(deltaIon)} on ${activeBank.docId}${authLabel}`,
-      branch: `${branchCode} (${branchName})`,
+      setLastReceipt({
+        txId,
+        kind: dir === 'deposit' ? 'In-Branch Mat Deposit' : 'In-Branch Mat Withdrawal',
+        summary: `${dir === 'deposit' ? '+' : '-'}${formatMat(deltaIon)} on ${activeBank.docId}${authLabel}`,
+        branch: `${branchCode} (${branchName})`,
+      });
+      notify(`${txId}: ${dir === 'deposit' ? 'Deposited' : 'Withdrew'} ${formatMat(deltaIon)} at ${branchCode}`, 'success');
     });
-    notify(`${txId}: ${dir === 'deposit' ? 'Deposited' : 'Withdrew'} ${formatMat(deltaIon)} at ${branchCode}`, 'success');
   };
 
   const handleExchange = async () => {
     if (!isBankTeller || !activeBank || exchangeAmt <= 0 || !isAccountAtActiveBranch) return;
-    const branchCode = activeBranch?.branchCode || activeBranch?.docId;
-    const branchName = activeBranch?.branchName;
-    if (exchangeDir === 'MAT_TO_EMR') {
-      if ((activeBank.matVaultIon ?? 0) < exchangeAmt) {
-        notify('Insufficient Mat Vault ION for conversion.', 'error');
-        return;
+    const branchCode = activeBranch?.branchCode || activeBranch?.docId || activeBank.branchCode || 'BR-MC01-MAIN';
+    const branchName = activeBranch?.branchName || activeBank.branchName || branchCode;
+    await runSafe(async () => {
+      if (exchangeDir === 'MAT_TO_EMR') {
+        if ((activeBank.matVaultIon ?? 0) < exchangeAmt) {
+          notify('Insufficient Mat Vault ION for conversion.', 'error');
+          return;
+        }
+        const gainedEmr = ionToEmr(exchangeAmt, emrPerIon);
+        await upsertDoc(
+          'finance',
+          activeBank.id,
+          {
+            matVaultIon: (activeBank.matVaultIon ?? 0) - exchangeAmt,
+            emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) + gainedEmr).toFixed(2)),
+            transactions: [
+              {
+                id: `tx_${Date.now()}`,
+                timestamp: nowStr(),
+                type: 'Exchange',
+                amountIon: -exchangeAmt,
+                amountEmr: gainedEmr,
+                branchCode,
+                branchName,
+                note: `Converted ${formatMat(exchangeAmt)} → ${gainedEmr} EMR (1 ION = ${emrPerIon} EMR)`,
+              },
+              ...(activeBank.transactions || []),
+            ].slice(0, 100),
+          },
+          false
+        );
+        notify(`Exchanged ${formatMat(exchangeAmt)} into ${gainedEmr} EMR`, 'success');
+      } else {
+        if ((activeBank.emeraldBalance ?? 0) < exchangeAmt) {
+          notify('Insufficient EMR balance for conversion.', 'error');
+          return;
+        }
+        const gainedIon = emrToIon(exchangeAmt, emrPerIon);
+        await upsertDoc(
+          'finance',
+          activeBank.id,
+          {
+            emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) - exchangeAmt).toFixed(2)),
+            matVaultIon: (activeBank.matVaultIon ?? 0) + gainedIon,
+            transactions: [
+              {
+                id: `tx_${Date.now()}`,
+                timestamp: nowStr(),
+                type: 'Exchange',
+                amountEmr: -exchangeAmt,
+                amountIon: gainedIon,
+                branchCode,
+                branchName,
+                note: `Converted ${exchangeAmt} EMR → ${formatMat(gainedIon)} (1 ION = ${emrPerIon} EMR)`,
+              },
+              ...(activeBank.transactions || []),
+            ].slice(0, 100),
+          },
+          false
+        );
+        notify(`Exchanged ${exchangeAmt} EMR into ${formatMat(gainedIon)}`, 'success');
       }
-      const gainedEmr = ionToEmr(exchangeAmt, emrPerIon);
-      await upsertDoc(
-        'finance',
-        activeBank.id,
-        {
-          matVaultIon: (activeBank.matVaultIon ?? 0) - exchangeAmt,
-          emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) + gainedEmr).toFixed(2)),
-          transactions: [
-            {
-              id: `tx_${Date.now()}`,
-              timestamp: nowStr(),
-              type: 'Exchange',
-              amountIon: -exchangeAmt,
-              amountEmr: gainedEmr,
-              branchCode,
-              branchName,
-              note: `Converted ${formatMat(exchangeAmt)} → ${gainedEmr} EMR (1 ION = ${emrPerIon} EMR)`,
-            },
-            ...(activeBank.transactions || []),
-          ].slice(0, 100),
-        },
-        false
-      );
-      notify(`Exchanged ${formatMat(exchangeAmt)} into ${gainedEmr} EMR`, 'success');
-    } else {
-      if ((activeBank.emeraldBalance ?? 0) < exchangeAmt) {
-        notify('Insufficient EMR balance for conversion.', 'error');
-        return;
-      }
-      const gainedIon = emrToIon(exchangeAmt, emrPerIon);
-      await upsertDoc(
-        'finance',
-        activeBank.id,
-        {
-          emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) - exchangeAmt).toFixed(2)),
-          matVaultIon: (activeBank.matVaultIon ?? 0) + gainedIon,
-          transactions: [
-            {
-              id: `tx_${Date.now()}`,
-              timestamp: nowStr(),
-              type: 'Exchange',
-              amountEmr: -exchangeAmt,
-              amountIon: gainedIon,
-              branchCode,
-              branchName,
-              note: `Converted ${exchangeAmt} EMR → ${formatMat(gainedIon)} (1 ION = ${emrPerIon} EMR)`,
-            },
-            ...(activeBank.transactions || []),
-          ].slice(0, 100),
-        },
-        false
-      );
-      notify(`Exchanged ${exchangeAmt} EMR into ${formatMat(gainedIon)}`, 'success');
-    }
+    });
   };
 
   // Issue Debit or Credit Card (RuPay / Visa / Mastercard) — Home Branch Teller Only
@@ -1136,94 +1167,100 @@ export function CivicBankView({
     if (!isBankTeller || !activeBank || !isAccountAtActiveBranch) return;
     const gen = generateCardNumber(newCardNetwork);
     const docId = generateDocId('CD', activeBank.areaCode || 'BNK');
-    const mark = operatorSession?.officialMark || 'BANK-TELLER';
+    const mark = (operatorSession?.officialMark || 'BANK-TELLER').slice(0, 80);
     const isUpiCredit = newCardType === 'Credit' && newCardNetwork === 'RuPay';
 
-    await upsertDoc(
-      'finance',
-      `fin_cd_${Date.now()}`,
-      {
-        kind: 'card',
-        docId,
-        citizenDocId: activeBank.citizenDocId || '',
-        bankAccountId: activeBank.id,
-        bankDocId: activeBank.docId,
-        branchCode: activeBank.branchCode || activeBranch?.branchCode || 'BR-MC01-MAIN',
-        cardType: newCardType,
-        cardNetwork: newCardNetwork,
-        cardNumber: gen.formatted,
-        cardLast4: gen.last4,
-        cardExpiry: gen.expiry,
-        cardWithdrawalLimitEmr: newCardType === 'Debit' ? Math.max(50, newCardDebitLimit) : undefined,
-        creditLimitEmr: newCardType === 'Credit' ? Math.max(100, newCardCreditLimit) : undefined,
-        creditUsedEmr: newCardType === 'Credit' ? 0 : undefined,
-        upiCreditEnabled: isUpiCredit,
-        status: 'Active',
-        madeByMark: mark,
-        approvedByMark: mark,
-        approvalStatus: 'Approved',
-      },
-      true
-    );
+    await runSafe(async () => {
+      await upsertDoc(
+        'finance',
+        `fin_cd_${Date.now()}`,
+        {
+          kind: 'card',
+          docId,
+          citizenDocId: (activeBank.citizenDocId || '').slice(0, 40),
+          bankAccountId: activeBank.id,
+          bankDocId: activeBank.docId,
+          branchCode: (activeBank.branchCode || activeBranch?.branchCode || 'BR-MC01-MAIN').slice(0, 32),
+          cardType: newCardType,
+          cardNetwork: newCardNetwork,
+          cardNumber: gen.formatted,
+          cardLast4: gen.last4,
+          cardExpiry: gen.expiry,
+          cardWithdrawalLimitEmr: newCardType === 'Debit' ? Math.max(50, newCardDebitLimit) : undefined,
+          creditLimitEmr: newCardType === 'Credit' ? Math.max(100, newCardCreditLimit) : undefined,
+          creditUsedEmr: newCardType === 'Credit' ? 0 : undefined,
+          upiCreditEnabled: isUpiCredit,
+          status: 'Active',
+          madeByMark: mark,
+          approvedByMark: mark,
+          approvalStatus: 'Approved',
+        },
+        true
+      );
 
-    await upsertDoc(
-      'finance',
-      `fin_alr_${Date.now()}_cd`,
-      {
-        kind: 'bank_alert',
-        docId: generateDocId('ALR', activeBank.areaCode || 'CRD'),
-        citizenDocId: activeBank.citizenDocId || '',
-        bankAccountId: activeBank.id,
-        bankDocId: activeBank.docId,
-        branchCode: activeBank.branchCode || 'BR-MC01-MAIN',
-        alertType: 'CardActivity',
-        severity: 'info',
-        title: `New ${newCardNetwork} ${newCardType} Card Issued (${docId})`,
-        message: `${newCardNetwork} ${newCardType} •••• ${gen.last4} linked to ${activeBank.docId}.${isUpiCredit ? ' Enabled for Pay-Later UPI payments!' : ''}`,
-        read: false,
-        status: 'Active',
-        madeByMark: mark,
-      },
-      true
-    );
+      await upsertDoc(
+        'finance',
+        `fin_alr_${Date.now()}_cd`,
+        {
+          kind: 'bank_alert',
+          docId: generateDocId('ALR', activeBank.areaCode || 'CRD'),
+          citizenDocId: (activeBank.citizenDocId || '').slice(0, 40),
+          bankAccountId: activeBank.id,
+          bankDocId: activeBank.docId,
+          branchCode: (activeBank.branchCode || 'BR-MC01-MAIN').slice(0, 32),
+          alertType: 'CardActivity',
+          severity: 'info',
+          title: `New ${newCardNetwork} ${newCardType} Card Issued (${docId})`.slice(0, 120),
+          message: `${newCardNetwork} ${newCardType} •••• ${gen.last4} linked to ${activeBank.docId}.${isUpiCredit ? ' Enabled for Pay-Later UPI payments!' : ''}`.slice(0, 320),
+          read: false,
+          status: 'Active',
+          madeByMark: mark,
+        },
+        true
+      );
 
-    setShowIssueCard(false);
-    notify(`Issued ${newCardNetwork} ${newCardType} Card ${docId} (•••• ${gen.last4})`, 'success');
+      setShowIssueCard(false);
+      notify(`Issued ${newCardNetwork} ${newCardType} Card ${docId} (•••• ${gen.last4})`, 'success');
+    });
   };
 
   const handleToggleFreezeCard = async (card: FinanceRecord) => {
     const nextStatus = card.status === 'Frozen' ? 'Active' : 'Frozen';
-    await upsertDoc('finance', card.id, { status: nextStatus }, false);
-    if (activeBank) {
-      await upsertDoc(
-        'finance',
-        `fin_alr_${Date.now()}_frz`,
-        {
-          kind: 'bank_alert',
-          docId: generateDocId('ALR', activeBank.areaCode || 'CRD'),
-          citizenDocId: card.citizenDocId || activeBank.citizenDocId || '',
-          bankAccountId: activeBank.id,
-          bankDocId: activeBank.docId,
-          branchCode: activeBank.branchCode || 'BR-MC01-MAIN',
-          alertType: 'CardActivity',
-          severity: nextStatus === 'Frozen' ? 'warning' : 'info',
-          title: `Card ${nextStatus}: ${card.cardNetwork} ${card.cardType} •••• ${card.cardLast4}`,
-          message: `Card ${card.docId} is now ${nextStatus}.`,
-          read: false,
-          status: 'Active',
-          madeByMark: operatorSession?.officialMark || card.citizenDocId || 'HOLDER',
-        },
-        true
-      );
-    }
-    notify(`Card ${card.docId} is now ${nextStatus}`, 'info');
+    await runSafe(async () => {
+      await upsertDoc('finance', card.id, { status: nextStatus }, false);
+      if (activeBank) {
+        await upsertDoc(
+          'finance',
+          `fin_alr_${Date.now()}_frz`,
+          {
+            kind: 'bank_alert',
+            docId: generateDocId('ALR', activeBank.areaCode || 'CRD'),
+            citizenDocId: (card.citizenDocId || activeBank.citizenDocId || '').slice(0, 40),
+            bankAccountId: activeBank.id,
+            bankDocId: activeBank.docId,
+            branchCode: (activeBank.branchCode || 'BR-MC01-MAIN').slice(0, 32),
+            alertType: 'CardActivity',
+            severity: nextStatus === 'Frozen' ? 'warning' : 'info',
+            title: `Card ${nextStatus}: ${card.cardNetwork} ${card.cardType} •••• ${card.cardLast4}`.slice(0, 120),
+            message: `Card ${card.docId} is now ${nextStatus}.`.slice(0, 320),
+            read: false,
+            status: 'Active',
+            madeByMark: (operatorSession?.officialMark || card.citizenDocId || 'HOLDER').slice(0, 80),
+          },
+          true
+        );
+      }
+      notify(`Card ${card.docId} is now ${nextStatus}`, 'info');
+    });
   };
 
   const handleSaveDebitCardLimit = async (card: FinanceRecord) => {
     const val = Math.max(50, Number(editingDebitLimitVal) || 50);
-    await upsertDoc('finance', card.id, { cardWithdrawalLimitEmr: val }, false);
-    setEditingDebitLimitCardId('');
-    notify(`Updated ${card.cardNetwork} Debit •••• ${card.cardLast4} withdrawal limit to ${val} EMR`, 'success');
+    await runSafe(async () => {
+      await upsertDoc('finance', card.id, { cardWithdrawalLimitEmr: val }, false);
+      setEditingDebitLimitCardId('');
+      notify(`Updated ${card.cardNetwork} Debit •••• ${card.cardLast4} withdrawal limit to ${val} EMR`, 'success');
+    });
   };
 
   // Credit Card Direct Purchase (Pay Later — Visa / Mastercard / RuPay)
@@ -1235,40 +1272,42 @@ export function CivicBankView({
       return;
     }
     const txId = generateBankTxId('CC', card.cardNetwork || 'CRD');
-    await upsertDoc(
-      'finance',
-      card.id,
-      { creditUsedEmr: Number(((card.creditUsedEmr ?? 0) + cardSpendAmt).toFixed(2)) },
-      false
-    );
-    await upsertDoc(
-      'finance',
-      activeBank.id,
-      {
-        transactions: [
-          {
-            id: `tx_${Date.now()}`,
-            txId,
-            timestamp: nowStr(),
-            type: 'CreditCardSpend',
-            amountEmr: -cardSpendAmt,
-            counterparty: `${card.cardNetwork} Credit •••• ${card.cardLast4}`,
-            note: cardSpendMemo.trim() || `Pay-Later Card Spend (${card.cardNetwork} •••• ${card.cardLast4})`,
-          },
-          ...(activeBank.transactions || []),
-        ].slice(0, 100),
-      },
-      false
-    );
-    await maybeEmitBigPaymentAlert(
-      activeBank,
-      cardSpendAmt,
-      `Big Credit Card Spend (${cardSpendAmt.toLocaleString()} EMR)`,
-      `${txId}: Charged ${cardSpendAmt.toLocaleString()} EMR to ${card.cardNetwork} Credit •••• ${card.cardLast4} (${cardSpendMemo.trim() || 'Pay Later'}).`
-    );
-    setCardSpendTargetId('');
-    setCardSpendMemo('');
-    notify(`${txId}: Charged ${cardSpendAmt} EMR to ${card.cardNetwork} Credit •••• ${card.cardLast4} (Pay Later)`, 'success');
+    await runSafe(async () => {
+      await upsertDoc(
+        'finance',
+        card.id,
+        { creditUsedEmr: Number(((card.creditUsedEmr ?? 0) + cardSpendAmt).toFixed(2)) },
+        false
+      );
+      await upsertDoc(
+        'finance',
+        activeBank.id,
+        {
+          transactions: [
+            {
+              id: `tx_${Date.now()}`,
+              txId,
+              timestamp: nowStr(),
+              type: 'CreditCardSpend',
+              amountEmr: -cardSpendAmt,
+              counterparty: `${card.cardNetwork} Credit •••• ${card.cardLast4}`,
+              note: cardSpendMemo.trim() || `Pay-Later Card Spend (${card.cardNetwork} •••• ${card.cardLast4})`,
+            },
+            ...(activeBank.transactions || []),
+          ].slice(0, 100),
+        },
+        false
+      );
+      await maybeEmitBigPaymentAlert(
+        activeBank,
+        cardSpendAmt,
+        `Big Credit Card Spend (${cardSpendAmt.toLocaleString()} EMR)`,
+        `${txId}: Charged ${cardSpendAmt.toLocaleString()} EMR to ${card.cardNetwork} Credit •••• ${card.cardLast4} (${cardSpendMemo.trim() || 'Pay Later'}).`
+      );
+      setCardSpendTargetId('');
+      setCardSpendMemo('');
+      notify(`${txId}: Charged ${cardSpendAmt} EMR to ${card.cardNetwork} Credit •••• ${card.cardLast4} (Pay Later)`, 'success');
+    });
   };
 
   const handleCreditCardSpend = async (card: FinanceRecord) => {
@@ -1307,34 +1346,36 @@ export function CivicBankView({
       return;
     }
     const txId = generateBankTxId('CC', 'BILL');
-    await upsertDoc('finance', card.id, { creditUsedEmr: 0 }, false);
-    await upsertDoc(
-      'finance',
-      activeBank.id,
-      {
-        emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) - due).toFixed(2)),
-        transactions: [
-          {
-            id: `tx_${Date.now()}`,
-            txId,
-            timestamp: nowStr(),
-            type: 'CreditCardBill',
-            amountEmr: -due,
-            counterparty: `${card.cardNetwork} Credit •••• ${card.cardLast4}`,
-            note: `Settled ${card.cardNetwork} Credit Card Bill (${card.docId})`,
-          },
-          ...(activeBank.transactions || []),
-        ].slice(0, 100),
-      },
-      false
-    );
-    await maybeEmitBigPaymentAlert(
-      activeBank,
-      due,
-      `Big Credit Bill Payment (${due.toLocaleString()} EMR)`,
-      `${txId}: Paid ${due.toLocaleString()} EMR bill for ${card.cardNetwork} Credit •••• ${card.cardLast4} from ${activeBank.docId}.`
-    );
-    notify(`${txId}: Paid ${due.toLocaleString()} EMR bill for ${card.cardNetwork} Credit •••• ${card.cardLast4}`, 'success');
+    await runSafe(async () => {
+      await upsertDoc('finance', card.id, { creditUsedEmr: 0 }, false);
+      await upsertDoc(
+        'finance',
+        activeBank.id,
+        {
+          emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) - due).toFixed(2)),
+          transactions: [
+            {
+              id: `tx_${Date.now()}`,
+              txId,
+              timestamp: nowStr(),
+              type: 'CreditCardBill',
+              amountEmr: -due,
+              counterparty: `${card.cardNetwork} Credit •••• ${card.cardLast4}`,
+              note: `Settled ${card.cardNetwork} Credit Card Bill (${card.docId})`,
+            },
+            ...(activeBank.transactions || []),
+          ].slice(0, 100),
+        },
+        false
+      );
+      await maybeEmitBigPaymentAlert(
+        activeBank,
+        due,
+        `Big Credit Bill Payment (${due.toLocaleString()} EMR)`,
+        `${txId}: Paid ${due.toLocaleString()} EMR bill for ${card.cardNetwork} Credit •••• ${card.cardLast4} from ${activeBank.docId}.`
+      );
+      notify(`${txId}: Paid ${due.toLocaleString()} EMR bill for ${card.cardNetwork} Credit •••• ${card.cardLast4}`, 'success');
+    });
   };
 
   // Send Instant UPI Payment — Supports BOTH Bank Account Balance AND RuPay Credit Card (Pay Later)!
@@ -1380,119 +1421,121 @@ export function CivicBankView({
         ? resolvedUpiRecipient.matchedHandle
         : `${resolvedUpiRecipient.holderName} (MC Username)`;
 
-    if (usingRuPayCredit && ruPayCard) {
-      // Pay via RuPay Credit Card on UPI (Pay Later!)
-      await upsertDoc(
-        'finance',
-        ruPayCard.id,
-        {
-          creditUsedEmr: Number(((ruPayCard.creditUsedEmr ?? 0) + upiAmountEmr).toFixed(2)),
-        },
-        false
-      );
+    await runSafe(async () => {
+      if (usingRuPayCredit && ruPayCard) {
+        // Pay via RuPay Credit Card on UPI (Pay Later!)
+        await upsertDoc(
+          'finance',
+          ruPayCard.id,
+          {
+            creditUsedEmr: Number(((ruPayCard.creditUsedEmr ?? 0) + upiAmountEmr).toFixed(2)),
+          },
+          false
+        );
 
-      const cardLinkedBank =
-        bankAccounts.find((b) => b.id === ruPayCard.bankAccountId) || activeBank;
+        const cardLinkedBank =
+          bankAccounts.find((b) => b.id === ruPayCard.bankAccountId) || activeBank;
+        await upsertDoc(
+          'finance',
+          cardLinkedBank.id,
+          {
+            transactions: [
+              {
+                id: `tx_${Date.now()}`,
+                txId,
+                timestamp: nowStr(),
+                type: 'CreditCardUPI',
+                amountEmr: -upiAmountEmr,
+                counterparty: `${resolvedUpiRecipient.holderName} (${targetBank.docId})`,
+                upiId: resolvedUpiRecipient.matchedHandle,
+                note:
+                  upiMemo.trim() ||
+                  `RuPay Credit UPI (•••• ${ruPayCard.cardLast4} · Pay Later) to ${receiverDisplay}`,
+              },
+              ...(cardLinkedBank.transactions || []),
+            ].slice(0, 100),
+          },
+          false
+        );
+
+        await maybeEmitBigPaymentAlert(
+          cardLinkedBank,
+          upiAmountEmr,
+          `Big RuPay Credit UPI Payment (${upiAmountEmr.toLocaleString()} EMR)`,
+          `${txId}: Paid ${upiAmountEmr.toLocaleString()} EMR via RuPay Credit •••• ${ruPayCard.cardLast4} to ${receiverDisplay}.`
+        );
+      } else {
+        await upsertDoc(
+          'finance',
+          activeBank.id,
+          {
+            emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) - upiAmountEmr).toFixed(2)),
+            transactions: [
+              {
+                id: `tx_${Date.now()}`,
+                txId,
+                timestamp: nowStr(),
+                type: 'UPIPayment',
+                amountEmr: -upiAmountEmr,
+                counterparty: `${resolvedUpiRecipient.holderName} (${targetBank.docId})`,
+                upiId: resolvedUpiRecipient.matchedHandle,
+                note: upiMemo.trim() || `UPI Pay to ${receiverDisplay}`,
+              },
+              ...(activeBank.transactions || []),
+            ].slice(0, 100),
+          },
+          false
+        );
+
+        await maybeEmitBigPaymentAlert(
+          activeBank,
+          upiAmountEmr,
+          `Big Outgoing UPI Payment (${upiAmountEmr.toLocaleString()} EMR)`,
+          `${txId}: Sent ${upiAmountEmr.toLocaleString()} EMR from ${activeBank.docId} to ${receiverDisplay}.`
+        );
+      }
+
+      // Credit Recipient Bank Account immediately
       await upsertDoc(
         'finance',
-        cardLinkedBank.id,
+        targetBank.id,
         {
+          emeraldBalance: Number(((targetBank.emeraldBalance ?? 0) + upiAmountEmr).toFixed(2)),
           transactions: [
             {
-              id: `tx_${Date.now()}`,
-              txId,
-              timestamp: nowStr(),
-              type: 'CreditCardUPI',
-              amountEmr: -upiAmountEmr,
-              counterparty: `${resolvedUpiRecipient.holderName} (${targetBank.docId})`,
-              upiId: resolvedUpiRecipient.matchedHandle,
-              note:
-                upiMemo.trim() ||
-                `RuPay Credit UPI (•••• ${ruPayCard.cardLast4} · Pay Later) to ${receiverDisplay}`,
-            },
-            ...(cardLinkedBank.transactions || []),
-          ].slice(0, 100),
-        },
-        false
-      );
-
-      await maybeEmitBigPaymentAlert(
-        cardLinkedBank,
-        upiAmountEmr,
-        `Big RuPay Credit UPI Payment (${upiAmountEmr.toLocaleString()} EMR)`,
-        `${txId}: Paid ${upiAmountEmr.toLocaleString()} EMR via RuPay Credit •••• ${ruPayCard.cardLast4} to ${receiverDisplay}.`
-      );
-    } else {
-      await upsertDoc(
-        'finance',
-        activeBank.id,
-        {
-          emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) - upiAmountEmr).toFixed(2)),
-          transactions: [
-            {
-              id: `tx_${Date.now()}`,
+              id: `tx_${Date.now()}_r`,
               txId,
               timestamp: nowStr(),
               type: 'UPIPayment',
-              amountEmr: -upiAmountEmr,
-              counterparty: `${resolvedUpiRecipient.holderName} (${targetBank.docId})`,
+              amountEmr: upiAmountEmr,
+              counterparty: `${senderHolder} (${usingRuPayCredit ? 'RuPay Credit UPI' : activeBank.docId})`,
               upiId: resolvedUpiRecipient.matchedHandle,
-              note: upiMemo.trim() || `UPI Pay to ${receiverDisplay}`,
+              note:
+                upiMemo.trim() ||
+                `UPI Received from ${senderHolder}${usingRuPayCredit ? ' (RuPay Credit)' : ''} via ${receiverDisplay}`,
             },
-            ...(activeBank.transactions || []),
+            ...(targetBank.transactions || []),
           ].slice(0, 100),
         },
         false
       );
 
       await maybeEmitBigPaymentAlert(
-        activeBank,
+        targetBank,
         upiAmountEmr,
-        `Big Outgoing UPI Payment (${upiAmountEmr.toLocaleString()} EMR)`,
-        `${txId}: Sent ${upiAmountEmr.toLocaleString()} EMR from ${activeBank.docId} to ${receiverDisplay}.`
+        `Big Incoming UPI Payment (${upiAmountEmr.toLocaleString()} EMR)`,
+        `${txId}: Received ${upiAmountEmr.toLocaleString()} EMR into ${targetBank.docId} from ${senderHolder}.`
       );
-    }
 
-    // Credit Recipient Bank Account immediately
-    await upsertDoc(
-      'finance',
-      targetBank.id,
-      {
-        emeraldBalance: Number(((targetBank.emeraldBalance ?? 0) + upiAmountEmr).toFixed(2)),
-        transactions: [
-          {
-            id: `tx_${Date.now()}_r`,
-            txId,
-            timestamp: nowStr(),
-            type: 'UPIPayment',
-            amountEmr: upiAmountEmr,
-            counterparty: `${senderHolder} (${usingRuPayCredit ? 'RuPay Credit UPI' : activeBank.docId})`,
-            upiId: resolvedUpiRecipient.matchedHandle,
-            note:
-              upiMemo.trim() ||
-              `UPI Received from ${senderHolder}${usingRuPayCredit ? ' (RuPay Credit)' : ''} via ${receiverDisplay}`,
-          },
-          ...(targetBank.transactions || []),
-        ].slice(0, 100),
-      },
-      false
-    );
-
-    await maybeEmitBigPaymentAlert(
-      targetBank,
-      upiAmountEmr,
-      `Big Incoming UPI Payment (${upiAmountEmr.toLocaleString()} EMR)`,
-      `${txId}: Received ${upiAmountEmr.toLocaleString()} EMR into ${targetBank.docId} from ${senderHolder}.`
-    );
-
-    setUpiMemo('');
-    setUpiTargetInput('');
-    notify(
-      usingRuPayCredit
-        ? `RuPay Credit UPI ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay} (Pay Later)`
-        : `UPI Payment ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay}`,
-      'success'
-    );
+      setUpiMemo('');
+      setUpiTargetInput('');
+      notify(
+        usingRuPayCredit
+          ? `RuPay Credit UPI ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay} (Pay Later)`
+          : `UPI Payment ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay}`,
+        'success'
+      );
+    });
   };
 
   const handleSendUpiPayment = async (e: React.FormEvent) => {
@@ -1563,86 +1606,90 @@ export function CivicBankView({
     const bank =
       citizenAccs.find((b) => b.isDefaultUsernameReceive) || citizenAccs[0];
     const amountIon = tax.amountIon ?? 0;
-    if (currency === 'EMR' && bank) {
-      const emrNeeded = ionToEmr(amountIon, emrPerIon);
-      if ((bank.emeraldBalance ?? 0) < emrNeeded) {
-        notify(`Need ${emrNeeded} EMR in Bank Account ${bank.docId}.`, 'error');
-        return;
+    await runSafe(async () => {
+      if (currency === 'EMR' && bank) {
+        const emrNeeded = ionToEmr(amountIon, emrPerIon);
+        if ((bank.emeraldBalance ?? 0) < emrNeeded) {
+          notify(`Need ${emrNeeded} EMR in Bank Account ${bank.docId}.`, 'error');
+          return;
+        }
+        await upsertDoc(
+          'finance',
+          bank.id,
+          {
+            emeraldBalance: Number(((bank.emeraldBalance ?? 0) - emrNeeded).toFixed(2)),
+            transactions: [
+              {
+                id: `tx_${Date.now()}`,
+                timestamp: nowStr(),
+                type: 'TaxPayment',
+                amountEmr: -emrNeeded,
+                note: `Paid Tax Bill ${tax.docId} (${tax.category})`,
+              },
+              ...(bank.transactions || []),
+            ].slice(0, 100),
+          },
+          false
+        );
+        await maybeEmitBigPaymentAlert(
+          bank,
+          emrNeeded,
+          `Big Tax Payment (${emrNeeded.toLocaleString()} EMR)`,
+          `Paid Tax Bill ${tax.docId} (${emrNeeded.toLocaleString()} EMR) from ${bank.docId}.`
+        );
+      } else if (currency === 'MAT' && bank) {
+        if ((bank.matVaultIon ?? 0) < amountIon) {
+          notify(`Need ${formatMat(amountIon)} in Mat Vault.`, 'error');
+          return;
+        }
+        await upsertDoc(
+          'finance',
+          bank.id,
+          {
+            matVaultIon: (bank.matVaultIon ?? 0) - amountIon,
+            transactions: [
+              {
+                id: `tx_${Date.now()}`,
+                timestamp: nowStr(),
+                type: 'TaxPayment',
+                amountIon: -amountIon,
+                note: `Paid Tax Bill ${tax.docId} via Mat Vault`,
+              },
+              ...(bank.transactions || []),
+            ].slice(0, 100),
+          },
+          false
+        );
       }
-      await upsertDoc(
-        'finance',
-        bank.id,
-        {
-          emeraldBalance: Number(((bank.emeraldBalance ?? 0) - emrNeeded).toFixed(2)),
-          transactions: [
-            {
-              id: `tx_${Date.now()}`,
-              timestamp: nowStr(),
-              type: 'TaxPayment',
-              amountEmr: -emrNeeded,
-              note: `Paid Tax Bill ${tax.docId} (${tax.category})`,
-            },
-            ...(bank.transactions || []),
-          ].slice(0, 100),
-        },
-        false
-      );
-      await maybeEmitBigPaymentAlert(
-        bank,
-        emrNeeded,
-        `Big Tax Payment (${emrNeeded.toLocaleString()} EMR)`,
-        `Paid Tax Bill ${tax.docId} (${emrNeeded.toLocaleString()} EMR) from ${bank.docId}.`
-      );
-    } else if (currency === 'MAT' && bank) {
-      if ((bank.matVaultIon ?? 0) < amountIon) {
-        notify(`Need ${formatMat(amountIon)} in Mat Vault.`, 'error');
-        return;
-      }
-      await upsertDoc(
-        'finance',
-        bank.id,
-        {
-          matVaultIon: (bank.matVaultIon ?? 0) - amountIon,
-          transactions: [
-            {
-              id: `tx_${Date.now()}`,
-              timestamp: nowStr(),
-              type: 'TaxPayment',
-              amountIon: -amountIon,
-              note: `Paid Tax Bill ${tax.docId} via Mat Vault`,
-            },
-            ...(bank.transactions || []),
-          ].slice(0, 100),
-        },
-        false
-      );
-    }
-    await upsertDoc('finance', tax.id, { status: 'Paid', paidCurrency: currency }, false);
-    notify(`Tax Bill ${tax.docId} marked Paid (${currency})`, 'success');
+      await upsertDoc('finance', tax.id, { status: 'Paid', paidCurrency: currency }, false);
+      notify(`Tax Bill ${tax.docId} marked Paid (${currency})`, 'success');
+    });
   };
 
   const handleIssueTax = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!taxCitizenDocId || taxAmountIon <= 0) return;
     const docId = generateDocId('TX', '2026');
-    const mark = operatorSession?.officialMark || 'MC-01-GOV-D3-028';
-    await upsertDoc(
-      'finance',
-      `fin_tx_${Date.now()}`,
-      {
-        kind: 'tax',
-        docId,
-        citizenDocId: taxCitizenDocId,
-        category: taxCategory,
-        amountIon: taxAmountIon,
-        status: 'Unpaid',
-        madeByMark: mark,
-        approvedByMark: mark,
-        approvalStatus: 'Approved',
-      },
-      true
-    );
-    notify(`Issued Tax Bill ${docId}`, 'success');
+    const mark = (operatorSession?.officialMark || 'MC-01-GOV-D3-028').slice(0, 80);
+    await runSafe(async () => {
+      await upsertDoc(
+        'finance',
+        `fin_tx_${Date.now()}`,
+        {
+          kind: 'tax',
+          docId,
+          citizenDocId: taxCitizenDocId.slice(0, 40),
+          category: taxCategory,
+          amountIon: taxAmountIon,
+          status: 'Unpaid',
+          madeByMark: mark,
+          approvedByMark: mark,
+          approvalStatus: 'Approved',
+        },
+        true
+      );
+      notify(`Issued Tax Bill ${docId}`, 'success');
+    });
   };
 
   const autoCalcLandTax = () => {
