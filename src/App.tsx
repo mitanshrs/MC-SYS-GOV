@@ -14,14 +14,17 @@ import { OfflineIndicator } from './components/InstallAppsHub';
 import { getCurrentAppMode } from './hooks/usePWAInstall';
 
 function RegistryShell() {
-  const { activeCitizen, operatorSession, toast } = useCivic();
+  const { user, authReady, registryReady, activeCitizen, operatorSession, toast } = useCivic();
   const appMode = getCurrentAppMode();
+  const cloudReady = Boolean(authReady && user && registryReady);
 
   return (
     <>
       <OfflineIndicator />
 
-      {operatorSession ? (
+      {!cloudReady ? (
+        <PortalEntry />
+      ) : operatorSession ? (
         <GovToolsPortal />
       ) : activeCitizen ? (
         appMode === 'bank' ? (

@@ -101,10 +101,13 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<strin
   return sanitizeFirestoreValue(obj) as Record<string, unknown>;
 }
 
-function formatWriteError(err: unknown): string {
+function formatWriteError(err: unknown, contextLabel?: string): string {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
-    return 'Permission denied by Firestore rules. Ensure you are signed in with a verified Google account and retry.';
+    const email = auth.currentUser?.email || 'not signed in';
+    const verified = auth.currentUser?.emailVerified ? 'verified' : 'unverified';
+    const target = contextLabel ? ` on ${contextLabel}` : '';
+    return `Permission denied${target} (${email}, ${verified}).`;
   }
   if (raw.includes('Quota exceeded')) {
     return 'Firestore daily quota exceeded. Please try again after midnight Pacific.';
@@ -492,11 +495,17 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
   const upsertDoc = useCallback(
     async (subcollection: string, rawId: string, data: Record<string, unknown>, isCreate = false) => {
+      if (!auth.currentUser) {
+        const msg = 'Not signed in with Google. Please reconnect and try again.';
+        notify(`Save failed: ${msg}`, 'error');
+        throw new Error(msg);
+      }
       const id = sanitizeDocKey(rawId);
       const path = `registries/${REGISTRY_ID}/${subcollection}/${id}`;
       const ref = doc(db, 'registries', REGISTRY_ID, subcollection, id);
       const clean = stripUndefined(data);
       delete clean.id;
+      let opType = isCreate ? OperationType.CREATE : OperationType.UPDATE;
       try {
         if (isCreate) {
           await setDoc(ref, {
@@ -507,21 +516,27 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         } else {
           const snap = await getDoc(ref);
           if (!snap.exists()) {
+            opType = OperationType.CREATE;
             await setDoc(ref, {
               ...clean,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
           } else {
-            await updateDoc(ref, {
+            const existingData = snap.data();
+            const patchPayload: Record<string, unknown> = {
               ...clean,
               updatedAt: serverTimestamp(),
-            });
+            };
+            if (!existingData?.createdAt) {
+              patchPayload.createdAt = serverTimestamp();
+            }
+            await updateDoc(ref, patchPayload);
           }
         }
       } catch (err) {
-        notify(`Save failed: ${formatWriteError(err)}`, 'error');
-        handleFirestoreError(err, isCreate ? OperationType.CREATE : OperationType.UPDATE, path);
+        notify(`Save failed: ${formatWriteError(err, `${opType} ${subcollection}/${id}`)}`, 'error');
+        handleFirestoreError(err, opType, path);
       }
     },
     [notify]
@@ -529,12 +544,17 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
   const removeDoc = useCallback(
     async (subcollection: string, rawId: string) => {
+      if (!auth.currentUser) {
+        const msg = 'Not signed in with Google. Please reconnect and try again.';
+        notify(`Delete failed: ${msg}`, 'error');
+        throw new Error(msg);
+      }
       const id = sanitizeDocKey(rawId);
       const path = `registries/${REGISTRY_ID}/${subcollection}/${id}`;
       try {
         await deleteDoc(doc(db, 'registries', REGISTRY_ID, subcollection, id));
       } catch (err) {
-        notify(`Delete failed: ${formatWriteError(err)}`, 'error');
+        notify(`Delete failed: ${formatWriteError(err, `delete ${subcollection}/${id}`)}`, 'error');
         handleFirestoreError(err, OperationType.DELETE, path);
       }
     },
@@ -545,6 +565,11 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     async (
       patch: Partial<Pick<RegistryMeta, 'name' | 'emrPerIon' | 'tierConfigs' | 'discountConfig'>>
     ) => {
+      if (!auth.currentUser) {
+        const msg = 'Not signed in with Google. Please reconnect and try again.';
+        notify(`Settings update failed: ${msg}`, 'error');
+        throw new Error(msg);
+      }
       const path = `registries/${REGISTRY_ID}`;
       try {
         await updateDoc(doc(db, 'registries', REGISTRY_ID), {
@@ -553,7 +578,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         });
         notify('Registry settings saved to Firebase', 'success');
       } catch (err) {
-        notify(`Settings update failed: ${formatWriteError(err)}`, 'error');
+        notify(`Settings update failed: ${formatWriteError(err, 'update registries/main')}`, 'error');
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
