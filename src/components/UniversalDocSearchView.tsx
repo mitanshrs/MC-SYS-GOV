@@ -74,6 +74,7 @@ export function UniversalDocSearchView({
     workers,
     shops,
     approvals,
+    branches,
     bankAccounts,
     taxBills,
     scanLogs,
@@ -99,6 +100,7 @@ export function UniversalDocSearchView({
 
     // 1. Citizens (CZ) & Embedded Civic Records (CR)
     for (const c of citizens) {
+      const citizenBankAccts = bankAccounts.filter((b) => b.citizenDocId === c.docId);
       items.push({
         key: `cz:${c.id}`,
         docId: c.docId,
@@ -122,7 +124,7 @@ export function UniversalDocSearchView({
           c.docId,
           c.username,
           c.homeAreaCode,
-          c.setupCode,
+          c.passwordSet ? '' : c.setupCode,
           c.agentAccessCode || '',
           c.standing,
           c.bannedCityCodes.join(' '),
@@ -136,7 +138,13 @@ export function UniversalDocSearchView({
           { label: 'Minecraft Username', value: c.username, mono: true },
           { label: 'Home Area', value: c.homeAreaCode, mono: true },
           { label: 'Civic Standing', value: c.standing },
-          { label: 'Setup Code', value: `${c.setupCode} (${c.setupClaimed ? 'Claimed' : 'Unclaimed'})`, mono: true },
+          {
+            label: 'Login Security',
+            value: c.passwordSet
+              ? 'Private Password Set (Hidden)'
+              : `Setup Code: ${c.setupCode} (${c.setupClaimed ? 'Claimed' : 'Unclaimed'})`,
+            mono: !c.passwordSet,
+          },
           { label: 'Fixed Agent Access Code', value: c.agentAccessCode || 'Not generated', mono: true },
           {
             label: 'City Entry Bans',
@@ -145,7 +153,7 @@ export function UniversalDocSearchView({
           },
           {
             label: 'Linked Holdings',
-            value: `${plots.filter((p) => p.citizenDocId === c.docId).length} plots · ${passes.filter((p) => p.citizenDocId === c.docId).length} passes · ${bankAccounts.find((b) => b.citizenDocId === c.docId)?.docId || 'No BK'}`,
+            value: `${plots.filter((p) => p.citizenDocId === c.docId).length} plots · ${passes.filter((p) => p.citizenDocId === c.docId).length} passes · ${citizenBankAccts.length > 0 ? `${citizenBankAccts.length} BK (${citizenBankAccts.map((b) => b.docId).join(', ')})` : 'No BK'}`,
             mono: true,
           },
         ],
@@ -356,17 +364,55 @@ export function UniversalDocSearchView({
       });
     }
 
-    // 4. Civic Bank Accounts (BK)
+    // 4a. Civic Bank Branches (BR)
+    for (const br of branches) {
+      const branchAccts = bankAccounts.filter((b) => b.branchCode === br.branchCode);
+      items.push({
+        key: `br:${br.id}`,
+        docId: br.docId,
+        prefix: 'BR',
+        typeLabel: 'Civic Bank Branch',
+        category: 'finance',
+        title: br.branchName || br.docId,
+        subtitle: `Branch ${br.branchCode || br.docId} · Area ${br.areaCode || '—'} · ${branchAccts.length} linked accounts`,
+        status: br.status || 'Active',
+        statusTone: 'emerald',
+        madeByMark: br.madeByMark,
+        approvedByMark: br.approvedByMark,
+        approvalStatus: br.approvalStatus,
+        targetTab: 'bank',
+        searchTokens: [
+          br.docId,
+          br.branchCode || '',
+          br.branchName || '',
+          br.areaCode || '',
+          br.status || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Branch Doc ID', value: br.docId, mono: true },
+          { label: 'Branch Code', value: br.branchCode || br.docId, mono: true },
+          { label: 'Branch Name', value: br.branchName || '—' },
+          { label: 'City Area', value: br.areaCode || '—', mono: true },
+          { label: 'Linked Accounts', value: `${branchAccts.length} bank accounts` },
+        ],
+      });
+    }
+
+    // 4b. Civic Bank Accounts (BK) + Indexed Deposit (DP), Withdrawal (WD) & UPI (UP) Receipts
     for (const bk of bankAccounts) {
       const owner = citizens.find((c) => c.docId === bk.citizenDocId);
+      const acctType = bk.accountType || 'Savings';
+      const upiList = bk.upiIds || [];
       items.push({
         key: `bk:${bk.id}`,
         docId: bk.docId,
         prefix: 'BK',
-        typeLabel: 'Civic Bank Account',
+        typeLabel: `Civic Bank (${acctType})`,
         category: 'finance',
-        title: owner ? `${owner.username} (${bk.citizenDocId})` : bk.citizenDocId || bk.docId,
-        subtitle: `${(bk.emeraldBalance ?? 0).toLocaleString()} EMR · Mat Vault ${formatMat(bk.matVaultIon ?? 0)}`,
+        title: `${owner ? owner.username : bk.citizenDocId || bk.docId}${bk.accountLabel ? ` — ${bk.accountLabel}` : ''}`,
+        subtitle: `${acctType} · ${(bk.emeraldBalance ?? 0).toLocaleString()} EMR · Vault ${formatMat(bk.matVaultIon ?? 0)}${bk.branchCode ? ` · ${bk.branchCode}` : ''}`,
         status: bk.status || 'Active',
         statusTone: 'emerald',
         amountIon: bk.matVaultIon ?? 0,
@@ -378,6 +424,11 @@ export function UniversalDocSearchView({
           bk.docId,
           bk.citizenDocId || '',
           owner?.username || '',
+          acctType,
+          bk.accountLabel || '',
+          bk.branchCode || '',
+          bk.branchName || '',
+          upiList.join(' '),
           bk.status || '',
           bk.madeByMark || '',
           bk.approvedByMark || '',
@@ -392,15 +443,93 @@ export function UniversalDocSearchView({
             mono: true,
             jumpDocId: bk.citizenDocId,
           },
+          {
+            label: 'Account Type & Label',
+            value: `${acctType}${bk.accountLabel ? ` · ${bk.accountLabel}` : ''}${bk.isDefaultUsernameReceive ? ' (Default Username Pay)' : ''}`,
+          },
+          {
+            label: 'Home Bank Branch',
+            value: bk.branchCode ? `${bk.branchCode}${bk.branchName ? ` — ${bk.branchName}` : ''}` : 'Central Registry',
+            mono: true,
+            jumpDocId: bk.branchCode,
+          },
           { label: 'Emerald Balance', value: `${(bk.emeraldBalance ?? 0).toLocaleString()} EMR`, mono: true },
           { label: 'Mat Currency Vault', value: `${formatMat(bk.matVaultIon ?? 0)} (${(bk.matVaultIon ?? 0).toLocaleString()} ION)`, mono: true },
+          {
+            label: 'UPI Handles',
+            value: upiList.length > 0 ? upiList.join(', ') : 'None registered',
+            mono: true,
+          },
           { label: 'Ledger Entries', value: `${(bk.transactions || []).length} transactions` },
         ],
-        notes: (bk.transactions || []).slice(0, 8).map(
+        notes: (bk.transactions || []).slice(0, 10).map(
           (tx) =>
-            `${tx.timestamp} · ${tx.type} · ${tx.amountEmr !== undefined ? `${tx.amountEmr >= 0 ? '+' : ''}${tx.amountEmr} EMR ` : ''}${tx.amountIon !== undefined ? `${tx.amountIon >= 0 ? '+' : ''}${tx.amountIon} ION ` : ''}— ${tx.note}`
+            `${tx.txId ? `[${tx.txId}] ` : ''}${tx.timestamp} · ${tx.type}${tx.branchCode ? ` @ ${tx.branchCode}` : ''} · ${tx.amountEmr !== undefined ? `${tx.amountEmr >= 0 ? '+' : ''}${tx.amountEmr} EMR ` : ''}${tx.amountIon !== undefined ? `${tx.amountIon >= 0 ? '+' : ''}${tx.amountIon} ION ` : ''}— ${tx.note}`
         ),
       });
+
+      for (const tx of bk.transactions || []) {
+        if (!tx.txId) continue;
+        const txPrefix = tx.txId.split('-')[0] || 'TXN';
+        if (txPrefix !== 'DP' && txPrefix !== 'WD' && txPrefix !== 'UP') continue;
+        items.push({
+          key: `btx:${bk.id}:${tx.id}`,
+          docId: tx.txId,
+          prefix: txPrefix,
+          typeLabel:
+            txPrefix === 'DP'
+              ? 'Bank Deposit Receipt'
+              : txPrefix === 'WD'
+              ? 'Bank Withdrawal Receipt'
+              : 'Instant UPI Receipt',
+          category: 'finance',
+          title: `${tx.type} · ${owner ? owner.username : bk.citizenDocId || bk.docId}`,
+          subtitle: `${bk.docId}${tx.branchCode ? ` · Branch ${tx.branchCode}` : ''}${tx.counterparty ? ` · ${tx.counterparty}` : ''} · ${tx.timestamp}`,
+          status: txPrefix === 'WD' ? 'Withdrawn' : txPrefix === 'DP' ? 'Deposited' : 'Settled',
+          statusTone: txPrefix === 'WD' ? 'amber' : 'emerald',
+          amountIon: tx.amountIon !== undefined ? Math.abs(tx.amountIon) : undefined,
+          madeByMark: tx.tellerMark,
+          targetTab: 'bank',
+          searchTokens: [
+            tx.txId,
+            tx.type,
+            bk.docId,
+            bk.citizenDocId || '',
+            owner?.username || '',
+            tx.branchCode || '',
+            tx.branchName || '',
+            tx.tellerMark || '',
+            tx.counterparty || '',
+            tx.note,
+          ]
+            .join(' ')
+            .toLowerCase(),
+          details: [
+            { label: 'Receipt ID', value: tx.txId, mono: true },
+            { label: 'Bank Account', value: bk.docId, mono: true, jumpDocId: bk.docId },
+            {
+              label: 'Account Holder',
+              value: owner ? `${owner.username} (${bk.citizenDocId})` : bk.citizenDocId || '—',
+              mono: true,
+              jumpDocId: bk.citizenDocId,
+            },
+            {
+              label: 'Branch / Counterparty',
+              value: tx.branchCode
+                ? `${tx.branchCode}${tx.branchName ? ` — ${tx.branchName}` : ''}`
+                : tx.counterparty || 'Instant UPI Network',
+              mono: true,
+              jumpDocId: tx.branchCode,
+            },
+            {
+              label: 'Amount',
+              value: `${tx.amountEmr !== undefined ? `${tx.amountEmr >= 0 ? '+' : ''}${tx.amountEmr} EMR` : ''}${tx.amountEmr !== undefined && tx.amountIon !== undefined ? ' · ' : ''}${tx.amountIon !== undefined ? `${tx.amountIon >= 0 ? '+' : ''}${tx.amountIon} ION` : ''}`,
+              mono: true,
+            },
+            { label: 'Timestamp & Note', value: `${tx.timestamp} — ${tx.note}` },
+          ],
+        });
+      }
     }
 
     // 5. Tax Bills (TX)
@@ -760,6 +889,7 @@ export function UniversalDocSearchView({
     citizens,
     plots,
     passes,
+    branches,
     bankAccounts,
     taxBills,
     scanLogs,
@@ -813,7 +943,7 @@ export function UniversalDocSearchView({
     { id: 'citizens', label: 'CZ / CR' },
     { id: 'passes', label: 'TR / HW / IC / PP / MB' },
     { id: 'plots', label: 'Plots (PL)' },
-    { id: 'finance', label: 'BK / TX / SC' },
+    { id: 'finance', label: 'BK / BR / DP / WD / UP / TX' },
     { id: 'staff', label: 'GO / WK / SH / APR' },
     { id: 'network', label: 'Network' },
   ];
@@ -825,7 +955,7 @@ export function UniversalDocSearchView({
           Universal Document ID Searcher
         </h2>
         <p className="text-sm text-slate-600 mt-0.5">
-          Admin, Management &amp; City Office lookup across every official document ID (CZ, CR, PL, TR, HW, IC, PP, MB, BK, TX, SC, GO, WK, SH), staff mark, or citizen username.
+          Admin, Management &amp; City Office lookup across every official document ID (CZ, CR, PL, TR, HW, IC, PP, MB, BK, BR, DP, WD, UP, TX, SC, GO, WK, SH), UPI ID, staff mark, or citizen username.
         </p>
       </div>
 
@@ -839,7 +969,7 @@ export function UniversalDocSearchView({
             onChange={(e) => setQuery(e.target.value)}
             autoComplete="off"
             spellCheck={false}
-            placeholder="Enter any Doc ID (e.g. CZ-MC03-1002, HW-MC302-4001, PL-MC02-2001, TX-2026-7001, MC-01-ATS-02) or username..."
+            placeholder="Enter any Doc ID (e.g. CZ-MC03-1002, DP-MC01-..., WD-..., UP-..., name@mcbank, MC-01-ATS-02) or username..."
             className="w-full pl-10 pr-10 py-3 text-sm font-mono bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
           />
           {query && (

@@ -4,6 +4,7 @@ import {
   Check,
   Download,
   Edit3,
+  Lock,
   Settings,
   Shield,
   Store,
@@ -12,7 +13,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { isFieldCheckerRank, useCivic } from '../context/CivicContext';
+import { isBankBranchRank, isFieldCheckerRank, useCivic } from '../context/CivicContext';
 import {
   formatBuildingPrefix,
   formatFieldWorkerId,
@@ -21,6 +22,7 @@ import {
   generateDocId,
   ionToEmr,
 } from '../lib/currency';
+import { hashSecret } from '../lib/security';
 import { ALL_TOOL_PERMISSIONS } from '../lib/seedData';
 import { DEFAULT_HIGHWAY_LANES } from '../lib/transit';
 import { DualCurrencyDisplay } from './ProvenanceFooter';
@@ -42,7 +44,10 @@ export function GovStaffAndQueueView() {
     workers,
     shops,
     approvals,
+    branches,
     bankAccounts,
+    isRegistryOwner,
+    adminLockConfigured,
     operatorSession,
     hasTool,
     upsertDoc,
@@ -50,6 +55,7 @@ export function GovStaffAndQueueView() {
     approveRequest,
     declineRequest,
     updateRegistrySettings,
+    setupAdminLockPasscode,
     exportRegistryJson,
     importRegistryJson,
     seedStarterWorld,
@@ -158,12 +164,17 @@ export function GovStaffAndQueueView() {
   const [sellerUsername, setSellerUsername] = useState('');
   const [sellerLinkedCz, setSellerLinkedCz] = useState('');
   const [sellerRoleId, setSellerRoleId] = useState('role_agent_seller');
-  const [sellerPin, setSellerPin] = useState('2003');
+  const [sellerPin, setSellerPin] = useState('');
 
-  // Settings
+  // Settings & Admin Lock Passcode
   const [regName, setRegName] = useState(registry?.name || 'Federal Civic Registry');
   const [rateInput, setRateInput] = useState(String(emrPerIon));
   const [importJsonText, setImportJsonText] = useState('');
+  const [adminCurrentPass, setAdminCurrentPass] = useState('');
+  const [adminNewPass, setAdminNewPass] = useState('');
+  const [adminConfirmPass, setAdminConfirmPass] = useState('');
+  const [adminPassError, setAdminPassError] = useState('');
+  const [adminPassBusy, setAdminPassBusy] = useState(false);
 
   const [queueFind, setQueueFind] = useState('');
   const [roleFind, setRoleFind] = useState('');
@@ -380,21 +391,25 @@ export function GovStaffAndQueueView() {
   const handleAddWorker = async (e: React.FormEvent) => {
     e.preventDefault();
     const isField = isFieldCheckerRank(wrkRank);
+    const isBank = isBankBranchRank(wrkRank);
+    const isFieldOrBranch = isField || isBank;
     const bld = buildings.find((b) => b.id === wrkBuildingId) || buildings[0];
     if (!wrkUsername.trim() || !wrkName.trim()) {
       notify('Enter both the officer display name and Minecraft username.', 'error');
       return;
     }
-    if (!isField && !bld) {
+    if (!isFieldOrBranch && !bld) {
       notify('Create a Government Doc Office Building first for Doc Office / Official Gov workers.', 'error');
       return;
     }
 
-    const areaCode = isField ? wrkFieldArea : bld!.areaCode;
-    const mark = isField
+    const areaCode = isFieldOrBranch ? wrkFieldArea : bld!.areaCode;
+    const mark = isFieldOrBranch
       ? formatFieldWorkerId(areaCode, wrkNum)
       : formatWorkerMark(bld!.areaCode, bld!.code, wrkNum);
-    const code = isField
+    const code = isBank
+      ? 'BK'
+      : isField
       ? wrkRank === 'Station Checker'
         ? 'ST'
         : wrkRank === 'City Entry Checker'
@@ -403,6 +418,8 @@ export function GovStaffAndQueueView() {
       : bld!.code;
 
     const chosenRole = roles.find((r) => r.id === wrkRoleId);
+    const trimmedPin = wrkPin.trim();
+    const hashedPin = trimmedPin ? await hashSecret(trimmedPin) : undefined;
     await upsertDoc(
       'staff',
       `stf_wrk_${Date.now()}`,
@@ -421,12 +438,12 @@ export function GovStaffAndQueueView() {
         roleId: wrkRoleId || undefined,
         assignedCheckpointCode:
           wrkCheckpoint.trim() || chosenRole?.allowedCheckpointCodes?.[0] || undefined,
-        accessPin: wrkPin.trim() || undefined,
+        pinHash: hashedPin,
         instantApproval: Boolean(
-          !isField && (chosenRole?.instantApproval ?? bld?.instantApproval)
+          !isFieldOrBranch && (chosenRole?.instantApproval ?? bld?.instantApproval)
         ),
         handlesIntercity: Boolean(
-          !isField && (chosenRole?.canApproveOfficialGov || wrkRank === 'Official Gov')
+          !isFieldOrBranch && (chosenRole?.canApproveOfficialGov || wrkRank === 'Official Gov')
         ),
         active: true,
       },
@@ -435,8 +452,26 @@ export function GovStaffAndQueueView() {
     setWrkUsername('');
     setWrkName('');
     setWrkLinkedCz('');
+    setWrkPin('');
     setWrkNum((n) => n + 1);
     notify(`Registered ${wrkRank} — ID ${mark}`, 'success');
+  };
+
+  const handleResetWorkerPin = async (worker: StaffRecord) => {
+    if (!operatorSession?.canDeleteOrTransfer) return;
+    await upsertDoc(
+      'staff',
+      worker.id,
+      {
+        pinHash: '',
+        accessPin: '',
+      },
+      false
+    );
+    notify(
+      `Cleared PIN for ${worker.officialMark}. Worker can sign in and set a new private PIN.`,
+      'info'
+    );
   };
 
   const handleSaveWorkerEdit = async (worker: StaffRecord) => {
@@ -498,6 +533,8 @@ export function GovStaffAndQueueView() {
     const shop = shops.find((s) => s.id === sellerShopId) || shops[0];
     if (!shop || !sellerUsername.trim()) return;
     const mark = formatSellerMark(shop.areaCode, shop.code, sellerNum);
+    const trimmedPin = sellerPin.trim();
+    const hashedPin = trimmedPin ? await hashSecret(trimmedPin) : undefined;
     const nextSellers = [
       ...(shop.sellers || []),
       {
@@ -506,14 +543,31 @@ export function GovStaffAndQueueView() {
         username: sellerUsername.trim(),
         linkedCitizenDocId: sellerLinkedCz || undefined,
         roleId: sellerRoleId || 'role_agent_seller',
-        accessPin: sellerPin.trim() || '2000',
+        ...(hashedPin ? { pinHash: hashedPin } : {}),
         active: true,
       },
     ];
     await upsertDoc('staff', shop.id, { sellers: nextSellers }, false);
     setSellerUsername('');
     setSellerLinkedCz('');
+    setSellerPin('');
     notify(`Authorized Seller ${mark} in ${shop.name}`, 'success');
+  };
+
+  const handleResetSellerPin = async (shop: StaffRecord, sellerMark: string) => {
+    if (!operatorSession?.canDeleteOrTransfer) return;
+    const nextSellers = (shop.sellers || []).map((sl) => {
+      if (sl.officialMark !== sellerMark) return sl;
+      const cleaned = { ...sl };
+      delete cleaned.pinHash;
+      delete cleaned.accessPin;
+      return cleaned;
+    });
+    await upsertDoc('staff', shop.id, { sellers: nextSellers }, false);
+    notify(
+      `Cleared PIN for seller ${sellerMark}. They can sign in and set a new private PIN.`,
+      'info'
+    );
   };
 
   const handlePayoutCommission = async (shop: StaffRecord) => {
@@ -525,7 +579,11 @@ export function GovStaffAndQueueView() {
       notify('No unpaid 5% commission due for this shop.', 'info');
       return;
     }
-    const ownerBank = bankAccounts.find((b) => b.citizenDocId === shop.ownerCitizenDocId);
+    const ownerAccounts = bankAccounts.filter((b) => b.citizenDocId === shop.ownerCitizenDocId);
+    const ownerBank =
+      ownerAccounts.find((b) => b.accountType === 'Business') ||
+      ownerAccounts.find((b) => b.isDefaultUsernameReceive) ||
+      ownerAccounts[0];
     const payoutEmr = ionToEmr(unpaidIon, emrPerIon);
     if (ownerBank) {
       await upsertDoc(
@@ -553,7 +611,36 @@ export function GovStaffAndQueueView() {
       { commissionPaidIon: shop.commissionEarnedIon ?? 0 },
       false
     );
-    notify(`Paid ${payoutEmr} EMR commission to ${shop.ownerCitizenDocId || shop.name}`, 'success');
+    notify(
+      `Paid ${payoutEmr} EMR commission to ${ownerBank ? ownerBank.docId : shop.ownerCitizenDocId || shop.name}`,
+      'success'
+    );
+  };
+
+  const handleUpdateAdminLock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminPassError('');
+    if (adminNewPass.trim().length < 6) {
+      setAdminPassError('Admin Lock Passcode must be at least 6 characters.');
+      return;
+    }
+    if (adminNewPass.trim() !== adminConfirmPass.trim()) {
+      setAdminPassError('New passcode and confirmation do not match.');
+      return;
+    }
+    setAdminPassBusy(true);
+    const res = await setupAdminLockPasscode(
+      adminNewPass.trim(),
+      adminLockConfigured ? adminCurrentPass.trim() : undefined
+    );
+    setAdminPassBusy(false);
+    if (!res.ok) {
+      setAdminPassError(res.error || 'Could not update Admin Lock Passcode.');
+      return;
+    }
+    setAdminCurrentPass('');
+    setAdminNewPass('');
+    setAdminConfirmPass('');
   };
 
   const handleDownloadJson = () => {
@@ -767,15 +854,73 @@ export function GovStaffAndQueueView() {
                   {editingRoleId ? 'Edit Civic Role' : 'Create Custom Civic Role'}
                 </h3>
               </div>
-              {editingRoleId && (
-                <button
-                  type="button"
-                  onClick={resetRoleForm}
-                  className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
-                >
-                  Cancel Edit
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {!editingRoleId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const firstBr = branches[0]?.branchCode || branches[0]?.docId || '';
+                      setRoleCode(firstBr || 'BANK-BRANCH');
+                      setRoleName(
+                        firstBr ? `Bank Branch Teller (${firstBr})` : 'Bank Branch Teller'
+                      );
+                      setRoleDesc(
+                        firstBr
+                          ? `In-branch deposits (DP-), withdrawals (WD-), currency exchange, and multi-account setup locked to ${firstBr}.`
+                          : 'Bank branch teller handling in-branch deposits, withdrawals, exchange, and accounts.'
+                      );
+                      setRoleTools(['bank']);
+                      setRoleCheckpoints(firstBr ? [firstBr] : []);
+                      setRoleLanes([]);
+                      setRoleApproveGov(false);
+                      setRoleApproveOfficial(false);
+                      setRoleCanDelete(false);
+                      setRoleInstant(false);
+                    }}
+                    className="px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
+                  >
+                    Preset: Bank Branch Role
+                  </button>
+                )}
+                {hasStoredRoles && !roles.some((r) => r.id === 'role_bank_branch') && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await upsertDoc(
+                        'roles',
+                        'role_bank_branch',
+                        {
+                          code: 'BANK-BRANCH',
+                          name: 'Bank Branch Teller',
+                          description:
+                            'Bank branch teller handling in-branch cash deposits (DP-), withdrawals (WD-), currency exchange, and multi-account setup at their assigned branch.',
+                          allowedTools: ['bank'],
+                          allowedCheckpointCodes: [],
+                          allowedLaneCodes: [],
+                          canApproveGovWorker: false,
+                          canApproveOfficialGov: false,
+                          canDeleteOrTransfer: false,
+                          instantApproval: false,
+                        },
+                        true
+                      );
+                      notify('Added default Bank Branch Teller role', 'success');
+                    }}
+                    className="px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 cursor-pointer"
+                  >
+                    + Quick-Add Bank Branch Role
+                  </button>
+                )}
+                {editingRoleId && (
+                  <button
+                    type="button"
+                    onClick={resetRoleForm}
+                    className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
+                  >
+                    Cancel Edit
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -848,9 +993,44 @@ export function GovStaffAndQueueView() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="border border-slate-200 rounded-lg p-3.5 space-y-3">
                 <p className="text-xs font-semibold text-slate-900">
-                  Lock to Specific Post(s) — Highway Checkpoints, Stations, or City Entry Borders
+                  Lock to Specific Post(s) — Checkpoints, Stations, City Borders, or Bank Branches
                 </p>
                 <div className="space-y-2">
+                  <div>
+                    <p className="text-[11px] font-medium text-slate-500 mb-1">Bank Branches (BR)</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {branches.length === 0 ? (
+                        <span className="text-[11px] text-slate-400">
+                          No Bank Branches created yet (create one in Civic Bank)
+                        </span>
+                      ) : (
+                        branches.map((br) => {
+                          const code = br.branchCode || br.docId;
+                          const checked = roleCheckpoints.includes(code);
+                          return (
+                            <label
+                              key={br.id}
+                              className={`inline-flex items-center gap-1.5 px-2 py-1 text-xs font-mono border rounded-md cursor-pointer ${
+                                checked
+                                  ? 'bg-emerald-50 border-emerald-400 text-emerald-900'
+                                  : 'bg-white border-slate-200 text-slate-700'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleRoleCheckpoint(code)}
+                                className="rounded border-slate-300"
+                              />
+                              <span>
+                                {code} ({br.areaCode || '—'})
+                              </span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
                   <div>
                     <p className="text-[11px] font-medium text-slate-500 mb-1">Highway Checkpoints</p>
                     <div className="flex flex-wrap gap-1.5">
@@ -1045,11 +1225,11 @@ export function GovStaffAndQueueView() {
                     <span className="font-mono text-[11px]">{r.allowedTools.join(', ')}</span>
                   </p>
                   <p className="text-slate-600">
-                    <strong className="text-slate-800">Checkpoint Lock:</strong>{' '}
+                    <strong className="text-slate-800">Post / Branch Lock:</strong>{' '}
                     <span className="font-mono text-[11px]">
                       {r.allowedCheckpointCodes.length > 0
                         ? r.allowedCheckpointCodes.join(', ')
-                        : 'Unrestricted (or worker assigned checkpoint)'}
+                        : 'Unrestricted (or worker assigned post/branch)'}
                     </span>
                   </p>
                   <p className="text-slate-500 text-[11px]">
@@ -1108,7 +1288,7 @@ export function GovStaffAndQueueView() {
             <form onSubmit={(e) => void handleAddWorker(e)} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                 <Users className="w-4 h-4 text-blue-700" />
-                <span>Register Gov Worker (Field Checker or Doc Office)</span>
+                <span>Register Gov Worker (Field Checker, Bank Branch Teller, or Doc Office)</span>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1125,6 +1305,14 @@ export function GovStaffAndQueueView() {
                       } else if (nextRank === 'Official Gov') {
                         setWrkRoleId('role_official_gov');
                         setWrkCheckpoint('');
+                      } else if (nextRank === 'Bank Branch Teller') {
+                        const bankRole =
+                          roles.find((r) => r.id === 'role_bank_branch') ||
+                          roles.find(
+                            (r) => r.allowedTools.length === 1 && r.allowedTools[0] === 'bank'
+                          );
+                        if (bankRole) setWrkRoleId(bankRole.id);
+                        setWrkCheckpoint(branches[0]?.branchCode || branches[0]?.docId || '');
                       } else if (nextRank === 'Station Checker') {
                         setWrkCheckpoint(stations[0]?.code || '');
                       } else if (nextRank === 'City Entry Checker') {
@@ -1138,12 +1326,13 @@ export function GovStaffAndQueueView() {
                     <option value="Highway Checker">Highway Ticket Checker (WRK-...)</option>
                     <option value="Station Checker">Station Ticket Checker (WRK-...)</option>
                     <option value="City Entry Checker">City Entry Checker (WRK-...)</option>
+                    <option value="Bank Branch Teller">Bank Branch Teller (WRK-...)</option>
                     <option value="Doc Office Worker">Doc Office Worker (...-GOV-...)</option>
                     <option value="Official Gov">Official Gov Director (...-GOV-...)</option>
                   </select>
                 </div>
 
-                {isFieldCheckerRank(wrkRank) ? (
+                {isFieldCheckerRank(wrkRank) || isBankBranchRank(wrkRank) ? (
                   <div>
                     <label className="block text-xs text-slate-600 mb-1">City Area Code</label>
                     <select
@@ -1197,7 +1386,7 @@ export function GovStaffAndQueueView() {
                     required
                     value={wrkName}
                     onChange={(e) => setWrkName(e.target.value)}
-                    placeholder="Officer Nora"
+                    placeholder={wrkRank === 'Bank Branch Teller' ? 'Teller Mina' : 'Officer Nora'}
                     className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -1208,7 +1397,7 @@ export function GovStaffAndQueueView() {
                     required
                     value={wrkUsername}
                     onChange={(e) => setWrkUsername(e.target.value)}
-                    placeholder="CityGate28"
+                    placeholder={wrkRank === 'Bank Branch Teller' ? 'TellerMina' : 'CityGate28'}
                     className="w-full px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -1217,7 +1406,7 @@ export function GovStaffAndQueueView() {
               <p className="text-[11px] font-mono text-slate-500">
                 Generated Login ID:{' '}
                 <strong className="text-blue-700">
-                  {isFieldCheckerRank(wrkRank)
+                  {isFieldCheckerRank(wrkRank) || isBankBranchRank(wrkRank)
                     ? formatFieldWorkerId(wrkFieldArea, wrkNum)
                     : (() => {
                         const b = buildings.find((x) => x.id === wrkBuildingId) || buildings[0];
@@ -1258,11 +1447,13 @@ export function GovStaffAndQueueView() {
                 </div>
                 <div>
                   <label className="block text-[11px] text-slate-600 mb-1">
-                    {wrkRank === 'Station Checker'
+                    {wrkRank === 'Bank Branch Teller'
+                      ? 'Assigned Bank Branch'
+                      : wrkRank === 'Station Checker'
                       ? 'Assigned Station'
                       : wrkRank === 'City Entry Checker'
                       ? 'Assigned City Border'
-                      : 'Assigned Post'}
+                      : 'Assigned Post / Branch'}
                   </label>
                   <select
                     value={wrkCheckpoint}
@@ -1270,6 +1461,13 @@ export function GovStaffAndQueueView() {
                     className="w-full px-2 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
                   >
                     <option value="">None / Doc Office</option>
+                    <optgroup label="Bank Branches">
+                      {branches.map((br) => (
+                        <option key={br.id} value={br.branchCode || br.docId}>
+                          {br.branchCode || br.docId} ({br.branchName})
+                        </option>
+                      ))}
+                    </optgroup>
                     <optgroup label="Highway Checkpoints">
                       {allCheckpoints.map((cp) => (
                         <option key={cp.code} value={cp.code}>
@@ -1294,12 +1492,15 @@ export function GovStaffAndQueueView() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] text-slate-600 mb-1">PIN (Optional)</label>
+                  <label className="block text-[11px] text-slate-600 mb-1">
+                    Initial PIN (Optional · Encrypted)
+                  </label>
                   <input
-                    type="text"
+                    type="password"
                     value={wrkPin}
                     onChange={(e) => setWrkPin(e.target.value)}
                     placeholder="Optional"
+                    autoComplete="new-password"
                     className="w-full px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -1326,7 +1527,7 @@ export function GovStaffAndQueueView() {
                   <th className="py-2.5 px-4">Official Worker Mark</th>
                   <th className="py-2.5 px-4">Name &amp; Linked CZ</th>
                   <th className="py-2.5 px-4">Assigned Role</th>
-                  <th className="py-2.5 px-4">Assigned Checkpoint</th>
+                  <th className="py-2.5 px-4">Assigned Post / Branch</th>
                   <th className="py-2.5 px-4">PIN</th>
                   <th className="py-2.5 px-4 text-right">Job Link</th>
                 </tr>
@@ -1392,6 +1593,13 @@ export function GovStaffAndQueueView() {
                             className="px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
                           >
                             <option value="">Unassigned</option>
+                            <optgroup label="Bank Branches">
+                              {branches.map((br) => (
+                                <option key={br.id} value={br.branchCode || br.docId}>
+                                  {br.branchCode || br.docId}
+                                </option>
+                              ))}
+                            </optgroup>
                             <optgroup label="Highway Checkpoints">
                               {allCheckpoints.map((cp) => (
                                 <option key={cp.code} value={cp.code}>
@@ -1418,7 +1626,24 @@ export function GovStaffAndQueueView() {
                           w.assignedCheckpointCode || '—'
                         )}
                       </td>
-                      <td className="py-2.5 px-4 font-mono text-slate-600">{w.accessPin || '—'}</td>
+                      <td className="py-2.5 px-4 text-xs">
+                        {w.pinHash || w.accessPin ? (
+                          <div className="flex items-center gap-2">
+                            <span className="text-emerald-700 font-medium">PIN Set (Hidden)</span>
+                            {operatorSession?.canDeleteOrTransfer && (
+                              <button
+                                type="button"
+                                onClick={() => void handleResetWorkerPin(w)}
+                                className="text-[11px] text-slate-500 hover:text-red-700 underline cursor-pointer"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">Not Set</span>
+                        )}
+                      </td>
                       <td className="py-2.5 px-4 text-right whitespace-nowrap">
                         {isEd ? (
                           <div className="inline-flex items-center gap-1.5">
@@ -1501,7 +1726,7 @@ export function GovStaffAndQueueView() {
               <div className="grid grid-cols-3 gap-2">
                 <input type="text" required value={sellerNum} onChange={(e) => setSellerNum(e.target.value)} placeholder="Seller # (02)" className="px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg" />
                 <input type="text" required value={sellerUsername} onChange={(e) => setSellerUsername(e.target.value)} placeholder="MC Username" className="px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg" />
-                <input type="text" required value={sellerPin} onChange={(e) => setSellerPin(e.target.value)} placeholder="PIN" className="px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg" />
+                <input type="password" value={sellerPin} onChange={(e) => setSellerPin(e.target.value)} placeholder="Optional PIN" autoComplete="new-password" className="px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg" />
               </div>
               <CitizenCodeInput
                 label="Seller Linked Citizen CZ (Optional)"
@@ -1580,9 +1805,23 @@ export function GovStaffAndQueueView() {
                       return (
                         <div key={sl.officialMark} className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs font-mono">
                           <p className="font-semibold text-slate-900">{sl.officialMark}</p>
-                          <p className="text-slate-600 mt-0.5">
-                            {sl.username} · PIN {sl.accessPin}
-                          </p>
+                          <div className="flex items-center justify-between gap-2 mt-0.5">
+                            <p className="text-slate-600 truncate">
+                              {sl.username} ·{' '}
+                              <span className={sl.pinHash || sl.accessPin ? 'text-emerald-700 font-sans font-medium' : 'text-slate-400 font-sans'}>
+                                {sl.pinHash || sl.accessPin ? 'PIN Protected' : 'No PIN Set'}
+                              </span>
+                            </p>
+                            {(sl.pinHash || sl.accessPin) && operatorSession?.canDeleteOrTransfer && (
+                              <button
+                                type="button"
+                                onClick={() => void handleResetSellerPin(shop, sl.officialMark)}
+                                className="text-[11px] font-sans text-slate-500 hover:text-red-700 underline cursor-pointer shrink-0"
+                              >
+                                Reset PIN
+                              </button>
+                            )}
+                          </div>
                           <p className="text-[11px] font-sans text-slate-500 mt-0.5">
                             Role: {slRole?.name || 'Agent Seller'}
                             {sl.linkedCitizenDocId ? ` · CZ ${sl.linkedCitizenDocId}` : ''}
@@ -1599,9 +1838,91 @@ export function GovStaffAndQueueView() {
         </div>
       )}
 
-      {/* EXCHANGE RATE & BACKUP SETTINGS TAB */}
+      {/* EXCHANGE RATE, ADMIN LOCK & BACKUP SETTINGS TAB */}
       {tab === 'settings' && hasTool('settings') && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="space-y-6">
+          {/* Admin Panel Lock Passcode Control */}
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <Lock className="w-4 h-4 text-blue-700" />
+                <span>Admin Panel Lock Passcode</span>
+              </div>
+              <span className="text-xs font-mono text-emerald-700">
+                {adminLockConfigured ? 'Locked (Encrypted Passcode Active)' : 'Not Yet Configured'}
+              </span>
+            </div>
+
+            {isRegistryOwner ? (
+              <form
+                onSubmit={(e) => void handleUpdateAdminLock(e)}
+                className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end"
+              >
+                {adminLockConfigured && (
+                  <div>
+                    <label className="block text-xs text-slate-700 mb-1">Current Admin Passcode</label>
+                    <input
+                      type="password"
+                      required
+                      value={adminCurrentPass}
+                      onChange={(e) => setAdminCurrentPass(e.target.value)}
+                      autoComplete="current-password"
+                      placeholder="Current passcode"
+                      className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="block text-xs text-slate-700 mb-1">
+                    {adminLockConfigured ? 'New Admin Passcode' : 'Set Admin Passcode (min 6 chars)'}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={adminNewPass}
+                    onChange={(e) => setAdminNewPass(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder="Private passcode"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-700 mb-1">Confirm Passcode</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={adminConfirmPass}
+                    onChange={(e) => setAdminConfirmPass(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder="Re-enter passcode"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={adminPassBusy}
+                  className="px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  {adminPassBusy
+                    ? 'Encrypting...'
+                    : adminLockConfigured
+                    ? 'Rotate Admin Lock Passcode'
+                    : 'Activate Admin Panel Lock'}
+                </button>
+                {adminPassError && (
+                  <p className="md:col-span-4 text-xs text-red-700">{adminPassError}</p>
+                )}
+              </form>
+            ) : (
+              <p className="text-xs text-slate-500">
+                The Admin Panel Lock Passcode is encrypted and can only be initialized or rotated by the Registry Owner account.
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
               <Settings className="w-4 h-4 text-blue-700" />
@@ -1687,6 +2008,7 @@ export function GovStaffAndQueueView() {
                 <span>Import Snapshot to Firestore</span>
               </button>
             </div>
+          </div>
           </div>
         </div>
       )}

@@ -26,6 +26,7 @@ export function CitizensAndBansView() {
     citizens,
     plots,
     passes,
+    branches,
     bankAccounts,
     operatorSession,
     upsertDoc,
@@ -171,6 +172,8 @@ export function CitizensAndBansView() {
     }
 
     if (alsoOpenBank) {
+      const matchedBranch =
+        branches.find((br) => br.areaCode === homeAreaCode) || branches[0];
       await upsertDoc(
         'finance',
         `fin_bk_${Date.now()}`,
@@ -178,6 +181,13 @@ export function CitizensAndBansView() {
           kind: 'bank',
           docId: generateDocId('BK', homeAreaCode),
           citizenDocId: docId,
+          branchCode: matchedBranch?.branchCode || matchedBranch?.docId || 'BR-MC01-MAIN',
+          branchName: matchedBranch?.branchName || 'Marcus Central Main Branch',
+          areaCode: homeAreaCode,
+          accountType: 'Savings',
+          accountLabel: 'Primary Personal Savings',
+          upiIds: [],
+          isDefaultUsernameReceive: true,
           emeraldBalance: 0,
           matVaultIon: 0,
           transactions: [],
@@ -207,10 +217,15 @@ export function CitizensAndBansView() {
     await upsertDoc(
       'citizens',
       cz.id,
-      { setupCode: nextCode, setupClaimed: false },
+      {
+        setupCode: nextCode,
+        setupClaimed: false,
+        passwordHash: '',
+        passwordSet: false,
+      },
       false
     );
-    notify(`New Setup Code for ${cz.username}: ${nextCode}`, 'success');
+    notify(`Reset password & issued new Setup Code for ${cz.username}: ${nextCode}`, 'success');
   };
 
   const handleAddBan = async (e: React.FormEvent) => {
@@ -465,8 +480,10 @@ export function CitizensAndBansView() {
                     </span>
                   </div>
                   <div className="mt-2 flex items-center justify-between text-xs font-mono text-slate-600">
-                    <span>Setup: {c.setupCode}</span>
-                    <span>{c.setupClaimed ? 'Activated' : 'Unclaimed'}</span>
+                    <span>
+                      {c.passwordSet ? 'Private Password: Set (Hidden)' : `Setup: ${c.setupCode}`}
+                    </span>
+                    <span>{c.passwordSet ? 'Protected' : c.setupClaimed ? 'Claimed' : 'Unclaimed'}</span>
                   </div>
                   <ProvenanceStamp
                     madeByMark={c.madeByMark}
@@ -489,27 +506,35 @@ export function CitizensAndBansView() {
                   <p className="text-xs text-slate-500 mt-0.5">
                     Home: <strong className="font-mono text-slate-800">{selectedCitizen.homeAreaCode}</strong> · Plots:{' '}
                     {plots.filter((p) => p.citizenDocId === selectedCitizen.docId).length} · Passes/Plans:{' '}
-                    {passes.filter((p) => p.citizenDocId === selectedCitizen.docId).length} · Bank:{' '}
-                    {bankAccounts.find((b) => b.citizenDocId === selectedCitizen.docId)?.docId || 'None'}
+                    {passes.filter((p) => p.citizenDocId === selectedCitizen.docId).length} · Bank Accounts:{' '}
+                    {bankAccounts.filter((b) => b.citizenDocId === selectedCitizen.docId).length}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => copyText(selectedCitizen.setupCode)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono text-slate-700 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 cursor-pointer"
-                  >
-                    <KeyRound className="w-3.5 h-3.5" />
-                    <span>Setup: {selectedCitizen.setupCode}</span>
-                  </button>
+                  {selectedCitizen.passwordSet ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md">
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Private Password Set (Hidden)</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => copyText(selectedCitizen.setupCode)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono text-slate-700 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Setup: {selectedCitizen.setupCode}</span>
+                    </button>
+                  )}
                   {!isAgent && (
                     <button
                       type="button"
                       onClick={() => void handleRegenerateSetupCode(selectedCitizen)}
-                      title="Regenerate Setup Code"
-                      className="p-1.5 text-slate-500 hover:text-slate-900 border border-slate-300 rounded-md cursor-pointer"
+                      title="Reset password & issue a new one-time Setup Code"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900 border border-slate-300 rounded-md cursor-pointer"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Reset Code</span>
                     </button>
                   )}
                 </div>

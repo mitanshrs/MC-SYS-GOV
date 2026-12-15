@@ -18,6 +18,7 @@ export type StaffRank =
   | 'Highway Checker'
   | 'Station Checker'
   | 'City Entry Checker'
+  | 'Bank Branch Teller'
   | 'Checkpoint Worker'
   | 'Doc Office Worker'
   | 'Gov Worker'
@@ -74,6 +75,7 @@ export interface RegistryMeta {
   emrPerIon: number;
   seeded: boolean;
   ownerId: string;
+  adminPasscodeHash?: string;
   tierConfigs: TierConfig[];
   discountConfig: DiscountConfig;
 }
@@ -107,6 +109,8 @@ export interface Citizen {
   username: string;
   setupCode: string;
   setupClaimed: boolean;
+  passwordHash?: string; // Salted SHA-256 hash — never displayed or readable
+  passwordSet?: boolean;
   agentAccessCode?: string; // Fixed code given to Agents to create/manage under this CZ (no delete/ownership change)
   homeAreaCode: string;
   standing: 'Good Standing' | 'Flagged' | 'Restricted';
@@ -257,7 +261,8 @@ export interface ShopSeller {
   username: string;
   linkedCitizenDocId?: string;
   roleId?: string;
-  accessPin: string;
+  accessPin?: string;
+  pinHash?: string;
   active: boolean;
 }
 
@@ -278,6 +283,7 @@ export interface StaffRecord {
   roleId?: string; // Assigned CivicRole ID controlling tool & checkpoint access
   assignedCheckpointCode?: string;
   accessPin?: string;
+  pinHash?: string;
   // Building fields
   instantApproval?: boolean;
   handlesIntercity?: boolean;
@@ -308,13 +314,17 @@ export interface ApprovalRequest {
   reviewNote?: string;
 }
 
+export type BankAccountType = 'Savings' | 'Current' | 'Business';
+
 export interface BankTransaction {
   id: string;
+  txId?: string; // DP-..., WD-..., UP-... unique receipt/reference ID
   timestamp: string;
   type:
     | 'Deposit'
     | 'Withdrawal'
     | 'Transfer'
+    | 'UPIPayment'
     | 'Exchange'
     | 'TaxPayment'
     | 'PostpaidSettlement'
@@ -323,15 +333,26 @@ export interface BankTransaction {
   amountEmr?: number;
   amountIon?: number;
   counterparty?: string;
+  branchCode?: string;
+  branchName?: string;
+  tellerMark?: string;
+  upiId?: string;
   note: string;
 }
 
 export interface FinanceRecord {
   id: string;
-  kind: 'bank' | 'tax' | 'scan';
-  docId: string; // BK-xxxx, TX-xxxx, SC-xxxx
+  kind: 'bank' | 'branch' | 'tax' | 'scan';
+  docId: string; // BK-xxxx, BR-xxxx, TX-xxxx, SC-xxxx
   citizenDocId?: string;
-  // Bank fields
+  // Branch & Multi-Account Banking fields
+  branchCode?: string; // e.g. BR-MC01-MAIN
+  branchName?: string; // e.g. Marcus Central Main Branch
+  areaCode?: string; // e.g. MC-01
+  accountType?: BankAccountType; // Savings | Current | Business
+  accountLabel?: string; // e.g. Primary Savings, Apex Shop Operating
+  upiIds?: string[]; // e.g. ['alex@civicpay', 'alex@mcbank']
+  isDefaultUsernameReceive?: boolean; // Routes MC username UPI payments to this account
   emeraldBalance?: number;
   matVaultIon?: number;
   transactions?: BankTransaction[];

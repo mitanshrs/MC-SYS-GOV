@@ -50,8 +50,10 @@ import {
   DEFAULT_TIER_CONFIGS,
 } from '../lib/seedData';
 import { normalizeStaffIdentifier, sanitizeDocKey } from '../lib/currency';
+import { hashSecret, verifySecret } from '../lib/security';
 
 const REGISTRY_ID = 'main';
+const ADMIN_OWNER_EMAIL = 'mitanshrs@gmail.com';
 
 export function isFieldCheckerRank(rank?: string): boolean {
   return (
@@ -60,6 +62,10 @@ export function isFieldCheckerRank(rank?: string): boolean {
     rank === 'City Entry Checker' ||
     rank === 'Checkpoint Worker'
   );
+}
+
+export function isBankBranchRank(rank?: string): boolean {
+  return rank === 'Bank Branch Teller';
 }
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
@@ -80,6 +86,22 @@ function resolveRoleForWorker(
   }
   if (worker.rank === 'Official Gov') {
     return allRoles.find((r) => r.id === 'role_official_gov') || DEFAULT_ROLES[0];
+  }
+  if (isBankBranchRank(worker.rank)) {
+    return {
+      id: `dynamic_bank_${worker.assignedCheckpointCode || 'branch'}`,
+      code: `BANK-${worker.assignedCheckpointCode || 'BRANCH'}`,
+      name: worker.assignedCheckpointCode
+        ? `Bank Branch Teller (${worker.assignedCheckpointCode})`
+        : 'Bank Branch Teller',
+      allowedTools: ['bank'],
+      allowedCheckpointCodes: worker.assignedCheckpointCode ? [worker.assignedCheckpointCode] : [],
+      allowedLaneCodes: [],
+      canApproveGovWorker: false,
+      canApproveOfficialGov: false,
+      canDeleteOrTransfer: false,
+      instantApproval: false,
+    };
   }
   if (isFieldCheckerRank(worker.rank)) {
     const label =
@@ -135,15 +157,33 @@ export interface CivicContextValue {
   signOutGoogle: () => Promise<void>;
 
   // Portal Sessions (Citizen CZ vs. Government Tools Operator)
+  isRegistryOwner: boolean;
+  adminLockConfigured: boolean;
   activeCitizenId: string | null;
   activeCitizen: Citizen | null;
   operatorSession: OperatorSession | null;
   hasTool: (tool: ToolPermission) => boolean;
   checkAgentCzAccess: (citizen: Citizen | null, enteredAccessCode?: string) => AgentCzAccessResult;
-  signInCitizenWithSetupCode: (identifier: string, setupCode: string) => Promise<{ ok: boolean; error?: string }>;
+  signInCitizenWithSetupCode: (
+    identifier: string,
+    secret: string
+  ) => Promise<{ ok: boolean; error?: string; needsPasswordSetup?: boolean }>;
+  setCitizenPrivatePassword: (
+    citizenId: string,
+    newPassword: string,
+    currentPassword?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   signOutCitizen: () => void;
-  signInOperator: (markOrUsername: string, pin: string) => { ok: boolean; error?: string };
-  signInAsBootstrapAdmin: () => void;
+  signInOperator: (markOrUsername: string, pin: string) => Promise<{ ok: boolean; error?: string }>;
+  setupAdminLockPasscode: (
+    newPasscode: string,
+    currentPasscode?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  unlockAdminPanel: (passcode: string) => Promise<{ ok: boolean; error?: string }>;
+  changeOwnOperatorPin: (
+    currentPin: string,
+    newPin: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   signOutOperator: () => void;
 
   // Live Firestore Data
@@ -165,6 +205,7 @@ export interface CivicContextValue {
   buildings: StaffRecord[];
   workers: StaffRecord[];
   shops: StaffRecord[];
+  branches: FinanceRecord[];
   bankAccounts: FinanceRecord[];
   taxBills: FinanceRecord[];
   scanLogs: FinanceRecord[];
@@ -317,6 +358,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
               emrPerIon: Number(d.emrPerIon ?? 1),
               seeded: Boolean(d.seeded),
               ownerId: d.ownerId || '',
+              adminPasscodeHash: typeof d.adminPasscodeHash === 'string' ? d.adminPasscodeHash : undefined,
               tierConfigs: (d.tierConfigs as TierConfig[]) || DEFAULT_TIER_CONFIGS,
               discountConfig: (d.discountConfig as DiscountConfig) || DEFAULT_DISCOUNT_CONFIG,
             });
@@ -519,12 +561,22 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user, notify]);
 
+  const isRegistryOwner = Boolean(
+    user &&
+      (user.email?.toLowerCase() === ADMIN_OWNER_EMAIL ||
+        (registry?.ownerId && registry.ownerId === user.uid))
+  );
+  const adminLockConfigured = Boolean(registry?.adminPasscodeHash);
+
   const signInCitizenWithSetupCode = useCallback(
-    async (identifier: string, setupCode: string) => {
+    async (identifier: string, secret: string) => {
       const q = identifier.trim().toLowerCase();
-      const code = setupCode.trim().toUpperCase();
-      if (!q || !code) {
-        return { ok: false, error: 'Enter both your CZ ID (or MC username) and Setup Code.' };
+      const rawSecret = secret.trim();
+      if (!q || !rawSecret) {
+        return {
+          ok: false,
+          error: 'Enter both your CZ ID (or MC username) and your Setup Code or Private Password.',
+        };
       }
       const match = citizens.find(
         (c) => c.docId.toLowerCase() === q || c.username.toLowerCase() === q
@@ -535,12 +587,28 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       if (match.approvalStatus === 'Declined') {
         return { ok: false, error: 'This Citizen ID application was declined by the government.' };
       }
-      if (match.setupCode.toUpperCase() !== code) {
-        return { ok: false, error: 'Invalid Setup Code. Ask your CZ Maker (Agent or Gov Worker) for the valid code.' };
-      }
 
-      if (!match.setupClaimed) {
-        await upsertDoc('citizens', match.id, { setupClaimed: true }, false);
+      const hasPassword = Boolean(match.passwordHash && match.passwordSet);
+      if (hasPassword) {
+        const validPw = await verifySecret(rawSecret, match.passwordHash);
+        if (!validPw) {
+          return {
+            ok: false,
+            error:
+              'Incorrect private password. If you forgot your password, ask a Government Doc Office to reset your Setup Code.',
+          };
+        }
+      } else {
+        if (match.setupCode.toUpperCase() !== rawSecret.toUpperCase()) {
+          return {
+            ok: false,
+            error:
+              'Invalid Setup Code. Ask your CZ Maker (Agent or Gov Worker) for your Setup Code.',
+          };
+        }
+        if (!match.setupClaimed) {
+          await upsertDoc('citizens', match.id, { setupClaimed: true }, false);
+        }
       }
 
       setActiveCitizenId(match.id);
@@ -551,7 +619,45 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // ignore
       }
-      notify(`Signed in to Citizen Portal as ${match.username} (${match.docId})`, 'success');
+      notify(
+        hasPassword
+          ? `Signed in to Citizen Portal as ${match.username} (${match.docId})`
+          : `Welcome ${match.username} — please create your private password now.`,
+        'success'
+      );
+      return { ok: true, needsPasswordSetup: !hasPassword };
+    },
+    [citizens, upsertDoc, notify]
+  );
+
+  const setCitizenPrivatePassword = useCallback(
+    async (citizenId: string, newPassword: string, currentPassword?: string) => {
+      const target = citizens.find((c) => c.id === citizenId);
+      if (!target) {
+        return { ok: false, error: 'Citizen record not found.' };
+      }
+      const cleanNew = newPassword.trim();
+      if (cleanNew.length < 4 || cleanNew.length > 64) {
+        return { ok: false, error: 'Password must be between 4 and 64 characters.' };
+      }
+      if (target.passwordHash && target.passwordSet) {
+        const curOk = await verifySecret((currentPassword || '').trim(), target.passwordHash);
+        if (!curOk) {
+          return { ok: false, error: 'Current password is incorrect.' };
+        }
+      }
+      const hashed = await hashSecret(cleanNew);
+      await upsertDoc(
+        'citizens',
+        target.id,
+        {
+          passwordHash: hashed,
+          passwordSet: true,
+          setupClaimed: true,
+        },
+        false
+      );
+      notify('Private password saved. Only you know it — it cannot be viewed anywhere.', 'success');
       return { ok: true };
     },
     [citizens, upsertDoc, notify]
@@ -573,7 +679,8 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       const lockedCheckpoints =
         role.allowedCheckpointCodes.length > 0
           ? role.allowedCheckpointCodes
-          : isFieldCheckerRank(worker.rank) && worker.assignedCheckpointCode
+          : (isFieldCheckerRank(worker.rank) || isBankBranchRank(worker.rank)) &&
+            worker.assignedCheckpointCode
           ? [worker.assignedCheckpointCode]
           : [];
       return {
@@ -602,7 +709,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   );
 
   const signInOperator = useCallback(
-    (markOrUsername: string, pin: string) => {
+    async (markOrUsername: string, pin: string) => {
       const q = normalizeStaffIdentifier(markOrUsername);
       const p = pin.trim();
       if (!q) {
@@ -622,8 +729,18 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
             normalizeStaffIdentifier(s.docId) === q)
       );
       if (worker) {
-        if (p && (worker.accessPin || '') && worker.accessPin !== p) {
-          return { ok: false, error: 'Incorrect Access PIN for this Government Worker.' };
+        if (worker.pinHash) {
+          if (!p) {
+            return { ok: false, error: 'Enter your private PIN to unlock this worker account.' };
+          }
+          const ok = await verifySecret(p, worker.pinHash);
+          if (!ok) {
+            return { ok: false, error: 'Incorrect Access PIN for this Government Worker.' };
+          }
+        } else if (worker.accessPin) {
+          if (!p || worker.accessPin !== p) {
+            return { ok: false, error: 'Incorrect Access PIN for this Government Worker.' };
+          }
         }
         const sess = buildWorkerSession(worker);
         setRawOperatorSession(sess);
@@ -647,8 +764,18 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
               normalizeStaffIdentifier(sl.username) === q)
         );
         if (seller) {
-          if (p && seller.accessPin && seller.accessPin !== p) {
-            return { ok: false, error: 'Incorrect Access PIN for this Agent Seller.' };
+          if (seller.pinHash) {
+            if (!p) {
+              return { ok: false, error: 'Enter your private PIN to unlock this Agent Seller account.' };
+            }
+            const ok = await verifySecret(p, seller.pinHash);
+            if (!ok) {
+              return { ok: false, error: 'Incorrect Access PIN for this Agent Seller.' };
+            }
+          } else if (seller.accessPin) {
+            if (!p || seller.accessPin !== p) {
+              return { ok: false, error: 'Incorrect Access PIN for this Agent Seller.' };
+            }
           }
           const role = resolveRoleForAgent(seller.roleId, roles);
           const sess: OperatorSession = {
@@ -692,41 +819,163 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     [staff, roles, buildWorkerSession, notify]
   );
 
-  const signInAsBootstrapAdmin = useCallback(() => {
-    const firstOfficial = staff.find(
-      (s) => s.kind === 'worker' && s.rank === 'Official Gov' && s.active
-    );
-    const adminRole = roles.find((r) => r.id === 'role_official_gov') || DEFAULT_ROLES[0];
-    const sess: OperatorSession = firstOfficial
-      ? buildWorkerSession(firstOfficial)
-      : {
-          type: 'worker',
-          staffId: 'bootstrap_admin',
-          officialMark: 'MC-01-GOV-D3-001',
-          username: user?.displayName?.replace(/\s+/g, '') || 'ServerAdmin',
-          displayName: user?.displayName || 'Federal Registry Admin',
-          rank: 'Official Gov',
-          roleId: adminRole.id,
-          roleName: adminRole.name,
-          allowedTools: adminRole.allowedTools,
-          allowedCheckpointCodes: [],
-          allowedLaneCodes: [],
-          canApproveGovWorker: true,
-          canApproveOfficialGov: true,
-          canDeleteOrTransfer: true,
-          instantApproval: true,
-          handlesIntercity: true,
+  const setupAdminLockPasscode = useCallback(
+    async (newPasscode: string, currentPasscode?: string) => {
+      if (!isRegistryOwner) {
+        return { ok: false, error: 'Only the registry owner can configure or rotate the Admin Panel Lock.' };
+      }
+      const cleanNew = newPasscode.trim();
+      if (cleanNew.length < 6 || cleanNew.length > 64) {
+        return { ok: false, error: 'Admin Lock Passcode must be between 6 and 64 characters.' };
+      }
+      if (registry?.adminPasscodeHash) {
+        const curOk = await verifySecret((currentPasscode || '').trim(), registry.adminPasscodeHash);
+        if (!curOk) {
+          return { ok: false, error: 'Current Admin Lock Passcode is incorrect.' };
+        }
+      }
+      const hashed = await hashSecret(cleanNew);
+      try {
+        await updateDoc(doc(db, 'registries', REGISTRY_ID), {
+          adminPasscodeHash: hashed,
+          updatedAt: serverTimestamp(),
+        });
+        notify('Admin Panel Lock Passcode updated and encrypted.', 'success');
+        return { ok: true };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `registries/${REGISTRY_ID}`);
+        return { ok: false, error: 'Failed to update Admin Lock Passcode.' };
+      }
+    },
+    [isRegistryOwner, registry?.adminPasscodeHash, notify]
+  );
+
+  const unlockAdminPanel = useCallback(
+    async (passcode: string) => {
+      if (!registry?.adminPasscodeHash) {
+        return {
+          ok: false,
+          error: 'Admin Panel Lock has not been configured by the registry owner yet.',
         };
-    setRawOperatorSession(sess);
-    setActiveCitizenId(null);
-    try {
-      localStorage.setItem('civic_operator_session', JSON.stringify(sess));
-      localStorage.removeItem('civic_active_cz_id');
-    } catch {
-      // ignore
-    }
-    notify(`Signed into Government Tools as ${sess.officialMark}`, 'success');
-  }, [staff, roles, buildWorkerSession, user, notify]);
+      }
+      const clean = passcode.trim();
+      if (!clean) {
+        return { ok: false, error: 'Enter the Admin Lock Passcode.' };
+      }
+      const valid = await verifySecret(clean, registry.adminPasscodeHash);
+      if (!valid) {
+        return { ok: false, error: 'Incorrect Admin Lock Passcode.' };
+      }
+
+      const firstOfficial = staff.find(
+        (s) => s.kind === 'worker' && s.rank === 'Official Gov' && s.active
+      );
+      const adminRole = roles.find((r) => r.id === 'role_official_gov') || DEFAULT_ROLES[0];
+      const sess: OperatorSession = firstOfficial
+        ? buildWorkerSession(firstOfficial)
+        : {
+            type: 'worker',
+            staffId: 'bootstrap_admin',
+            officialMark: 'MC-01-GOV-D3-001',
+            username: user?.displayName?.replace(/\s+/g, '') || 'ServerAdmin',
+            displayName: user?.displayName || 'Federal Registry Admin',
+            rank: 'Official Gov',
+            roleId: adminRole.id,
+            roleName: adminRole.name,
+            allowedTools: adminRole.allowedTools,
+            allowedCheckpointCodes: [],
+            allowedLaneCodes: [],
+            canApproveGovWorker: true,
+            canApproveOfficialGov: true,
+            canDeleteOrTransfer: true,
+            instantApproval: true,
+            handlesIntercity: true,
+          };
+      setRawOperatorSession(sess);
+      setActiveCitizenId(null);
+      try {
+        localStorage.setItem('civic_operator_session', JSON.stringify(sess));
+        localStorage.removeItem('civic_active_cz_id');
+      } catch {
+        // ignore
+      }
+      notify(`Admin Panel unlocked — ${sess.officialMark}`, 'success');
+      return { ok: true };
+    },
+    [registry?.adminPasscodeHash, staff, roles, buildWorkerSession, user, notify]
+  );
+
+  const changeOwnOperatorPin = useCallback(
+    async (currentPin: string, newPin: string) => {
+      if (!rawOperatorSession) {
+        return { ok: false, error: 'No active staff or agent session.' };
+      }
+      const cleanNew = newPin.trim();
+      if (cleanNew.length < 4 || cleanNew.length > 32) {
+        return { ok: false, error: 'PIN must be between 4 and 32 characters.' };
+      }
+      const hashed = await hashSecret(cleanNew);
+
+      if (rawOperatorSession.type === 'worker') {
+        const worker = staff.find(
+          (s) =>
+            s.kind === 'worker' &&
+            (s.id === rawOperatorSession.staffId ||
+              s.officialMark.toLowerCase() === rawOperatorSession.officialMark.toLowerCase())
+        );
+        if (!worker) {
+          return { ok: false, error: 'Worker profile not found in registry.' };
+        }
+        if (worker.pinHash) {
+          const curOk = await verifySecret(currentPin.trim(), worker.pinHash);
+          if (!curOk) return { ok: false, error: 'Current PIN is incorrect.' };
+        } else if (worker.accessPin) {
+          if (currentPin.trim() !== worker.accessPin) {
+            return { ok: false, error: 'Current PIN is incorrect.' };
+          }
+        }
+        await upsertDoc(
+          'staff',
+          worker.id,
+          { pinHash: hashed, accessPin: '' },
+          false
+        );
+        notify('Your personal Access PIN has been updated and encrypted.', 'success');
+        return { ok: true };
+      }
+
+      // Agent Seller PIN update
+      const shop = staff.find(
+        (s) => s.kind === 'shop' && s.id === rawOperatorSession.shopId
+      );
+      if (!shop) {
+        return { ok: false, error: 'Agent shop record not found.' };
+      }
+      const seller = (shop.sellers || []).find(
+        (sl) => sl.officialMark.toLowerCase() === rawOperatorSession.officialMark.toLowerCase()
+      );
+      if (!seller) {
+        return { ok: false, error: 'Agent seller profile not found.' };
+      }
+      if (seller.pinHash) {
+        const curOk = await verifySecret(currentPin.trim(), seller.pinHash);
+        if (!curOk) return { ok: false, error: 'Current PIN is incorrect.' };
+      } else if (seller.accessPin) {
+        if (currentPin.trim() !== seller.accessPin) {
+          return { ok: false, error: 'Current PIN is incorrect.' };
+        }
+      }
+      const nextSellers = (shop.sellers || []).map((sl) =>
+        sl.officialMark.toLowerCase() === seller.officialMark.toLowerCase()
+          ? { ...sl, pinHash: hashed, accessPin: '' }
+          : sl
+      );
+      await upsertDoc('staff', shop.id, { sellers: nextSellers }, false);
+      notify('Your Agent Seller PIN has been updated and encrypted.', 'success');
+      return { ok: true };
+    },
+    [rawOperatorSession, staff, upsertDoc, notify]
+  );
 
   const signOutOperator = useCallback(() => {
     setRawOperatorSession(null);
@@ -1006,6 +1255,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const buildings = staff.filter((s) => s.kind === 'building');
   const workers = staff.filter((s) => s.kind === 'worker');
   const shops = staff.filter((s) => s.kind === 'shop');
+  const branches = finance.filter((f) => f.kind === 'branch');
   const bankAccounts = finance.filter((f) => f.kind === 'bank');
   const taxBills = finance.filter((f) => f.kind === 'tax');
   const scanLogs = finance.filter((f) => f.kind === 'scan');
@@ -1021,15 +1271,20 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         notify,
         signInWithGoogle,
         signOutGoogle,
+        isRegistryOwner,
+        adminLockConfigured,
         activeCitizenId,
         activeCitizen,
         operatorSession,
         hasTool,
         checkAgentCzAccess,
         signInCitizenWithSetupCode,
+        setCitizenPrivatePassword,
         signOutCitizen,
         signInOperator,
-        signInAsBootstrapAdmin,
+        setupAdminLockPasscode,
+        unlockAdminPanel,
+        changeOwnOperatorPin,
         signOutOperator,
         registry,
         roles,
@@ -1047,6 +1302,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         buildings,
         workers,
         shops,
+        branches,
         bankAccounts,
         taxBills,
         scanLogs,

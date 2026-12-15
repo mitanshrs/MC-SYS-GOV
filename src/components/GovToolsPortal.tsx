@@ -3,6 +3,7 @@ import {
   ClipboardCheck,
   CreditCard,
   FileSearch,
+  KeyRound,
   Landmark,
   LayoutDashboard,
   LogOut,
@@ -53,12 +54,22 @@ export function GovToolsPortal() {
     approvals,
     bankAccounts,
     taxBills,
+    staff,
+    changeOwnOperatorPin,
     signOutOperator,
   } = useCivic();
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [headerDocQuery, setHeaderDocQuery] = useState('');
   const [activeDocSearchQuery, setActiveDocSearchQuery] = useState('');
+
+  // Self-service Change My PIN modal
+  const [showPinModal, setShowPinModal] = useState(false);
+  const [curPin, setCurPin] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
 
   // Quick Currency Converter on Overview
   const [cNet, setCNet] = useState(1);
@@ -68,16 +79,57 @@ export function GovToolsPortal() {
 
   const pendingCount = approvals.filter((a) => a.status === 'Pending').length;
 
-  // Admin / Management / City Office workers (plus any custom role explicitly granted 'doc_search')
-  // Strictly excluded for Checkpoint-only workers and Agent Sellers unless explicitly granted
-  const canUseUniversalDocSearch = Boolean(
-    operatorSession &&
-      (hasTool('doc_search') ||
-        (operatorSession.type === 'worker' &&
-          (operatorSession.canApproveOfficialGov ||
-            operatorSession.canApproveGovWorker ||
-            hasTool('staff_roles'))))
+  // Strictly obey role allowedTools — workers ONLY see tools explicitly granted to their role and nothing else
+  const canUseUniversalDocSearch = Boolean(operatorSession && hasTool('doc_search'));
+
+  const currentStaffHasPin = useMemo(() => {
+    if (!operatorSession) return false;
+    if (operatorSession.type === 'worker') {
+      const w = staff.find(
+        (s) =>
+          s.kind === 'worker' &&
+          (s.id === operatorSession.staffId ||
+            s.officialMark.toLowerCase() === operatorSession.officialMark.toLowerCase())
+      );
+      return Boolean(w?.pinHash || w?.accessPin);
+    }
+    const shop = staff.find((s) => s.kind === 'shop' && s.id === operatorSession.shopId);
+    const seller = (shop?.sellers || []).find(
+      (sl) => sl.officialMark.toLowerCase() === operatorSession.officialMark.toLowerCase()
+    );
+    return Boolean(seller?.pinHash || seller?.accessPin);
+  }, [operatorSession, staff]);
+
+  const canChangeOwnPin = Boolean(
+    operatorSession && operatorSession.staffId !== 'bootstrap_admin'
   );
+
+  const handleSaveOwnPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinError('');
+    if (newPin.trim().length < 4) {
+      setPinError('PIN must be at least 4 characters.');
+      return;
+    }
+    if (newPin !== confirmPin) {
+      setPinError('New PIN and confirmation do not match.');
+      return;
+    }
+    setPinBusy(true);
+    try {
+      const res = await changeOwnOperatorPin(currentStaffHasPin ? curPin : '', newPin);
+      if (!res.ok) {
+        setPinError(res.error || 'Could not update PIN.');
+        return;
+      }
+      setCurPin('');
+      setNewPin('');
+      setConfirmPin('');
+      setShowPinModal(false);
+    } finally {
+      setPinBusy(false);
+    }
+  };
 
   const groups = useMemo(() => {
     if (!operatorSession) return [];
@@ -137,7 +189,10 @@ export function GovToolsPortal() {
           },
           {
             id: 'bank',
-            label: 'Civic Bank & Taxes',
+            label:
+              hasTool('bank') && !hasTool('taxes')
+                ? 'Bank Branch Counter'
+                : 'Civic Bank & Taxes',
             icon: Landmark,
             allowed: hasTool('bank') || hasTool('taxes'),
           },
@@ -230,7 +285,21 @@ export function GovToolsPortal() {
         ))}
       </nav>
 
-      <div className="p-3 border-t border-slate-200">
+      <div className="p-3 border-t border-slate-200 space-y-1">
+        {canChangeOwnPin && (
+          <button
+            type="button"
+            onClick={() => {
+              setPinError('');
+              setShowPinModal(true);
+              setMobileOpen(false);
+            }}
+            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-blue-700 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <KeyRound className="w-4 h-4" />
+            <span>{currentStaffHasPin ? 'Change My PIN' : 'Set My Private PIN'}</span>
+          </button>
+        )}
         <button
           onClick={signOutOperator}
           className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
@@ -454,6 +523,97 @@ export function GovToolsPortal() {
           )}
         </main>
       </div>
+
+      {/* Self-Service Worker / Agent PIN Change Modal */}
+      {showPinModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="w-full max-w-sm bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-blue-700" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  {currentStaffHasPin ? 'Change My Personal PIN' : 'Set Personal Access PIN'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPinModal(false)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Close PIN modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600">
+              Account <span className="font-mono font-semibold text-slate-900">{operatorSession.officialMark}</span>. Your PIN is one-way encrypted and cannot be seen by anyone.
+            </p>
+            <form onSubmit={(e) => void handleSaveOwnPin(e)} className="space-y-3">
+              {currentStaffHasPin && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Current PIN
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={curPin}
+                    onChange={(e) => setCurPin(e.target.value)}
+                    autoComplete="current-password"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  New PIN (min 4 characters)
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={newPin}
+                  onChange={(e) => setNewPin(e.target.value)}
+                  autoComplete="new-password"
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Confirm New PIN
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={confirmPin}
+                  onChange={(e) => setConfirmPin(e.target.value)}
+                  autoComplete="new-password"
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              {pinError && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                  {pinError}
+                </p>
+              )}
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowPinModal(false)}
+                  className="px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={pinBusy}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
+                >
+                  {pinBusy ? 'Saving...' : 'Save Private PIN'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -322,7 +322,9 @@ export function PassesPostpaidMembershipView({
       return;
     }
 
-    const bank = bankAccounts.find((b) => b.citizenDocId === pp.citizenDocId);
+    const citizenAccs = bankAccounts.filter((b) => b.citizenDocId === pp.citizenDocId);
+    const bank =
+      citizenAccs.find((b) => b.isDefaultUsernameReceive) || citizenAccs[0];
     if (via === 'EMR' && bank) {
       const neededEmr = ionToEmr(unpaidIon, emrPerIon);
       if ((bank.emeraldBalance ?? 0) < neededEmr) {

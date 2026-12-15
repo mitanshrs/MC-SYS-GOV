@@ -69,7 +69,7 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     function isValidRegistry(data) {
       return data.keys().hasAll(['name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig', 'adminPasscodeHash', 'createdAt', 'updatedAt'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.openAccess is bool
         && data.emrPerIon is number && data.emrPerIon > 0 && data.emrPerIon <= 100000
@@ -77,6 +77,7 @@ service cloud.firestore {
         && isValidId(data.ownerId)
         && data.tierConfigs is list && data.tierConfigs.size() <= 10
         && data.discountConfig is map
+        && isValidOptionalString(data, 'adminPasscodeHash', 160)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -124,11 +125,13 @@ service cloud.firestore {
 
     function isValidCitizen(data) {
       return data.keys().hasAll(['docId', 'username', 'setupCode', 'setupClaimed', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'agentAccessCode', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'agentAccessCode', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
         && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
         && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
         && data.setupCode is string && data.setupCode.size() >= 4 && data.setupCode.size() <= 32
         && data.setupClaimed is bool
+        && isValidOptionalString(data, 'passwordHash', 160)
+        && isValidOptionalBool(data, 'passwordSet')
         && isValidOptionalString(data, 'agentAccessCode', 32)
         && data.homeAreaCode is string && data.homeAreaCode.size() >= 1 && data.homeAreaCode.size() <= 40
         && data.standing in ['Good Standing', 'Flagged', 'Restricted']
@@ -244,7 +247,7 @@ service cloud.firestore {
 
     function isValidStaffRecord(data) {
       return data.keys().hasAll(['kind', 'docId', 'areaCode', 'code', 'name', 'officialMark', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['kind', 'docId', 'areaCode', 'code', 'name', 'officialMark', 'workerNumber', 'username', 'rank', 'buildingId', 'linkedCitizenDocId', 'roleId', 'assignedCheckpointCode', 'accessPin', 'instantApproval', 'handlesIntercity', 'ownerCitizenDocId', 'commissionRate', 'commissionEarnedIon', 'commissionPaidIon', 'sellers', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['kind', 'docId', 'areaCode', 'code', 'name', 'officialMark', 'workerNumber', 'username', 'rank', 'buildingId', 'linkedCitizenDocId', 'roleId', 'assignedCheckpointCode', 'accessPin', 'pinHash', 'instantApproval', 'handlesIntercity', 'ownerCitizenDocId', 'commissionRate', 'commissionEarnedIon', 'commissionPaidIon', 'sellers', 'active', 'createdAt', 'updatedAt'])
         && data.kind in ['building', 'worker', 'shop']
         && data.docId is string && data.docId.size() >= 2 && data.docId.size() <= 40
         && data.areaCode is string && data.areaCode.size() >= 1 && data.areaCode.size() <= 40
@@ -259,6 +262,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'roleId', 128)
         && isValidOptionalString(data, 'assignedCheckpointCode', 40)
         && isValidOptionalString(data, 'accessPin', 32)
+        && isValidOptionalString(data, 'pinHash', 160)
         && isValidOptionalBool(data, 'instantApproval')
         && isValidOptionalBool(data, 'handlesIntercity')
         && isValidOptionalString(data, 'ownerCitizenDocId', 40)
@@ -294,10 +298,17 @@ service cloud.firestore {
 
     function isValidFinanceRecord(data) {
       return data.keys().hasAll(['kind', 'docId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['kind', 'docId', 'citizenDocId', 'emeraldBalance', 'matVaultIon', 'transactions', 'category', 'linkedPlotDocId', 'amountIon', 'status', 'paidCurrency', 'checkpointCode', 'lane', 'workerUsername', 'workerMark', 'travelerUsername', 'passCode', 'fromArea', 'toArea', 'verdict', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
-        && data.kind in ['bank', 'tax', 'scan']
+        && data.keys().hasOnly(['kind', 'docId', 'citizenDocId', 'branchCode', 'branchName', 'areaCode', 'accountType', 'accountLabel', 'upiIds', 'isDefaultUsernameReceive', 'emeraldBalance', 'matVaultIon', 'transactions', 'category', 'linkedPlotDocId', 'amountIon', 'status', 'paidCurrency', 'checkpointCode', 'lane', 'workerUsername', 'workerMark', 'travelerUsername', 'passCode', 'fromArea', 'toArea', 'verdict', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.kind in ['bank', 'branch', 'tax', 'scan']
         && data.docId is string && data.docId.size() >= 2 && data.docId.size() <= 40
         && isValidOptionalString(data, 'citizenDocId', 40)
+        && isValidOptionalString(data, 'branchCode', 32)
+        && isValidOptionalString(data, 'branchName', 120)
+        && isValidOptionalString(data, 'areaCode', 40)
+        && isValidOptionalString(data, 'accountType', 30)
+        && isValidOptionalString(data, 'accountLabel', 100)
+        && isValidBoundedList(data, 'upiIds', 20)
+        && isValidOptionalBool(data, 'isDefaultUsernameReceive')
         && isValidOptionalNumber(data, 'emeraldBalance')
         && isValidOptionalNumber(data, 'matVaultIon')
         && isValidBoundedList(data, 'transactions', 120)
@@ -431,7 +442,7 @@ service cloud.firestore {
           && incoming().docId == existing().docId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'agentAccessCode', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'agentAccessCode', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'updatedAt'])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(citizenId) && (isRegistryMember(registryId) || isAdmin());
       }
@@ -538,7 +549,7 @@ service cloud.firestore {
           && incoming().kind == existing().kind
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['areaCode', 'code', 'name', 'officialMark', 'workerNumber', 'username', 'rank', 'buildingId', 'linkedCitizenDocId', 'roleId', 'assignedCheckpointCode', 'accessPin', 'instantApproval', 'handlesIntercity', 'ownerCitizenDocId', 'commissionRate', 'commissionEarnedIon', 'commissionPaidIon', 'sellers', 'active', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['areaCode', 'code', 'name', 'officialMark', 'workerNumber', 'username', 'rank', 'buildingId', 'linkedCitizenDocId', 'roleId', 'assignedCheckpointCode', 'accessPin', 'pinHash', 'instantApproval', 'handlesIntercity', 'ownerCitizenDocId', 'commissionRate', 'commissionEarnedIon', 'commissionPaidIon', 'sellers', 'active', 'updatedAt'])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(staffId) && (isRegistryMember(registryId) || isAdmin());
       }
@@ -581,7 +592,7 @@ service cloud.firestore {
           && incoming().kind == existing().kind
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['emeraldBalance', 'matVaultIon', 'transactions', 'status', 'paidCurrency', 'amountIon', 'approvedByMark', 'approvalStatus', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['branchCode', 'branchName', 'areaCode', 'accountType', 'accountLabel', 'upiIds', 'isDefaultUsernameReceive', 'emeraldBalance', 'matVaultIon', 'transactions', 'status', 'paidCurrency', 'amountIon', 'approvedByMark', 'approvalStatus', 'updatedAt'])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(financeId) && (isRegistryMember(registryId) || isAdmin());
       }

@@ -6,10 +6,12 @@ import {
   CreditCard,
   KeyRound,
   Landmark,
+  Lock,
   LogOut,
   Map,
   Menu,
   Route,
+  ShieldCheck,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -31,6 +33,7 @@ export function CitizenPortal() {
     passes,
     bankAccounts,
     taxBills,
+    setCitizenPrivatePassword,
     notify,
     signOutCitizen,
   } = useCivic();
@@ -38,6 +41,14 @@ export function CitizenPortal() {
   const [tab, setTab] = useState<CitizenTab>('dossier');
   const [mobileOpen, setMobileOpen] = useState(false);
   const [recordFind, setRecordFind] = useState('');
+
+  // Private Password Creation / Change form
+  const [showPwForm, setShowPwForm] = useState(false);
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [pwError, setPwError] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
 
   const filteredRecords = useMemo(() => {
     const list = activeCitizen?.civicRecords || [];
@@ -53,10 +64,12 @@ export function CitizenPortal() {
 
   if (!activeCitizen) return null;
 
+  const hasPrivatePassword = Boolean(activeCitizen.passwordSet && activeCitizen.passwordHash);
   const emrPerIon = registry?.emrPerIon ?? 1;
   const myPlots = plots.filter((p) => p.citizenDocId === activeCitizen.docId);
   const myPasses = passes.filter((p) => p.citizenDocId === activeCitizen.docId);
-  const myBank = bankAccounts.find((b) => b.citizenDocId === activeCitizen.docId);
+  const myBanks = bankAccounts.filter((b) => b.citizenDocId === activeCitizen.docId);
+  const totalBankEmr = myBanks.reduce((sum, b) => sum + (b.emeraldBalance ?? 0), 0);
   const myTaxes = taxBills.filter((t) => t.citizenDocId === activeCitizen.docId);
   const unpaidTaxIon = myTaxes
     .filter((t) => t.status !== 'Paid')
@@ -66,12 +79,43 @@ export function CitizenPortal() {
     .filter((t) => !t.settled)
     .reduce((s, t) => s + t.feeIon, 0);
 
+  const handleSavePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwError('');
+    if (newPw.trim().length < 4) {
+      setPwError('Password must be at least 4 characters.');
+      return;
+    }
+    if (newPw !== confirmPw) {
+      setPwError('New password and confirmation do not match.');
+      return;
+    }
+    setPwBusy(true);
+    try {
+      const res = await setCitizenPrivatePassword(
+        activeCitizen.id,
+        newPw,
+        hasPrivatePassword ? currentPw : undefined
+      );
+      if (!res.ok) {
+        setPwError(res.error || 'Could not save password.');
+        return;
+      }
+      setCurrentPw('');
+      setNewPw('');
+      setConfirmPw('');
+      setShowPwForm(false);
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
   const navItems: { id: CitizenTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'dossier', label: 'My Citizen ID (CZ)', icon: UserCheck },
     { id: 'routes', label: 'Route & Fare Lookup', icon: Route },
     { id: 'plots', label: 'My Plots & Mapper', icon: Map },
     { id: 'passes', label: 'Passes, PP & Memberships', icon: CreditCard },
-    { id: 'bank', label: 'Civic Bank & Taxes', icon: Landmark },
+    { id: 'bank', label: 'Civic Bank & UPI Pay', icon: Landmark },
   ];
 
   const tabTitle = navItems.find((n) => n.id === tab)?.label || 'Citizen Portal';
@@ -168,12 +212,76 @@ export function CitizenPortal() {
               1 ION = {emrPerIon} EMR
             </span>
             <span className="text-xs text-slate-500 whitespace-nowrap">
-              View-Only Citizen Dossier
+              {hasPrivatePassword ? 'Private Password Active' : 'Set Private Password'}
             </span>
           </div>
         </header>
 
-        <main className="flex-1 p-6 max-w-6xl w-full mx-auto">
+        <main className="flex-1 p-6 max-w-6xl w-full mx-auto space-y-6">
+          {/* Prompt newly signed-in citizens to create their personal private password */}
+          {!hasPrivatePassword && (
+            <div className="bg-blue-50 border border-blue-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <Lock className="w-4 h-4 text-blue-700 mt-0.5 shrink-0" />
+                  <div>
+                    <p className="text-sm font-semibold text-blue-950">
+                      Create Your Personal Private Password
+                    </p>
+                    <p className="text-xs text-blue-900/80 mt-0.5">
+                      You signed in using your Setup Code. Create a private password that only you know — it is one-way encrypted and cannot be viewed by anyone, including government staff or agents.
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <form
+                onSubmit={(e) => void handleSavePassword(e)}
+                className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end"
+              >
+                <div>
+                  <label className="block text-xs font-medium text-blue-950 mb-1">
+                    New Private Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={newPw}
+                    onChange={(e) => setNewPw(e.target.value)}
+                    placeholder="At least 4 characters"
+                    autoComplete="new-password"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-blue-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-blue-950 mb-1">
+                    Confirm Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={confirmPw}
+                    onChange={(e) => setConfirmPw(e.target.value)}
+                    placeholder="Re-enter password"
+                    autoComplete="new-password"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-blue-300 rounded-lg"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={pwBusy}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  {pwBusy ? 'Encrypting...' : 'Save Private Password'}
+                </button>
+              </form>
+              {pwError && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                  {pwError}
+                </p>
+              )}
+            </div>
+          )}
+
           {tab === 'dossier' && (
             <div className="space-y-6">
               {/* Official Citizen Identity Card */}
@@ -202,12 +310,106 @@ export function CitizenPortal() {
                     </p>
                   </div>
                   <div className="text-right font-mono text-xs text-slate-500">
-                    <p>Setup Code</p>
-                    <p className="text-sm font-semibold text-slate-900 mt-0.5">
-                      {activeCitizen.setupCode}
-                    </p>
+                    <p>Login Security</p>
+                    {hasPrivatePassword ? (
+                      <p className="text-xs font-semibold text-emerald-700 mt-0.5 flex items-center justify-end gap-1">
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>Private Password Set (Hidden)</span>
+                      </p>
+                    ) : (
+                      <p className="text-sm font-semibold text-slate-900 mt-0.5">
+                        {activeCitizen.setupCode}
+                      </p>
+                    )}
                   </div>
                 </div>
+
+                {/* Private Password Update Controls */}
+                {hasPrivatePassword && (
+                  <div className="mt-4 bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                          <Lock className="w-3.5 h-3.5 text-emerald-700" />
+                          <span>Private Login Password</span>
+                        </p>
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          Your password is stored as a one-way cryptographic hash and can never be viewed. Your old Setup Code can no longer be used to log in.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowPwForm((v) => !v);
+                          setPwError('');
+                        }}
+                        className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                      >
+                        {showPwForm ? 'Cancel' : 'Change Password'}
+                      </button>
+                    </div>
+
+                    {showPwForm && (
+                      <form
+                        onSubmit={(e) => void handleSavePassword(e)}
+                        className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-200 items-end"
+                      >
+                        <div>
+                          <label className="block text-[11px] text-slate-600 mb-1">
+                            Current Password
+                          </label>
+                          <input
+                            type="password"
+                            required
+                            value={currentPw}
+                            onChange={(e) => setCurrentPw(e.target.value)}
+                            autoComplete="current-password"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-600 mb-1">
+                            New Password
+                          </label>
+                          <input
+                            type="password"
+                            required
+                            value={newPw}
+                            onChange={(e) => setNewPw(e.target.value)}
+                            autoComplete="new-password"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-600 mb-1">
+                            Confirm New
+                          </label>
+                          <input
+                            type="password"
+                            required
+                            value={confirmPw}
+                            onChange={(e) => setConfirmPw(e.target.value)}
+                            autoComplete="new-password"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={pwBusy}
+                          className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
+                        >
+                          {pwBusy ? 'Saving...' : 'Update Password'}
+                        </button>
+                      </form>
+                    )}
+
+                    {showPwForm && pwError && (
+                      <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-1.5">
+                        {pwError}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {/* Fixed Agent Access Code Card */}
                 <div className="mt-4 bg-slate-50 border border-slate-200 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -270,12 +472,14 @@ export function CitizenPortal() {
               {/* Clean Metric Strip */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs text-slate-500">Civic Bank (EMR)</p>
+                  <p className="text-xs text-slate-500">Total Civic Bank (EMR)</p>
                   <p className="text-xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
-                    {(myBank?.emeraldBalance ?? 0).toLocaleString()} EMR
+                    {totalBankEmr.toLocaleString()} EMR
                   </p>
                   <p className="text-[11px] font-mono text-slate-400 mt-0.5">
-                    {myBank ? myBank.docId : 'No BK account yet'}
+                    {myBanks.length > 0
+                      ? `${myBanks.length} account${myBanks.length === 1 ? '' : 's'} linked`
+                      : 'No BK account yet'}
                   </p>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-xl p-4">

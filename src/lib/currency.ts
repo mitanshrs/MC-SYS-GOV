@@ -115,6 +115,18 @@ export function generateAgentAccessCode(): string {
   return `AAC-${seg(4)}-${seg(3)}`;
 }
 
+export function generateBankTxId(
+  prefix: 'DP' | 'WD' | 'UP',
+  branchOrScope?: string
+): string {
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  if (branchOrScope) {
+    const clean = branchOrScope.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6);
+    return `${prefix}-${clean}-${rand}`;
+  }
+  return `${prefix}-${rand}`;
+}
+
 export function sanitizeDocKey(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || `doc_${Date.now()}`;
 }
