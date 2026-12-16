@@ -8,9 +8,11 @@ import {
   CreditCard,
   Landmark,
   Nfc,
+  QrCode,
   Receipt,
   Send,
   ShieldCheck,
+  Sparkles,
   UserCheck,
   Wallet,
 } from 'lucide-react';
@@ -20,6 +22,7 @@ import {
   formatMat,
   generateBankTxId,
   generateDocId,
+  generatePaymentNumber,
   ionToEmr,
 } from '../lib/currency';
 import { verifySecret } from '../lib/security';
@@ -28,11 +31,22 @@ import {
   calculateMonthlyCreditCardInterest,
   evaluateTransactionDisputePolicy,
 } from '../lib/bankEconomics';
+import {
+  executeFlexibleDebit,
+  FlexibleChargeSelection,
+  PRIORITY_PRESETS,
+  PriorityTierChoice,
+  sortApprovalsByPriority,
+  validateFlexiblePaymentPlan,
+  verifyFlexiblePlanInline,
+} from '../lib/flexiblePayment';
 import { FindBar } from './FindBar';
 import { PinPromptModal } from './PinPromptModal';
 import { QuickPayCustomerPanel } from './QuickPayCustomerPanel';
+import { DynamicUpiQrCard, formatPaymentNumberDisplay } from './DynamicUpiQrCard';
+import { FlexiblePaymentSelector, PriorityTierPicker } from './FlexiblePaymentSelector';
 
-type PayMode = 'send' | 'quickpay' | 'bills' | 'self';
+type PayMode = 'send' | 'paynum' | 'quickpay' | 'bills' | 'self';
 
 interface PaymentReceipt {
   txId: string;
@@ -62,6 +76,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     bankAccounts,
     bankCards,
     merchants,
+    paymentRequests,
+    approvals,
     taxBills,
     upsertDoc,
     notify,
@@ -114,17 +130,44 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   const [receipt, setReceipt] = useState<PaymentReceipt | null>(null);
   const [pinRequest, setPinRequest] = useState<PendingPinRequest | null>(null);
 
-  // Send Money state
+  // Send Money state (Flexible: Own Bank, Own Debit/Credit Card, or Someone Else Paying)
   const defaultSourceKey = myBanks[0] ? `bank:${myBanks[0].id}` : '';
   const [sourceKey, setSourceKey] = useState<string>(defaultSourceKey);
+  const [sendSelection, setSendSelection] = useState<FlexibleChargeSelection>({
+    mode: myBanks.length > 0 ? 'own_bank' : myCards.length > 0 ? 'own_card' : 'other_payer',
+    bankId: myBanks[0]?.id,
+    cardId: myCards[0]?.id,
+  });
   const [recipientQuery, setRecipientQuery] = useState('');
   const [sendAmount, setSendAmount] = useState('');
   const [sendNote, setSendNote] = useState('');
 
-  // Bills state
+  // Payment Number & Dynamic UPI Request State
+  const [pnLookupQuery, setPnLookupQuery] = useState('');
+  const [pnPaySelection, setPnPaySelection] = useState<FlexibleChargeSelection>({
+    mode: myBanks.length > 0 ? 'own_bank' : myCards.length > 0 ? 'own_card' : 'other_payer',
+    bankId: myBanks[0]?.id,
+    cardId: myCards[0]?.id,
+  });
+  const [pnCreateAmount, setPnCreateAmount] = useState('');
+  const [pnCreateNote, setPnCreateNote] = useState('');
+  const [pnCreateReceiveBankId, setPnCreateReceiveBankId] = useState(myBanks[0]?.id || '');
+  const [pnCreateTargetUpi, setPnCreateTargetUpi] = useState('');
+
+  // Bills state (Flexible payment + Priority Boost)
   const [billPayBankId, setBillPayBankId] = useState<string>(myBanks[0]?.id || '');
+  const [billFlexSelection, setBillFlexSelection] = useState<FlexibleChargeSelection>({
+    mode: myBanks.length > 0 ? 'own_bank' : myCards.length > 0 ? 'own_card' : 'other_payer',
+    bankId: myBanks[0]?.id,
+    cardId: myCards[0]?.id,
+  });
   const [cardPayAmounts, setCardPayAmounts] = useState<Record<string, string>>({});
   const [taxPayCurrency, setTaxPayCurrency] = useState<Record<string, 'EMR' | 'MAT'>>({});
+
+  // Priority Approval Queue Boost state
+  const [boostDocQuery, setBoostDocQuery] = useState('');
+  const [boostTier, setBoostTier] = useState<PriorityTierChoice>('Express');
+  const [boostCustomIon, setBoostCustomIon] = useState('100');
 
   // Self Transfer state
   const [selfFromId, setSelfFromId] = useState<string>(myBanks[0]?.id || '');
@@ -278,6 +321,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       'CreditCardSpend',
       'MerchantSale',
       'QuickPay',
+      'PaymentRequest',
+      'PriorityFee',
       'TaxPayment',
       'Transfer',
       'Refund',
@@ -388,6 +433,120 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     return results;
   }, [paymentHistory, citizens, bankAccounts, merchants, citizen.docId, citizen.username]);
 
+  const myUpiSet = useMemo(
+    () =>
+      new Set(
+        myBanks.flatMap((b) => (b.upiIds || []).map((u) => u.toLowerCase()))
+      ),
+    [myBanks]
+  );
+
+  const incomingPayRequests = useMemo(
+    () =>
+      paymentRequests.filter(
+        (r) =>
+          r.status === 'Pending' &&
+          (r.requestedFromCitizenDocId === citizen.docId ||
+            (r.requestedFromUpiId &&
+              myUpiSet.has(r.requestedFromUpiId.toLowerCase())))
+      ),
+    [paymentRequests, citizen.docId, myUpiSet]
+  );
+
+  const myCreatedPayRequests = useMemo(
+    () =>
+      paymentRequests.filter(
+        (r) =>
+          r.citizenDocId === citizen.docId ||
+          myBanks.some((b) => b.id === r.bankAccountId)
+      ),
+    [paymentRequests, citizen.docId, myBanks]
+  );
+
+  const matchedPayRequest = useMemo(() => {
+    const raw = pnLookupQuery.trim().toLowerCase();
+    if (!raw) return null;
+    const digits = raw.replace(/\D/g, '');
+    return (
+      paymentRequests.find(
+        (r) =>
+          r.docId.toLowerCase() === raw ||
+          (digits.length >= 6 &&
+            (r.paymentNumber || '').replace(/\D/g, '') === digits)
+      ) || null
+    );
+  }, [pnLookupQuery, paymentRequests]);
+
+  const effectiveReceiveBank = useMemo(
+    () => myBanks.find((b) => b.id === pnCreateReceiveBankId) || myBanks[0] || null,
+    [myBanks, pnCreateReceiveBankId]
+  );
+
+  const resolvedCreateTarget = useMemo(() => {
+    const raw = pnCreateTargetUpi.trim().toLowerCase();
+    if (!raw) return null;
+    const bankByUpi = bankAccounts.find(
+      (b) =>
+        (b.status || 'Active') === 'Active' &&
+        (b.upiIds || []).some((u) => u.toLowerCase() === raw)
+    );
+    if (bankByUpi) {
+      const cz = citizens.find((c) => c.docId === bankByUpi.citizenDocId) || null;
+      return {
+        citizen: cz,
+        bank: bankByUpi,
+        upiId: (bankByUpi.upiIds || []).find((u) => u.toLowerCase() === raw) || raw,
+      };
+    }
+    const cz = citizens.find(
+      (c) => c.docId.toLowerCase() === raw || c.username.toLowerCase() === raw
+    );
+    if (cz) {
+      const defBank =
+        bankAccounts.find(
+          (b) =>
+            b.citizenDocId === cz.docId &&
+            (b.status || 'Active') === 'Active' &&
+            b.isDefaultUsernameReceive
+        ) ||
+        bankAccounts.find(
+          (b) => b.citizenDocId === cz.docId && (b.status || 'Active') === 'Active'
+        ) ||
+        null;
+      return {
+        citizen: cz,
+        bank: defBank,
+        upiId: defBank?.upiIds?.[0] || `${cz.username.toLowerCase()}@civicpay`,
+      };
+    }
+    return null;
+  }, [pnCreateTargetUpi, bankAccounts, citizens]);
+
+  const sortedPendingApprovals = useMemo(
+    () => sortApprovalsByPriority(approvals.filter((a) => a.status === 'Pending')),
+    [approvals]
+  );
+
+  const myPendingApprovals = useMemo(
+    () => sortedPendingApprovals.filter((a) => a.citizenDocId === citizen.docId),
+    [sortedPendingApprovals, citizen.docId]
+  );
+
+  const targetBoostApproval = useMemo(() => {
+    const q = boostDocQuery.trim().toLowerCase();
+    if (q) {
+      return (
+        sortedPendingApprovals.find(
+          (a) =>
+            a.targetDocId.toLowerCase() === q ||
+            a.id.toLowerCase() === q ||
+            `apr-${a.targetDocId}`.toLowerCase() === q
+        ) || null
+      );
+    }
+    return myPendingApprovals[0] || null;
+  }, [boostDocQuery, sortedPendingApprovals, myPendingApprovals]);
+
   const totalEmr = myBanks.reduce((sum, b) => sum + (b.emeraldBalance ?? 0), 0);
   const totalCreditDue = myCreditCardsWithDue.reduce(
     (sum, c) => sum + calculateMonthlyCreditCardInterest(c).totalDueEmr,
@@ -452,9 +611,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   };
 
   // ---------------------------------------------------------------------------
-  // 1. Send Money (Bank UPI or RuPay Credit UPI)
+  // 1. Send Money (Own Bank, Own Debit/Credit Card, or Someone Else Paying)
   // ---------------------------------------------------------------------------
-  const handleSendSubmit = (e: React.FormEvent) => {
+  const handleSendSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
 
@@ -470,288 +629,477 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     }
 
     const receiverBank = resolvedRecipient.bank;
-    const receiverOwner = resolvedRecipient.owner;
     const receiverMerchant = resolvedRecipient.merchant;
     const receiverBusinessName = resolvedRecipient.businessName;
+    const receiverOwner = resolvedRecipient.owner;
     const receiverLabel = receiverBusinessName
       ? `${receiverBusinessName} (Business)`
       : receiverOwner?.username || receiverBank.citizenDocId || 'Recipient';
     const recipientInput = recipientQuery.trim();
     const memoClean = sendNote.trim().slice(0, 100);
 
-    if (selectedSourceBank) {
-      if (selectedSourceBank.id === receiverBank.id) {
-        notify('Cannot send to the same bank account. Use Self Transfer instead.', 'error');
-        return;
-      }
-      const bankLimits = getBankAccountLimits(selectedSourceBank);
-      if (amt > bankLimits.upiPayLimitEmr) {
-        notify(
-          `Exceeds your account UPI Pay Limit (${bankLimits.upiPayLimitEmr.toLocaleString()} EMR). Adjust it in Accounts → Limits & Alerts.`,
-          'error'
-        );
-        return;
-      }
-      if ((selectedSourceBank.emeraldBalance ?? 0) < amt) {
-        notify(
-          `Insufficient balance (${(selectedSourceBank.emeraldBalance ?? 0).toLocaleString()} EMR available).`,
-          'error'
-        );
-        return;
-      }
+    const plan = validateFlexiblePaymentPlan({
+      selection: sendSelection,
+      subjectCitizen: citizen,
+      amountEmr: amt,
+      amountIon: Math.max(1, Math.round(amt / Math.max(0.01, emrPerIon))),
+      citizens,
+      bankAccounts,
+      bankCards,
+      allowCash: false,
+      allowMatVault: false,
+    });
 
-      const executeBankUpi = async () => {
-        setBusy(true);
-        try {
-          const txId = generateBankTxId('UP', selectedSourceBank.branchCode || 'UPI');
-          const timestamp = new Date().toISOString();
-          const senderHandle = selectedSourceBank.upiIds?.[0] || citizen.username;
-
-          const outTx: BankTransaction = {
-            id: `tx_${Date.now()}_out`,
-            txId,
-            timestamp,
-            type: 'UPIPayment',
-            amountEmr: -amt,
-            counterparty: receiverLabel,
-            upiId: recipientInput,
-            branchCode: selectedSourceBank.branchCode,
-            merchantId: receiverMerchant?.id,
-            merchantDocId: receiverMerchant?.docId,
-            merchantName: receiverBusinessName,
-            paymentMethod: 'UPI',
-            cardTaxEmr: 0,
-            cardTaxPaidBy: 'Free',
-            note:
-              memoClean ||
-              `UPI payment to ${receiverBusinessName ? `${receiverBusinessName} (${recipientInput})` : recipientInput}`,
-          };
-
-          const inTx: BankTransaction = {
-            id: `tx_${Date.now()}_in`,
-            txId,
-            timestamp,
-            type: 'UPIPayment',
-            amountEmr: amt,
-            counterparty: citizen.username,
-            upiId: senderHandle,
-            branchCode: receiverBank.branchCode,
-            merchantId: receiverMerchant?.id,
-            merchantDocId: receiverMerchant?.docId,
-            merchantName: receiverBusinessName,
-            paymentMethod: 'UPI',
-            cardTaxEmr: 0,
-            cardTaxPaidBy: 'Free',
-            note: memoClean || `UPI received from ${senderHandle}`,
-          };
-
-          await upsertDoc('finance', selectedSourceBank.id, {
-            emeraldBalance: Number(((selectedSourceBank.emeraldBalance ?? 0) - amt).toFixed(2)),
-            transactions: [outTx, ...(selectedSourceBank.transactions || [])].slice(0, 100),
-          });
-
-          await upsertDoc('finance', receiverBank.id, {
-            emeraldBalance: Number(((receiverBank.emeraldBalance ?? 0) + amt).toFixed(2)),
-            transactions: [inTx, ...(receiverBank.transactions || [])].slice(0, 100),
-          });
-
-          await maybeEmitBigPaymentAlert(
-            selectedSourceBank,
-            amt,
-            `Big UPI Payment Sent (${amt.toLocaleString()} EMR)`,
-            `${amt.toLocaleString()} EMR sent via UPI to ${recipientInput} (${receiverLabel}). Receipt ${txId}.`
-          );
-          if (receiverBank.citizenDocId !== selectedSourceBank.citizenDocId) {
-            await maybeEmitBigPaymentAlert(
-              receiverBank,
-              amt,
-              `Big UPI Payment Received (${amt.toLocaleString()} EMR)`,
-              `${amt.toLocaleString()} EMR received via UPI from ${citizen.username}. Receipt ${txId}.`
-            );
-          }
-
-          setReceipt({
-            txId,
-            title: 'Payment Sent',
-            amountLabel: `${amt.toLocaleString()} EMR`,
-            fromLabel: `${selectedSourceBank.docId} · ${selectedSourceBank.accountLabel || selectedSourceBank.accountType || 'Savings'}`,
-            toLabel: `${receiverLabel} (${recipientInput})`,
-            methodLabel: 'Instant UPI',
-            timestamp,
-            note: memoClean || undefined,
-          });
-          setSendAmount('');
-          setSendNote('');
-          notify(`Paid ${amt.toLocaleString()} EMR to ${receiverLabel} (${txId})`, 'success');
-        } catch (err) {
-          notify(
-            err instanceof Error ? err.message : 'Payment failed. Please retry.',
-            'error'
-          );
-        } finally {
-          setBusy(false);
-        }
-      };
-
-      const pinHash = selectedSourceBank.upiPinSet ? selectedSourceBank.upiPinHash : undefined;
-      requestAuthOrRun(
-        pinHash,
-        'Authorize UPI Payment',
-        `Sending ${amt.toLocaleString()} EMR to ${receiverLabel} (${recipientInput}) from ${selectedSourceBank.docId}.`,
-        'UPI PIN',
-        executeBankUpi
-      );
+    if (!plan.ok) {
+      notify(plan.error || 'Select a valid payment source.', 'error');
       return;
     }
 
-    if (selectedSourceCard) {
-      const cardLimits = getCardLimits(selectedSourceCard);
-      if (amt > cardLimits.upiPayLimitEmr) {
-        notify(
-          `Exceeds RuPay Credit UPI Pay Limit (${cardLimits.upiPayLimitEmr.toLocaleString()} EMR). Adjust it in Card Limits.`,
-          'error'
-        );
-        return;
-      }
-      if (amt > cardLimits.transactionLimitEmr) {
-        notify(
-          `Exceeds card Transaction Limit (${cardLimits.transactionLimitEmr.toLocaleString()} EMR).`,
-          'error'
-        );
-        return;
-      }
-      const avail = Math.max(
-        0,
-        cardLimits.bankSpendingLimitEmr - (selectedSourceCard.creditUsedEmr ?? 0)
+    if (plan.payerBank && plan.payerBank.id === receiverBank.id && !plan.payerCard) {
+      notify('Cannot send to the same bank account. Use Self Transfer instead.', 'error');
+      return;
+    }
+
+    // Inline secret validation for Sponsor or inline-entered PIN/EXP
+    if (
+      plan.sponsorMustVerify ||
+      (sendSelection.enteredPin && sendSelection.enteredPin.trim().length > 0) ||
+      plan.verificationMode === 'card_exp'
+    ) {
+      const check = await verifyFlexiblePlanInline(
+        plan,
+        sendSelection.enteredPin || '',
+        sendSelection.enteredExp || ''
       );
-      if (amt > avail) {
-        notify(
-          `Exceeds available RuPay credit limit (${avail.toLocaleString()} EMR remaining).`,
-          'error'
-        );
+      if (!check.ok) {
+        notify(check.error || 'Payment verification failed.', 'error');
         return;
       }
+    }
 
-      const linkedBank =
-        myBanks.find((b) => b.id === selectedSourceCard.bankAccountId) || myBanks[0];
+    const executeSend = async () => {
+      setBusy(true);
+      try {
+        const debitRes = await executeFlexibleDebit({
+          plan,
+          upsertDoc,
+          txPrefix: plan.payerCard ? 'CC' : 'UP',
+          txType:
+            plan.payerCard?.cardNetwork === 'RuPay' && plan.payerCard?.cardType === 'Credit'
+              ? 'CreditCardUPI'
+              : 'UPIPayment',
+          counterparty: receiverLabel,
+          note:
+            memoClean ||
+            `Paid ${receiverBusinessName ? `${receiverBusinessName} (${recipientInput})` : recipientInput}`,
+          upiId: recipientInput,
+          merchantId: receiverMerchant?.id,
+          merchantDocId: receiverMerchant?.docId,
+          merchantName: receiverBusinessName,
+        });
 
-      const executeRupayUpi = async () => {
-        setBusy(true);
-        try {
-          const txId = generateBankTxId('UP', 'RUPAY');
-          const timestamp = new Date().toISOString();
+        const senderHandle =
+          plan.payerCard
+            ? `${plan.payerCard.cardNetwork} •••• ${plan.payerCard.cardLast4}`
+            : plan.payerBank?.upiIds?.[0] || plan.payerCitizen?.username || citizen.username;
 
-          await upsertDoc('finance', selectedSourceCard.id, {
-            creditUsedEmr: Number(((selectedSourceCard.creditUsedEmr ?? 0) + amt).toFixed(2)),
-          });
+        const inTx: BankTransaction = {
+          id: `tx_${Date.now()}_in`,
+          txId: debitRes.txId,
+          timestamp: debitRes.timestamp,
+          type: 'UPIPayment',
+          amountEmr: amt,
+          counterparty: plan.payerCitizen?.username || citizen.username,
+          upiId: senderHandle,
+          branchCode: receiverBank.branchCode,
+          merchantId: receiverMerchant?.id,
+          merchantDocId: receiverMerchant?.docId,
+          merchantName: receiverBusinessName,
+          paymentMethod: 'UPI',
+          cardTaxEmr: 0,
+          cardTaxPaidBy: 'Free',
+          note:
+            memoClean ||
+            `Payment received from ${plan.payerCitizen?.username || citizen.username}${plan.sponsorMustVerify ? ` (for ${citizen.username})` : ''}`,
+        };
 
-          if (linkedBank) {
-            const cardTx: BankTransaction = {
-              id: `tx_${Date.now()}_rc`,
-              txId,
-              timestamp,
-              type: 'CreditCardUPI',
-              amountEmr: -amt,
-              counterparty: receiverLabel,
-              upiId: recipientInput,
-              branchCode: linkedBank.branchCode,
-              cardId: selectedSourceCard.id,
-              cardLast4: selectedSourceCard.cardLast4,
-              cardNetwork: selectedSourceCard.cardNetwork,
-              merchantId: receiverMerchant?.id,
-              merchantDocId: receiverMerchant?.docId,
-              merchantName: receiverBusinessName,
-              paymentMethod: 'CreditSpend',
-              cardTaxEmr: 0,
-              cardTaxPaidBy: 'Free',
-              note:
-                memoClean ||
-                `RuPay Credit •••• ${selectedSourceCard.cardLast4} Pay Later to ${receiverBusinessName ? `${receiverBusinessName} (${recipientInput})` : recipientInput}`,
-            };
-            await upsertDoc('finance', linkedBank.id, {
-              transactions: [cardTx, ...(linkedBank.transactions || [])].slice(0, 100),
-            });
-          }
+        await upsertDoc('finance', receiverBank.id, {
+          emeraldBalance: Number(((receiverBank.emeraldBalance ?? 0) + amt).toFixed(2)),
+          transactions: [inTx, ...(receiverBank.transactions || [])].slice(0, 100),
+        });
 
-          const inTx: BankTransaction = {
-            id: `tx_${Date.now()}_in`,
-            txId,
-            timestamp,
-            type: 'UPIPayment',
-            amountEmr: amt,
-            counterparty: citizen.username,
-            upiId: `RuPay •••• ${selectedSourceCard.cardLast4}`,
-            branchCode: receiverBank.branchCode,
-            note: memoClean || `UPI received from ${citizen.username} (RuPay Credit)`,
-          };
-
-          await upsertDoc('finance', receiverBank.id, {
-            emeraldBalance: Number(((receiverBank.emeraldBalance ?? 0) + amt).toFixed(2)),
-            transactions: [inTx, ...(receiverBank.transactions || [])].slice(0, 100),
-          });
-
-          if (linkedBank) {
-            await maybeEmitBigPaymentAlert(
-              linkedBank,
-              amt,
-              `Big RuPay Credit UPI Payment (${amt.toLocaleString()} EMR)`,
-              `${amt.toLocaleString()} EMR paid via RuPay Credit •••• ${selectedSourceCard.cardLast4} to ${recipientInput}. Receipt ${txId}.`
-            );
-          }
-
-          setReceipt({
-            txId,
-            title: 'RuPay Credit Payment Sent',
-            amountLabel: `${amt.toLocaleString()} EMR`,
-            fromLabel: `RuPay Credit •••• ${selectedSourceCard.cardLast4} (Pay Later)`,
-            toLabel: `${receiverLabel} (${recipientInput})`,
-            methodLabel: 'RuPay Credit UPI',
-            timestamp,
-            note: memoClean || undefined,
-          });
-          setSendAmount('');
-          setSendNote('');
-          notify(`Paid ${amt.toLocaleString()} EMR via RuPay Credit (${txId})`, 'success');
-        } catch (err) {
-          notify(
-            err instanceof Error ? err.message : 'RuPay Credit payment failed.',
-            'error'
+        if (plan.payerBank) {
+          await maybeEmitBigPaymentAlert(
+            plan.payerBank,
+            amt,
+            `Big Payment Sent (${amt.toLocaleString()} EMR)`,
+            `${amt.toLocaleString()} EMR sent via ${plan.methodLabel} to ${recipientInput} (${receiverLabel}). Receipt ${debitRes.txId}.`
           );
-        } finally {
-          setBusy(false);
         }
-      };
+        if (receiverBank.citizenDocId !== plan.payerCitizen?.docId) {
+          await maybeEmitBigPaymentAlert(
+            receiverBank,
+            amt,
+            `Big Payment Received (${amt.toLocaleString()} EMR)`,
+            `${amt.toLocaleString()} EMR received from ${plan.payerCitizen?.username || citizen.username}. Receipt ${debitRes.txId}.`
+          );
+        }
 
-      const expectedHash =
-        selectedSourceCard.cardPinSet && selectedSourceCard.cardPinHash
-          ? selectedSourceCard.cardPinHash
-          : linkedBank?.upiPinSet && linkedBank?.upiPinHash
-            ? linkedBank.upiPinHash
-            : undefined;
-      const pinLabel =
-        selectedSourceCard.cardPinSet && selectedSourceCard.cardPinHash
-          ? 'RuPay Card PIN'
-          : 'UPI PIN';
+        setReceipt({
+          txId: debitRes.txId,
+          title: 'Payment Sent',
+          amountLabel: `${amt.toLocaleString()} EMR`,
+          fromLabel: plan.payerLabel,
+          toLabel: `${receiverLabel} (${recipientInput})`,
+          methodLabel: plan.methodLabel,
+          timestamp: debitRes.timestamp,
+          note: memoClean || undefined,
+        });
+        setSendAmount('');
+        setSendNote('');
+        setSendSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+        notify(`Paid ${amt.toLocaleString()} EMR to ${receiverLabel} (${debitRes.txId})`, 'success');
+      } catch (err) {
+        notify(
+          err instanceof Error ? err.message : 'Payment failed. Please retry.',
+          'error'
+        );
+      } finally {
+        setBusy(false);
+      }
+    };
 
+    const alreadyVerifiedInline =
+      plan.sponsorMustVerify ||
+      plan.verificationMode === 'card_exp' ||
+      Boolean(sendSelection.enteredPin?.trim());
+
+    if (!alreadyVerifiedInline && plan.expectedPinHash) {
       requestAuthOrRun(
-        expectedHash,
-        'Authorize RuPay Credit UPI',
-        `Paying ${amt.toLocaleString()} EMR to ${receiverLabel} on RuPay Credit •••• ${selectedSourceCard.cardLast4} (Pay Later).`,
-        pinLabel,
-        executeRupayUpi
+        plan.expectedPinHash,
+        'Authorize Payment',
+        `Paying ${amt.toLocaleString()} EMR to ${receiverLabel} using ${plan.methodLabel}.`,
+        plan.verificationMode === 'card_pin' ? 'Card / UPI PIN' : 'UPI PIN',
+        executeSend
       );
+    } else {
+      await executeSend();
     }
   };
 
   // ---------------------------------------------------------------------------
-  // 2. Pay Credit Card Bill
+  // 1b. Pay a Seller's Payment Number (Dynamic UPI Request / QR)
   // ---------------------------------------------------------------------------
-  const handlePayCardBill = (card: FinanceRecord) => {
-    if (busy) return;
-    if (!effectiveBillBank) {
-      notify('Open a bank account before paying a credit card bill.', 'error');
+  const handlePayPaymentNumber = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy || !matchedPayRequest) return;
+    if (matchedPayRequest.status !== 'Pending') {
+      notify(`Payment # ${formatPaymentNumberDisplay(matchedPayRequest.paymentNumber || matchedPayRequest.docId)} is already ${matchedPayRequest.status}.`, 'error');
       return;
     }
+
+    const amt = Number(matchedPayRequest.amountEmr ?? 0);
+    if (amt <= 0) {
+      notify('Invalid Payment Number amount.', 'error');
+      return;
+    }
+
+    const payeeBank =
+      bankAccounts.find((b) => b.id === matchedPayRequest.bankAccountId) ||
+      bankAccounts.find((b) => b.docId === matchedPayRequest.bankDocId) ||
+      null;
+    if (!payeeBank) {
+      notify('Seller receiving bank account no longer exists.', 'error');
+      return;
+    }
+
+    const payeeMerchant = matchedPayRequest.merchantId
+      ? merchants.find((m) => m.id === matchedPayRequest.merchantId) || null
+      : merchants.find(
+          (m) =>
+            m.bankAccountId === payeeBank.id ||
+            m.docId === matchedPayRequest.merchantDocId
+        ) || null;
+
+    const plan = validateFlexiblePaymentPlan({
+      selection: pnPaySelection,
+      subjectCitizen: citizen,
+      amountEmr: amt,
+      amountIon: Math.max(1, Math.round(amt / Math.max(0.01, emrPerIon))),
+      citizens,
+      bankAccounts,
+      bankCards,
+      allowCash: false,
+      allowMatVault: false,
+    });
+
+    if (!plan.ok) {
+      notify(plan.error || 'Choose a valid funding source.', 'error');
+      return;
+    }
+
+    if (plan.payerBank && plan.payerBank.id === payeeBank.id && !plan.payerCard) {
+      notify('Cannot pay your own bank account via its own Payment Number.', 'error');
+      return;
+    }
+
+    if (
+      plan.sponsorMustVerify ||
+      (pnPaySelection.enteredPin && pnPaySelection.enteredPin.trim().length > 0) ||
+      plan.verificationMode === 'card_exp'
+    ) {
+      const check = await verifyFlexiblePlanInline(
+        plan,
+        pnPaySelection.enteredPin || '',
+        pnPaySelection.enteredExp || ''
+      );
+      if (!check.ok) {
+        notify(check.error || 'Payment verification failed.', 'error');
+        return;
+      }
+    }
+
+    const payeeLabel =
+      matchedPayRequest.payeeName ||
+      matchedPayRequest.merchantName ||
+      payeeBank.accountLabel ||
+      matchedPayRequest.citizenDocId ||
+      'Seller';
+    const cleanCode = matchedPayRequest.paymentNumber || matchedPayRequest.docId;
+
+    const executePnPay = async () => {
+      setBusy(true);
+      try {
+        const debitRes = await executeFlexibleDebit({
+          plan,
+          upsertDoc,
+          txPrefix: 'PN',
+          txType: 'PaymentRequest',
+          counterparty: payeeLabel,
+          note: `Payment # ${cleanCode}${matchedPayRequest.paymentNote ? ` — ${matchedPayRequest.paymentNote}` : ''}`,
+          upiId: matchedPayRequest.payeeUpiId,
+          merchantId: payeeMerchant?.id,
+          merchantDocId: payeeMerchant?.docId,
+          merchantName: matchedPayRequest.merchantName,
+        });
+
+        const inTx: BankTransaction = {
+          id: `tx_${Date.now()}_pnin`,
+          txId: debitRes.txId,
+          timestamp: debitRes.timestamp,
+          type: 'PaymentRequest',
+          amountEmr: amt,
+          counterparty: plan.payerCitizen?.username || citizen.username,
+          upiId: matchedPayRequest.payeeUpiId,
+          branchCode: payeeBank.branchCode,
+          merchantId: payeeMerchant?.id,
+          merchantDocId: payeeMerchant?.docId,
+          merchantName: matchedPayRequest.merchantName,
+          paymentMethod: 'PaymentNumber',
+          cardTaxEmr: 0,
+          cardTaxPaidBy: 'Free',
+          note: `Payment # ${cleanCode} paid by ${plan.payerLabel}${matchedPayRequest.paymentNote ? ` — ${matchedPayRequest.paymentNote}` : ''}`,
+        };
+
+        await upsertDoc('finance', payeeBank.id, {
+          emeraldBalance: Number(((payeeBank.emeraldBalance ?? 0) + amt).toFixed(2)),
+          lastMovementAt: debitRes.timestamp,
+          transactions: [inTx, ...(payeeBank.transactions || [])].slice(0, 100),
+        });
+
+        if (payeeMerchant) {
+          const taxRate = payeeMerchant.taxRatePct ?? 5;
+          const salesTaxEmr = Number(((amt * taxRate) / 100).toFixed(2));
+          await upsertDoc('finance', payeeMerchant.id, {
+            totalSalesEmr: Number(((payeeMerchant.totalSalesEmr ?? 0) + amt).toFixed(2)),
+            totalTaxAccruedEmr: Number(
+              ((payeeMerchant.totalTaxAccruedEmr ?? 0) + salesTaxEmr).toFixed(2)
+            ),
+          });
+        }
+
+        await upsertDoc('finance', matchedPayRequest.id, {
+          status: 'Paid',
+          paidByCitizenDocId: (plan.payerCitizen?.docId || citizen.docId).slice(0, 40),
+          paidByName: (plan.payerCitizen?.username || citizen.username).slice(0, 80),
+          ...(plan.payerBank?.docId ? { paidByBankDocId: plan.payerBank.docId.slice(0, 40) } : {}),
+          ...(plan.payerCard?.cardLast4 ? { paidByCardLast4: plan.payerCard.cardLast4.slice(0, 8) } : {}),
+          paidMethod: plan.methodLabel.slice(0, 40),
+          paidTxId: debitRes.txId.slice(0, 40),
+        });
+
+        setReceipt({
+          txId: debitRes.txId,
+          title: `Payment # ${formatPaymentNumberDisplay(cleanCode)} Paid`,
+          amountLabel: `${amt.toLocaleString()} EMR`,
+          fromLabel: plan.payerLabel,
+          toLabel: `${payeeLabel}${matchedPayRequest.payeeUpiId ? ` (${matchedPayRequest.payeeUpiId})` : ''}`,
+          methodLabel: plan.methodLabel,
+          timestamp: debitRes.timestamp,
+          note: matchedPayRequest.paymentNote,
+        });
+        setPnLookupQuery('');
+        setPnPaySelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+        notify(`Paid Payment # ${formatPaymentNumberDisplay(cleanCode)} (${amt.toLocaleString()} EMR)!`, 'success');
+      } catch (err) {
+        notify(
+          err instanceof Error ? err.message : 'Payment Number settlement failed.',
+          'error'
+        );
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const alreadyVerifiedInline =
+      plan.sponsorMustVerify ||
+      plan.verificationMode === 'card_exp' ||
+      Boolean(pnPaySelection.enteredPin?.trim());
+
+    if (!alreadyVerifiedInline && plan.expectedPinHash) {
+      requestAuthOrRun(
+        plan.expectedPinHash,
+        `Pay Request ${formatPaymentNumberDisplay(cleanCode)}`,
+        `Paying ${amt.toLocaleString()} EMR to ${payeeLabel} via ${plan.methodLabel}.`,
+        plan.verificationMode === 'card_pin' ? 'Card / UPI PIN' : 'UPI PIN',
+        executePnPay
+      );
+    } else {
+      await executePnPay();
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // 1c. Citizen Creates Own Payment Number & Dynamic UPI Request
+  // ---------------------------------------------------------------------------
+  const handleCreateOwnPaymentNumber = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy || !effectiveReceiveBank) {
+      if (!effectiveReceiveBank) {
+        notify('Open a bank account first to receive Payment Number transfers.', 'error');
+      }
+      return;
+    }
+    const amt = Number(Number(pnCreateAmount).toFixed(2));
+    if (!Number.isFinite(amt) || amt <= 0) {
+      notify('Enter a valid EMR amount greater than 0.', 'error');
+      return;
+    }
+
+    const noteClean = pnCreateNote.trim();
+    const targetInput = pnCreateTargetUpi.trim();
+    const requestedFromUpiId = resolvedCreateTarget
+      ? resolvedCreateTarget.upiId
+      : targetInput || undefined;
+    const requestedFromCitizenDocId = resolvedCreateTarget?.citizen?.docId;
+
+    const paymentNumber = generatePaymentNumber();
+    const docId = `PN-${paymentNumber}`;
+    const recordId = `pn_${paymentNumber}_${Date.now()}`;
+    const linkedMerchant = merchants.find(
+      (m) =>
+        m.bankAccountId === effectiveReceiveBank.id ||
+        m.bankDocId === effectiveReceiveBank.docId
+    );
+    const payeeName =
+      linkedMerchant?.businessName ||
+      (effectiveReceiveBank.accountType === 'Business'
+        ? effectiveReceiveBank.accountLabel || citizen.username
+        : citizen.username);
+    const payeeUpiId =
+      linkedMerchant?.businessUpiId ||
+      effectiveReceiveBank.upiIds?.[0] ||
+      `${citizen.username.toLowerCase()}@civicpay`;
+
+    setBusy(true);
+    try {
+      await upsertDoc(
+        'finance',
+        recordId,
+        {
+          kind: 'payment_request',
+          docId: docId.slice(0, 40),
+          paymentNumber,
+          citizenDocId: citizen.docId.slice(0, 40),
+          bankAccountId: effectiveReceiveBank.id.slice(0, 128),
+          bankDocId: effectiveReceiveBank.docId.slice(0, 40),
+          branchCode: (effectiveReceiveBank.branchCode || 'BR-MAIN').slice(0, 32),
+          ...(linkedMerchant ? { merchantId: linkedMerchant.id.slice(0, 128), merchantDocId: linkedMerchant.docId.slice(0, 40), merchantName: linkedMerchant.businessName?.slice(0, 100) } : {}),
+          payeeName: payeeName.slice(0, 100),
+          payeeUpiId: payeeUpiId.slice(0, 80),
+          amountEmr: amt,
+          paymentNote: noteClean.slice(0, 200),
+          ...(requestedFromUpiId ? { requestedFromUpiId: requestedFromUpiId.slice(0, 80) } : {}),
+          ...(requestedFromCitizenDocId ? { requestedFromCitizenDocId: requestedFromCitizenDocId.slice(0, 40) } : {}),
+          status: 'Pending',
+          madeByMark: `CZ:${citizen.username}`.slice(0, 80),
+        },
+        true
+      );
+
+      if (resolvedCreateTarget?.bank && resolvedCreateTarget.citizen) {
+        try {
+          const alrDocId = generateDocId('ALR', resolvedCreateTarget.bank.branchCode || 'BNK');
+          await upsertDoc(
+            'finance',
+            `alr_${alrDocId.toLowerCase()}`,
+            {
+              kind: 'bank_alert',
+              docId: alrDocId.slice(0, 40),
+              citizenDocId: resolvedCreateTarget.citizen.docId.slice(0, 40),
+              bankAccountId: resolvedCreateTarget.bank.id.slice(0, 128),
+              bankDocId: resolvedCreateTarget.bank.docId.slice(0, 40),
+              branchCode: (resolvedCreateTarget.bank.branchCode || 'BR-MAIN').slice(0, 32),
+              alertType: 'PaymentRequest',
+              severity: 'warning',
+              title: `Payment Request ${formatPaymentNumberDisplay(paymentNumber)} (${amt.toLocaleString()} EMR)`,
+              message: `${payeeName} requested ${amt.toLocaleString()} EMR${noteClean ? ` for "${noteClean}"` : ''}. Pay with Payment # ${paymentNumber}.`,
+              amountEmr: amt,
+              read: false,
+              status: 'Active',
+              madeByMark: `CZ:${citizen.username}`.slice(0, 80),
+            },
+            true
+          );
+        } catch {
+          // Non-fatal alert error
+        }
+      }
+
+      setPnCreateAmount('');
+      setPnCreateNote('');
+      setPnCreateTargetUpi('');
+      notify(
+        requestedFromUpiId
+          ? `Sent Payment # ${formatPaymentNumberDisplay(paymentNumber)} (${amt} EMR) to ${requestedFromUpiId}`
+          : `Created Payment # ${formatPaymentNumberDisplay(paymentNumber)} (${amt} EMR)`,
+        'success'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to create Payment Number.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCancelOwnPaymentNumber = async (req: FinanceRecord) => {
+    if (busy || req.status !== 'Pending') return;
+    setBusy(true);
+    try {
+      await upsertDoc('finance', req.id, { status: 'Cancelled' });
+      notify(`Cancelled Payment # ${formatPaymentNumberDisplay(req.paymentNumber || req.docId)}.`, 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not cancel request.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // 2. Pay Credit Card Bill (Flexible: Own Bank or Someone Else)
+  // ---------------------------------------------------------------------------
+  const handlePayCardBill = async (card: FinanceRecord) => {
+    if (busy) return;
 
     const interestInfo = calculateMonthlyCreditCardInterest(card);
     const due = interestInfo.totalDueEmr;
@@ -766,45 +1114,69 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       notify(`Amount exceeds current card due (${due.toLocaleString()} EMR).`, 'error');
       return;
     }
-    if ((effectiveBillBank.emeraldBalance ?? 0) < amt) {
-      notify(
-        `Insufficient EMR in ${effectiveBillBank.docId} (${(effectiveBillBank.emeraldBalance ?? 0).toLocaleString()} EMR available).`,
-        'error'
-      );
+
+    if (billFlexSelection.mode === 'own_card' && billFlexSelection.cardId === card.id) {
+      notify('Use a Bank Account, Debit Card, or Another Payer to settle a credit card bill.', 'error');
       return;
+    }
+
+    const plan = validateFlexiblePaymentPlan({
+      selection: billFlexSelection,
+      subjectCitizen: citizen,
+      amountEmr: amt,
+      amountIon: Math.max(1, Math.round(amt / Math.max(0.01, emrPerIon))),
+      citizens,
+      bankAccounts,
+      bankCards,
+      allowCash: false,
+      allowMatVault: false,
+      skipLimitCheckForTaxOrBill: true,
+    });
+
+    if (!plan.ok) {
+      notify(plan.error || 'Select a valid bank account or payer.', 'error');
+      return;
+    }
+    if (plan.payerCard && plan.payerCard.id === card.id) {
+      notify('Cannot repay a credit card using itself.', 'error');
+      return;
+    }
+
+    if (
+      plan.sponsorMustVerify ||
+      (billFlexSelection.enteredPin && billFlexSelection.enteredPin.trim().length > 0) ||
+      plan.verificationMode === 'card_exp'
+    ) {
+      const check = await verifyFlexiblePlanInline(
+        plan,
+        billFlexSelection.enteredPin || '',
+        billFlexSelection.enteredExp || ''
+      );
+      if (!check.ok) {
+        notify(check.error || 'Verification failed.', 'error');
+        return;
+      }
     }
 
     const executeCardBill = async () => {
       setBusy(true);
       try {
-        const txId = generateBankTxId('CC', card.cardNetwork || 'CARD');
-        const timestamp = new Date().toISOString();
         const accruedBefore = interestInfo.accruedInterestEmr;
         const principalBefore = card.creditUsedEmr ?? 0;
         const interestPaid = Math.min(accruedBefore, amt);
         const principalPaid = Math.max(0, amt - interestPaid);
 
-        const billTx: BankTransaction = {
-          id: `tx_${Date.now()}_ccb`,
-          txId,
-          timestamp,
-          type: 'CreditCardBill',
-          amountEmr: -amt,
+        const debitRes = await executeFlexibleDebit({
+          plan,
+          upsertDoc,
+          txPrefix: 'CC',
+          txType: 'CreditCardBill',
           counterparty: `${card.cardNetwork} •••• ${card.cardLast4}`,
-          branchCode: effectiveBillBank.branchCode,
-          cardId: card.id,
-          cardLast4: card.cardLast4,
-          cardNetwork: card.cardNetwork,
           note: `Credit card bill settlement (${card.docId}${
             interestPaid > 0
               ? ` · auto-includes ${interestPaid.toLocaleString()} EMR (${interestInfo.ratePct}%) interest`
               : ''
           })`,
-        };
-
-        await upsertDoc('finance', effectiveBillBank.id, {
-          emeraldBalance: Number(((effectiveBillBank.emeraldBalance ?? 0) - amt).toFixed(2)),
-          transactions: [billTx, ...(effectiveBillBank.transactions || [])].slice(0, 100),
         });
 
         await upsertDoc('finance', card.id, {
@@ -812,22 +1184,25 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           creditUsedEmr: Number(Math.max(0, principalBefore - principalPaid).toFixed(2)),
         });
 
-        await maybeEmitBigPaymentAlert(
-          effectiveBillBank,
-          amt,
-          `Credit Card Bill Paid (${amt.toLocaleString()} EMR)`,
-          `${amt.toLocaleString()} EMR paid toward ${card.cardNetwork} Credit •••• ${card.cardLast4}. Receipt ${txId}.`
-        );
+        if (plan.payerBank) {
+          await maybeEmitBigPaymentAlert(
+            plan.payerBank,
+            amt,
+            `Credit Card Bill Paid (${amt.toLocaleString()} EMR)`,
+            `${amt.toLocaleString()} EMR paid toward ${card.cardNetwork} Credit •••• ${card.cardLast4}. Receipt ${debitRes.txId}.`
+          );
+        }
 
         setCardPayAmounts((prev) => ({ ...prev, [card.id]: '' }));
+        setBillFlexSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
         setReceipt({
-          txId,
+          txId: debitRes.txId,
           title: 'Card Bill Settled',
           amountLabel: `${amt.toLocaleString()} EMR`,
-          fromLabel: `${effectiveBillBank.docId} · ${effectiveBillBank.accountLabel || effectiveBillBank.accountType || 'Savings'}`,
+          fromLabel: plan.payerLabel,
           toLabel: `${card.cardNetwork} Credit •••• ${card.cardLast4}`,
-          methodLabel: 'Card Bill Payment',
-          timestamp,
+          methodLabel: plan.methodLabel,
+          timestamp: debitRes.timestamp,
         });
         notify(`Paid ${amt.toLocaleString()} EMR toward ${card.cardNetwork} •••• ${card.cardLast4}`, 'success');
       } catch (err) {
@@ -840,101 +1215,113 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       }
     };
 
-    const pinHash = effectiveBillBank.upiPinSet ? effectiveBillBank.upiPinHash : undefined;
-    requestAuthOrRun(
-      pinHash,
-      'Authorize Card Bill Payment',
-      `Paying ${amt.toLocaleString()} EMR from ${effectiveBillBank.docId} to ${card.cardNetwork} Credit •••• ${card.cardLast4}.`,
-      'UPI PIN',
-      executeCardBill
-    );
+    const alreadyVerifiedInline =
+      plan.sponsorMustVerify ||
+      plan.verificationMode === 'card_exp' ||
+      Boolean(billFlexSelection.enteredPin?.trim());
+
+    if (!alreadyVerifiedInline && plan.expectedPinHash) {
+      requestAuthOrRun(
+        plan.expectedPinHash,
+        'Authorize Card Bill Payment',
+        `Paying ${amt.toLocaleString()} EMR toward ${card.cardNetwork} Credit •••• ${card.cardLast4} via ${plan.methodLabel}.`,
+        plan.verificationMode === 'card_pin' ? 'Card / UPI PIN' : 'UPI PIN',
+        executeCardBill
+      );
+    } else {
+      await executeCardBill();
+    }
   };
 
   // ---------------------------------------------------------------------------
-  // 3. Pay Government Tax Bill
+  // 3. Pay Government Tax Bill (Flexible: Bank, Card, Someone Else, or MAT)
   // ---------------------------------------------------------------------------
-  const handlePayTax = (tax: FinanceRecord) => {
+  const handlePayTax = async (tax: FinanceRecord) => {
     if (busy) return;
-    if (!effectiveBillBank) {
-      notify('Open a bank account before paying tax bills.', 'error');
-      return;
-    }
 
     const currency = taxPayCurrency[tax.id] || 'EMR';
     const amountIon = tax.amountIon ?? 0;
     const amountEmr = ionToEmr(amountIon, emrPerIon);
 
-    if (currency === 'EMR' && (effectiveBillBank.emeraldBalance ?? 0) < amountEmr) {
-      notify(
-        `Insufficient EMR in ${effectiveBillBank.docId} (need ${amountEmr.toLocaleString()} EMR).`,
-        'error'
-      );
+    const activeSelection: FlexibleChargeSelection =
+      currency === 'MAT'
+        ? { ...billFlexSelection, mode: 'mat_vault' }
+        : billFlexSelection;
+
+    const plan = validateFlexiblePaymentPlan({
+      selection: activeSelection,
+      subjectCitizen: citizen,
+      amountEmr,
+      amountIon,
+      citizens,
+      bankAccounts,
+      bankCards,
+      allowCash: false,
+      allowMatVault: true,
+      skipLimitCheckForTaxOrBill: true,
+    });
+
+    if (!plan.ok) {
+      notify(plan.error || 'Select a valid funding source.', 'error');
       return;
     }
-    if (currency === 'MAT' && (effectiveBillBank.matVaultIon ?? 0) < amountIon) {
-      notify(
-        `Insufficient MAT vault balance in ${effectiveBillBank.docId} (need ${formatMat(amountIon)}).`,
-        'error'
+
+    if (
+      plan.sponsorMustVerify ||
+      (activeSelection.enteredPin && activeSelection.enteredPin.trim().length > 0) ||
+      plan.verificationMode === 'card_exp'
+    ) {
+      const check = await verifyFlexiblePlanInline(
+        plan,
+        activeSelection.enteredPin || '',
+        activeSelection.enteredExp || ''
       );
-      return;
+      if (!check.ok) {
+        notify(check.error || 'Verification failed.', 'error');
+        return;
+      }
     }
 
     const executeTaxPay = async () => {
       setBusy(true);
       try {
-        const txId = generateBankTxId('UP', 'TAX');
-        const timestamp = new Date().toISOString();
-        const taxTx: BankTransaction = {
-          id: `tx_${Date.now()}_tax`,
-          txId,
-          timestamp,
-          type: 'TaxPayment',
-          amountEmr: currency === 'EMR' ? -amountEmr : undefined,
-          amountIon: currency === 'MAT' ? -amountIon : undefined,
+        const debitRes = await executeFlexibleDebit({
+          plan,
+          upsertDoc,
+          txPrefix: 'UP',
+          txType: 'TaxPayment',
           counterparty: `Federal Treasury (${tax.category || 'Civic'} Tax)`,
-          branchCode: effectiveBillBank.branchCode,
-          note: `Tax bill ${tax.docId} settled in ${currency}`,
-        };
-
-        await upsertDoc('finance', effectiveBillBank.id, {
-          emeraldBalance:
-            currency === 'EMR'
-              ? Number(((effectiveBillBank.emeraldBalance ?? 0) - amountEmr).toFixed(2))
-              : effectiveBillBank.emeraldBalance ?? 0,
-          matVaultIon:
-            currency === 'MAT'
-              ? Math.max(0, (effectiveBillBank.matVaultIon ?? 0) - amountIon)
-              : effectiveBillBank.matVaultIon ?? 0,
-          transactions: [taxTx, ...(effectiveBillBank.transactions || [])].slice(0, 100),
+          note: `Tax bill ${tax.docId} settled via ${plan.methodLabel}`,
         });
 
         await upsertDoc('finance', tax.id, {
           status: 'Paid',
-          paidCurrency: currency,
+          paidCurrency: currency === 'MAT' ? 'MAT' : 'EMR',
         });
 
-        if (currency === 'EMR') {
+        if (currency === 'EMR' && plan.payerBank) {
           await maybeEmitBigPaymentAlert(
-            effectiveBillBank,
+            plan.payerBank,
             amountEmr,
             `Big Tax Payment (${amountEmr.toLocaleString()} EMR)`,
-            `Tax bill ${tax.docId} settled for ${amountEmr.toLocaleString()} EMR. Receipt ${txId}.`
+            `Tax bill ${tax.docId} settled for ${amountEmr.toLocaleString()} EMR. Receipt ${debitRes.txId}.`
           );
         }
 
+        setBillFlexSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
         setReceipt({
-          txId,
+          txId: debitRes.txId,
           title: 'Tax Bill Paid',
           amountLabel:
             currency === 'EMR'
               ? `${amountEmr.toLocaleString()} EMR`
               : formatMat(amountIon),
-          fromLabel: `${effectiveBillBank.docId} · ${effectiveBillBank.accountLabel || effectiveBillBank.accountType || 'Savings'}`,
+          fromLabel: plan.payerLabel,
           toLabel: `Federal Treasury · ${tax.docId}`,
-          methodLabel: `${tax.category || 'Civic'} Tax (${currency})`,
-          timestamp,
+          methodLabel: `${tax.category || 'Civic'} Tax (${plan.methodLabel})`,
+          timestamp: debitRes.timestamp,
         });
-        notify(`Tax bill ${tax.docId} paid (${txId})`, 'success');
+        notify(`Tax bill ${tax.docId} paid (${debitRes.txId})`, 'success');
       } catch (err) {
         notify(
           err instanceof Error ? err.message : 'Tax payment failed.',
@@ -945,14 +1332,143 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       }
     };
 
-    const pinHash = effectiveBillBank.upiPinSet ? effectiveBillBank.upiPinHash : undefined;
-    requestAuthOrRun(
-      pinHash,
-      'Authorize Tax Payment',
-      `Settling ${tax.docId} for ${currency === 'EMR' ? `${amountEmr.toLocaleString()} EMR` : formatMat(amountIon)} from ${effectiveBillBank.docId}.`,
-      'UPI PIN',
-      executeTaxPay
-    );
+    const alreadyVerifiedInline =
+      plan.sponsorMustVerify ||
+      plan.verificationMode === 'card_exp' ||
+      Boolean(activeSelection.enteredPin?.trim());
+
+    if (!alreadyVerifiedInline && plan.expectedPinHash) {
+      requestAuthOrRun(
+        plan.expectedPinHash,
+        'Authorize Tax Payment',
+        `Settling ${tax.docId} via ${plan.methodLabel}.`,
+        plan.verificationMode === 'card_pin' ? 'Card / UPI PIN' : 'UPI PIN',
+        executeTaxPay
+      );
+    } else {
+      await executeTaxPay();
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // 3b. Priority Approval Queue Boost (Pay extra to stay top of queue)
+  // ---------------------------------------------------------------------------
+  const handleBoostApprovalPriority = async () => {
+    if (busy || !targetBoostApproval) return;
+    if (targetBoostApproval.status !== 'Pending') {
+      notify('Only Pending approval documents can be boosted.', 'error');
+      return;
+    }
+
+    const boostAddIon =
+      boostTier === 'Custom'
+        ? Math.max(10, Math.round(Number(boostCustomIon) || 0))
+        : PRIORITY_PRESETS.find((p) => p.tier === boostTier)?.feeIon ?? 25;
+
+    if (boostAddIon <= 0) {
+      notify('Choose Express (+25 ION), Urgent (+75 ION), or a Custom boost above 10 ION.', 'error');
+      return;
+    }
+
+    const boostEmr = ionToEmr(boostAddIon, emrPerIon);
+    const plan = validateFlexiblePaymentPlan({
+      selection: billFlexSelection,
+      subjectCitizen: citizen,
+      amountEmr: boostEmr,
+      amountIon: boostAddIon,
+      citizens,
+      bankAccounts,
+      bankCards,
+      allowCash: false,
+      allowMatVault: true,
+      skipLimitCheckForTaxOrBill: true,
+    });
+
+    if (!plan.ok) {
+      notify(plan.error || 'Select a valid payment method for the priority fee.', 'error');
+      return;
+    }
+
+    if (
+      plan.sponsorMustVerify ||
+      (billFlexSelection.enteredPin && billFlexSelection.enteredPin.trim().length > 0) ||
+      plan.verificationMode === 'card_exp'
+    ) {
+      const check = await verifyFlexiblePlanInline(
+        plan,
+        billFlexSelection.enteredPin || '',
+        billFlexSelection.enteredExp || ''
+      );
+      if (!check.ok) {
+        notify(check.error || 'Verification failed.', 'error');
+        return;
+      }
+    }
+
+    const executeBoost = async () => {
+      setBusy(true);
+      try {
+        const debitRes = await executeFlexibleDebit({
+          plan,
+          upsertDoc,
+          txPrefix: 'PR',
+          txType: 'PriorityFee',
+          counterparty: `Priority Approval Queue (${targetBoostApproval.targetDocId})`,
+          note: `Priority queue boost +${boostAddIon} ION for ${targetBoostApproval.targetDocId}`,
+        });
+
+        const nextTotalPriorityIon = Number(
+          ((targetBoostApproval.priorityFeeIon ?? 0) + boostAddIon).toFixed(2)
+        );
+        const tierLabel =
+          boostTier === 'Custom' ? `Custom (+${nextTotalPriorityIon} ION)` : boostTier;
+
+        await upsertDoc('approvals', targetBoostApproval.id, {
+          isPriority: true,
+          priorityFeeIon: nextTotalPriorityIon,
+          priorityTier: tierLabel,
+          priorityPaidByCitizenDocId: plan.payerCitizen?.docId || citizen.docId,
+          priorityPaymentMethod: plan.paymentChoice,
+          priorityTxId: debitRes.txId,
+        });
+
+        setBillFlexSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+        setReceipt({
+          txId: debitRes.txId,
+          title: `Queue Priority Boosted (${targetBoostApproval.targetDocId})`,
+          amountLabel: `+${boostAddIon} ION (${boostEmr.toLocaleString()} EMR)`,
+          fromLabel: plan.payerLabel,
+          toLabel: `Gov Queue #1 Priority · ${targetBoostApproval.targetDocId}`,
+          methodLabel: plan.methodLabel,
+          timestamp: debitRes.timestamp,
+        });
+        notify(
+          `Boosted ${targetBoostApproval.targetDocId} (+${boostAddIon} ION · Total ${nextTotalPriorityIon} ION Priority)!`,
+          'success'
+        );
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Priority boost failed.', 'error');
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const alreadyVerifiedInline =
+      plan.sponsorMustVerify ||
+      plan.verificationMode === 'card_exp' ||
+      Boolean(billFlexSelection.enteredPin?.trim());
+
+    if (!alreadyVerifiedInline && plan.expectedPinHash) {
+      requestAuthOrRun(
+        plan.expectedPinHash,
+        `Authorize Priority Boost (${targetBoostApproval.targetDocId})`,
+        `Paying ${boostEmr.toLocaleString()} EMR (+${boostAddIon} ION) via ${plan.methodLabel} to move ${targetBoostApproval.targetDocId} to top of Gov queue.`,
+        plan.verificationMode === 'card_pin' ? 'Card / UPI PIN' : 'UPI PIN',
+        executeBoost
+      );
+    } else {
+      await executeBoost();
+    }
   };
 
   // ---------------------------------------------------------------------------
@@ -1056,30 +1572,20 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     );
   };
 
-  if (myBanks.length === 0 && myRupayCreditCards.length === 0) {
-    return (
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 text-center space-y-3">
-        <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto">
-          <Wallet className="w-6 h-6" />
-        </div>
-        <h2 className="text-base font-bold text-slate-900">No Active Payment Account Yet</h2>
-        <p className="text-xs text-slate-600 max-w-md mx-auto">
-          Visit a Civic Bank branch or open an account under the Accounts tab to send UPI payments, settle credit card bills, and pay government taxes.
-        </p>
-      </div>
-    );
-  }
-
   const parsedSendAmount = Number(sendAmount) || 0;
-  const sourceAvailableEmr = selectedSourceBank
-    ? selectedSourceBank.emeraldBalance ?? 0
-    : selectedSourceCard
-      ? Math.max(
-          0,
-          (selectedSourceCard.creditLimitEmr ?? 0) -
-            (selectedSourceCard.creditUsedEmr ?? 0)
-        )
-      : 0;
+  const sendPreviewPlan = validateFlexiblePaymentPlan({
+    selection: sendSelection,
+    subjectCitizen: citizen,
+    amountEmr: Math.max(0, parsedSendAmount),
+    amountIon: 0,
+    citizens,
+    bankAccounts,
+    bankCards,
+    allowCash: false,
+    allowMatVault: false,
+  });
+
+  const billsBadgeCount = totalBillsCount + myPendingApprovals.length;
 
   return (
     <div className="space-y-5">
@@ -1090,16 +1596,16 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             Pay &amp; Transfer
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Instant UPI, RuPay Credit Pay Later, credit card dues, and tax bills
+            Pay using your Bank, Debit/Credit Card, Someone Else, Payment Numbers, or Priority Queue Boosts
           </p>
         </div>
 
         {/* Clean Segmented Mode Tabs */}
-        <div className="inline-grid grid-cols-4 bg-white border border-slate-200 rounded-xl p-1 gap-1 self-start sm:self-auto w-full sm:w-auto">
+        <div className="inline-grid grid-cols-5 bg-white border border-slate-200 rounded-xl p-1 gap-1 self-start sm:self-auto w-full sm:w-auto overflow-x-auto">
           <button
             type="button"
             onClick={() => setMode('send')}
-            className={`min-h-[40px] px-3 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+            className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
               mode === 'send'
                 ? 'bg-emerald-700 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -1110,8 +1616,20 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           </button>
           <button
             type="button"
+            onClick={() => setMode('paynum')}
+            className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+              mode === 'paynum'
+                ? 'bg-emerald-700 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            <span>Pay #{incomingPayRequests.length > 0 ? ` (${incomingPayRequests.length})` : ''}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setMode('quickpay')}
-            className={`min-h-[40px] px-3 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+            className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
               mode === 'quickpay'
                 ? 'bg-emerald-700 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -1123,19 +1641,19 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           <button
             type="button"
             onClick={() => setMode('bills')}
-            className={`min-h-[40px] px-3 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+            className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
               mode === 'bills'
                 ? 'bg-emerald-700 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
             }`}
           >
             <Receipt className="w-3.5 h-3.5" />
-            <span>Bills{totalBillsCount > 0 ? ` (${totalBillsCount})` : ''}</span>
+            <span>Bills{billsBadgeCount > 0 ? ` (${billsBadgeCount})` : ''}</span>
           </button>
           <button
             type="button"
             onClick={() => setMode('self')}
-            className={`min-h-[40px] px-3 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+            className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
               mode === 'self'
                 ? 'bg-emerald-700 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -1199,54 +1717,21 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         <div className="lg:col-span-7 space-y-5">
           {mode === 'send' && (
             <form
-              onSubmit={handleSendSubmit}
+              onSubmit={(e) => void handleSendSubmit(e)}
               className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5 shadow-2xs"
             >
-              {/* Funding Source */}
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">
-                  Pay From
-                </label>
-                <select
-                  value={effectiveSourceKey}
-                  onChange={(e) => setSourceKey(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
-                >
-                  {myBanks.length > 0 && (
-                    <optgroup label="Bank Accounts (Instant UPI)">
-                      {myBanks.map((b) => (
-                        <option key={b.id} value={`bank:${b.id}`}>
-                          {b.docId} · {b.accountLabel || b.accountType || 'Savings'} —{' '}
-                          {(b.emeraldBalance ?? 0).toLocaleString()} EMR
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {myRupayCreditCards.length > 0 && (
-                    <optgroup label="RuPay Credit Cards (Pay Later via UPI)">
-                      {myRupayCreditCards.map((c) => {
-                        const avail = Math.max(
-                          0,
-                          (c.creditLimitEmr ?? 0) - (c.creditUsedEmr ?? 0)
-                        );
-                        return (
-                          <option key={c.id} value={`card:${c.id}`}>
-                            RuPay Credit •••• {c.cardLast4} — {avail.toLocaleString()} EMR
-                            credit available
-                          </option>
-                        );
-                      })}
-                    </optgroup>
-                  )}
-                </select>
-                <p className="text-xs text-slate-500 font-mono tabular-nums">
-                  {selectedSourceBank
-                    ? `Available: ${(selectedSourceBank.emeraldBalance ?? 0).toLocaleString()} EMR · UPI Pay Limit: ${getBankAccountLimits(selectedSourceBank).upiPayLimitEmr.toLocaleString()} EMR · ${selectedSourceBank.branchName || selectedSourceBank.branchCode || 'Main Branch'}`
-                    : selectedSourceCard
-                      ? `Available RuPay credit: ${sourceAvailableEmr.toLocaleString()} EMR of ${getCardLimits(selectedSourceCard).bankSpendingLimitEmr.toLocaleString()} EMR · UPI Pay Limit: ${getCardLimits(selectedSourceCard).upiPayLimitEmr.toLocaleString()} EMR`
-                      : 'Select an account'}
-                </p>
-              </div>
+              <FlexiblePaymentSelector
+                subjectCitizen={citizen}
+                amountEmr={parsedSendAmount}
+                selection={sendSelection}
+                onChange={setSendSelection}
+                citizens={citizens}
+                bankAccounts={bankAccounts}
+                bankCards={bankCards}
+                allowCash={false}
+                allowMatVault={false}
+                title="Pay From (Your Bank, Your Debit/Credit Card, or Someone Else)"
+              />
 
               {/* Recipient */}
               <div className="space-y-2">
@@ -1393,17 +1878,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                   )}
                 </div>
 
-                {parsedSendAmount > 0 && (
-                  <p
-                    className={`text-xs font-mono tabular-nums ${
-                      parsedSendAmount > sourceAvailableEmr
-                        ? 'text-red-700 font-medium'
-                        : 'text-slate-500'
-                    }`}
-                  >
-                    {parsedSendAmount > sourceAvailableEmr
-                      ? `Insufficient funds — short by ${(parsedSendAmount - sourceAvailableEmr).toLocaleString()} EMR`
-                      : `Remaining after payment: ${(sourceAvailableEmr - parsedSendAmount).toLocaleString()} EMR`}
+                {parsedSendAmount > 0 && !sendPreviewPlan.ok && (
+                  <p className="text-xs font-mono text-red-700 font-medium">
+                    {sendPreviewPlan.error}
                   </p>
                 )}
               </div>
@@ -1431,7 +1908,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                     busy ||
                     !resolvedRecipient ||
                     parsedSendAmount <= 0 ||
-                    parsedSendAmount > sourceAvailableEmr
+                    !sendPreviewPlan.ok
                   }
                   className="w-full min-h-[48px] px-5 py-3 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-colors"
                 >
@@ -1440,52 +1917,350 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                     {busy
                       ? 'Processing Payment...'
                       : parsedSendAmount > 0
-                        ? `Pay ${parsedSendAmount.toLocaleString()} EMR ${selectedSourceCard ? 'via RuPay Credit' : 'via UPI'}`
-                        : selectedSourceCard
-                          ? 'Pay via RuPay Credit UPI'
-                          : 'Pay via Instant UPI'}
+                        ? `Pay ${parsedSendAmount.toLocaleString()} EMR (${sendPreviewPlan.methodLabel})`
+                        : 'Pay Now'}
                   </span>
                 </button>
                 <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1.5">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                   <span>
-                    {selectedSourceBank?.upiPinSet || selectedSourceCard?.cardPinSet
-                      ? '0% payment tax on UPI & RuPay (Free) · Protected by PIN & Device Auth'
-                      : '0% payment tax on UPI & RuPay (Free) · Instant ledger settlement'}
+                    Supports Bank Accounts, Visa/Mastercard/RuPay Cards &amp; Sponsored Payments · 0% tax on UPI &amp; RuPay
                   </span>
                 </p>
               </div>
             </form>
           )}
 
+          {/* PAY # / DYNAMIC UPI REQUEST & QR MODE */}
+          {mode === 'paynum' && (
+            <div className="space-y-5">
+              {/* Incoming Payment Requests sent to this CZ's UPI ID */}
+              {incomingPayRequests.length > 0 && (
+                <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <QrCode className="w-4 h-4 text-amber-800" />
+                      <h2 className="text-sm font-bold text-amber-950">
+                        Incoming UPI Payment Requests ({incomingPayRequests.length})
+                      </h2>
+                    </div>
+                    <span className="text-[11px] text-amber-800">Tap to pay</span>
+                  </div>
+                  <div className="space-y-2.5">
+                    {incomingPayRequests.map((req) => (
+                      <div
+                        key={req.id}
+                        className="bg-white border border-amber-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900">
+                            {req.payeeName || req.merchantName || req.citizenDocId} ·{' '}
+                            <span className="font-mono text-emerald-700">
+                              {(req.amountEmr ?? 0).toLocaleString()} EMR
+                            </span>
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-500">
+                            Pay # {formatPaymentNumberDisplay(req.paymentNumber || req.docId)}
+                            {req.payeeUpiId ? ` · To ${req.payeeUpiId}` : ''}
+                          </p>
+                          {req.paymentNote && (
+                            <p className="text-xs text-slate-600 mt-0.5">{req.paymentNote}</p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setPnLookupQuery(req.paymentNumber || req.docId)}
+                          className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer whitespace-nowrap"
+                        >
+                          Review &amp; Pay
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Pay by Payment Number / Dynamic QR */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Pay a Payment Number &amp; Dynamic UPI Request
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Enter the seller&apos;s random 8-digit Payment Number (or PN- code) to verify their amount &amp; note, then pay from Bank, Card, or Someone Else
+                  </p>
+                </div>
+
+                <input
+                  type="text"
+                  value={pnLookupQuery}
+                  onChange={(e) => setPnLookupQuery(e.target.value)}
+                  placeholder="Enter 8-digit Payment Number (e.g. 4829 1034 or PN-48291034)..."
+                  className="w-full min-h-[48px] px-4 py-2.5 text-lg font-mono tracking-wider bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-emerald-700"
+                />
+
+                {pnLookupQuery.trim() && !matchedPayRequest && (
+                  <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5">
+                    No Payment Number found matching &ldquo;{pnLookupQuery.trim()}&rdquo;. Check the 8 digits with the seller.
+                  </p>
+                )}
+
+                {matchedPayRequest && (
+                  <form onSubmit={(e) => void handlePayPaymentNumber(e)} className="space-y-4 pt-1">
+                    <DynamicUpiQrCard
+                      request={matchedPayRequest}
+                      onCopy={(val, label) => handleCopy(val, label)}
+                    />
+
+                    {matchedPayRequest.status === 'Pending' && (
+                      <>
+                        <FlexiblePaymentSelector
+                          subjectCitizen={citizen}
+                          amountEmr={matchedPayRequest.amountEmr ?? 0}
+                          selection={pnPaySelection}
+                          onChange={setPnPaySelection}
+                          citizens={citizens}
+                          bankAccounts={bankAccounts}
+                          bankCards={bankCards}
+                          allowCash={false}
+                          allowMatVault={false}
+                          title="Choose Who Pays & How"
+                        />
+
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="w-full min-h-[48px] px-5 py-3 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <QrCode className="w-4 h-4" />
+                          <span>
+                            {busy
+                              ? 'Paying Request...'
+                              : `Pay ${(matchedPayRequest.amountEmr ?? 0).toLocaleString()} EMR for # ${formatPaymentNumberDisplay(matchedPayRequest.paymentNumber || matchedPayRequest.docId)}`}
+                          </span>
+                        </button>
+                      </>
+                    )}
+                  </form>
+                )}
+              </div>
+
+              {/* Create Your Own Payment Number (Act as Seller & Send Request to a UPI ID) */}
+              {myBanks.length > 0 && (
+                <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">
+                      Create Payment Number &amp; Request Money (Dynamic QR)
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Generate a random Payment Number with your fixed amount &amp; note, and optionally push it to a buyer&apos;s UPI ID
+                    </p>
+                  </div>
+
+                  <form onSubmit={(e) => void handleCreateOwnPaymentNumber(e)} className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Amount to Receive (EMR)
+                        </label>
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="any"
+                          required
+                          value={pnCreateAmount}
+                          onChange={(e) => setPnCreateAmount(e.target.value)}
+                          placeholder="150"
+                          className="w-full min-h-[42px] px-3 py-2 text-sm font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Deposit Into Account
+                        </label>
+                        <select
+                          value={effectiveReceiveBank?.id || ''}
+                          onChange={(e) => setPnCreateReceiveBankId(e.target.value)}
+                          className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl"
+                        >
+                          {myBanks.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.docId} · {b.upiIds?.[0] || b.accountLabel || b.accountType}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Seller Note / Order Details
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={160}
+                          value={pnCreateNote}
+                          onChange={(e) => setPnCreateNote(e.target.value)}
+                          placeholder="e.g. Diamond Armor set, shop split..."
+                          className="w-full min-h-[42px] px-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-xl"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Send to Payer UPI ID <span className="font-normal text-slate-400">(optional)</span>
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={80}
+                          value={pnCreateTargetUpi}
+                          onChange={(e) => setPnCreateTargetUpi(e.target.value)}
+                          placeholder="payer@civicpay or MC username / CZ..."
+                          className="w-full min-h-[42px] px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-300 rounded-xl"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={busy || !(Number(pnCreateAmount) > 0)}
+                      className="w-full min-h-[44px] px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <QrCode className="w-4 h-4" />
+                      <span>Generate Payment Number &amp; Dynamic UPI QR</span>
+                    </button>
+                  </form>
+
+                  {myCreatedPayRequests.length > 0 && (
+                    <div className="space-y-3 pt-3 border-t border-slate-100">
+                      <p className="text-xs font-bold text-slate-700">
+                        Your Created Payment Numbers ({myCreatedPayRequests.length})
+                      </p>
+                      <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+                        {myCreatedPayRequests.slice(0, 6).map((pr) => (
+                          <DynamicUpiQrCard
+                            key={pr.id}
+                            request={pr}
+                            onCopy={(val, label) => handleCopy(val, label)}
+                            onCancel={
+                              pr.status === 'Pending'
+                                ? () => void handleCancelOwnPaymentNumber(pr)
+                                : undefined
+                            }
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {mode === 'quickpay' && <QuickPayCustomerPanel citizen={citizen} />}
 
           {mode === 'bills' && (
             <div className="space-y-5">
-              {/* Paying Account Picker */}
-              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-2">
-                <label className="block text-xs font-semibold text-slate-700">
-                  Pay Bills From Bank Account
-                </label>
-                {myBanks.length > 0 ? (
-                  <>
-                    <select
-                      value={effectiveBillBank?.id || ''}
-                      onChange={(e) => setBillPayBankId(e.target.value)}
-                      className="w-full min-h-[44px] px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
+              {/* Flexible Payment Source for Card Bills, Taxes & Queue Priority */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5">
+                <FlexiblePaymentSelector
+                  subjectCitizen={citizen}
+                  amountEmr={0}
+                  selection={billFlexSelection}
+                  onChange={setBillFlexSelection}
+                  citizens={citizens}
+                  bankAccounts={bankAccounts}
+                  bankCards={bankCards}
+                  allowCash={false}
+                  allowMatVault={false}
+                  title="Pay Bills & Queue Priority Using (Your Bank, Card, or Someone Else)"
+                />
+              </div>
+
+              {/* Priority Approval Queue Boost */}
+              <div className="bg-white border border-amber-200 rounded-2xl p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-amber-700" />
+                    <h2 className="text-sm font-bold text-slate-900">
+                      Priority Approval Queue Boost
+                    </h2>
+                  </div>
+                  <span className="text-xs font-mono text-amber-800">
+                    {myPendingApprovals.length} pending
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Choose Your Pending Doc or Enter Any Pending Doc ID
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {myPendingApprovals.length > 0 && (
+                      <select
+                        value={targetBoostApproval?.id || ''}
+                        onChange={(e) => {
+                          const found = sortedPendingApprovals.find((a) => a.id === e.target.value);
+                          if (found) setBoostDocQuery(found.targetDocId);
+                        }}
+                        className="min-h-[40px] px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl"
+                      >
+                        {myPendingApprovals.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.targetDocId} ({a.docType}) — Priority {a.priorityFeeIon ?? 0} ION
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <input
+                      type="text"
+                      value={boostDocQuery}
+                      onChange={(e) => setBoostDocQuery(e.target.value)}
+                      placeholder="Doc ID to boost (e.g. TR-..., PL-...)"
+                      className="min-h-[40px] px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                </div>
+
+                {targetBoostApproval ? (
+                  <div className="space-y-3">
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-slate-900">
+                          {targetBoostApproval.targetDocId} · {targetBoostApproval.docType}
+                        </span>
+                        <span className="font-mono font-semibold text-amber-800">
+                          Queue #{sortedPendingApprovals.findIndex((x) => x.id === targetBoostApproval.id) + 1} · Current Priority +{targetBoostApproval.priorityFeeIon ?? 0} ION
+                        </span>
+                      </div>
+                      <p className="text-slate-600">{targetBoostApproval.summary}</p>
+                    </div>
+
+                    <PriorityTierPicker
+                      tier={boostTier}
+                      customIon={boostCustomIon}
+                      emrPerIon={emrPerIon}
+                      onChangeTier={setBoostTier}
+                      onChangeCustomIon={setBoostCustomIon}
+                    />
+
+                    <button
+                      type="button"
+                      disabled={busy || boostTier === 'Standard'}
+                      onClick={() => void handleBoostApprovalPriority()}
+                      className="w-full min-h-[44px] px-4 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-40 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
                     >
-                      {myBanks.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.docId} · {b.accountLabel || b.accountType || 'Savings'} —{' '}
-                          {(b.emeraldBalance ?? 0).toLocaleString()} EMR ·{' '}
-                          {formatMat(b.matVaultIon ?? 0)}
-                        </option>
-                      ))}
-                    </select>
-                  </>
+                      <Sparkles className="w-4 h-4" />
+                      <span>
+                        {boostTier === 'Standard'
+                          ? 'Select Express, Urgent, or Custom Bid to Boost'
+                          : `Pay Extra Priority Fee for ${targetBoostApproval.targetDocId}`}
+                      </span>
+                    </button>
+                  </div>
                 ) : (
                   <p className="text-xs text-slate-500">
-                    Open a bank account to settle bills.
+                    No pending approvals found. Enter any pending Doc ID above to pay extra and move it to the top of the Gov approval list.
                   </p>
                 )}
               </div>
@@ -1570,8 +2345,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                             />
                             <button
                               type="button"
-                              disabled={busy || !effectiveBillBank}
-                              onClick={() => handlePayCardBill(card)}
+                              disabled={busy}
+                              onClick={() => void handlePayCardBill(card)}
                               className="min-h-[42px] px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-xl cursor-pointer whitespace-nowrap"
                             >
                               {customVal.trim() ? `Pay ${Number(customVal).toLocaleString()} EMR` : 'Pay Full Due'}
@@ -1636,13 +2411,13 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                               }
                               className="min-h-[42px] px-2.5 py-2 text-xs font-semibold bg-slate-50 border border-slate-300 rounded-xl"
                             >
-                              <option value="EMR">EMR</option>
-                              <option value="MAT">MAT</option>
+                              <option value="EMR">EMR (Bank/Card/Other)</option>
+                              <option value="MAT">MAT Vault</option>
                             </select>
                             <button
                               type="button"
-                              disabled={busy || !effectiveBillBank}
-                              onClick={() => handlePayTax(tax)}
+                              disabled={busy}
+                              onClick={() => void handlePayTax(tax)}
                               className="min-h-[42px] px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-xl cursor-pointer whitespace-nowrap"
                             >
                               Pay Tax

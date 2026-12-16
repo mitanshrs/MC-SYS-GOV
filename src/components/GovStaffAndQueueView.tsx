@@ -24,6 +24,7 @@ import {
   ionToEmr,
 } from '../lib/currency';
 import { hashSecret } from '../lib/security';
+import { sortApprovalsByPriority } from '../lib/flexiblePayment';
 import { ALL_TOOL_PERMISSIONS } from '../lib/seedData';
 import { DEFAULT_HIGHWAY_LANES } from '../lib/transit';
 import { DualCurrencyDisplay } from './ProvenanceFooter';
@@ -184,10 +185,13 @@ export function GovStaffAndQueueView() {
   const [workerFind, setWorkerFind] = useState('');
   const [shopFind, setShopFind] = useState('');
 
-  const baseQueue =
-    queueFilter === 'Pending'
-      ? approvals.filter((a) => a.status === 'Pending')
-      : approvals;
+  const baseQueue = useMemo(() => {
+    const filtered =
+      queueFilter === 'Pending'
+        ? approvals.filter((a) => a.status === 'Pending')
+        : approvals;
+    return sortApprovalsByPriority(filtered);
+  }, [approvals, queueFilter]);
 
   const filteredQueue = useMemo(() => {
     const q = queueFind.trim().toLowerCase();
@@ -202,6 +206,9 @@ export function GovStaffAndQueueView() {
         req.approvedByMark || '',
         req.requiredRank,
         req.status,
+        req.priorityTier || '',
+        req.payerCitizenDocId || '',
+        req.paymentChoice || '',
       ]
         .join(' ')
         .toLowerCase()
@@ -750,7 +757,7 @@ export function GovStaffAndQueueView() {
                 : 'No approval requests in this view.'}
             </div>
           ) : (
-            filteredQueue.map((req) => {
+            filteredQueue.map((req, idx) => {
               const canApprove =
                 operatorSession?.type === 'worker' &&
                 (req.requiredRank === 'Gov Worker'
@@ -759,17 +766,47 @@ export function GovStaffAndQueueView() {
               const commIon = req.isAgentSubmission
                 ? Math.max(1, Math.round(req.amountIon * 0.05))
                 : 0;
+              const isPriorityItem = Boolean(req.isPriority || (req.priorityFeeIon ?? 0) > 0);
 
               return (
-                <div key={req.id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                <div
+                  key={req.id}
+                  className={`border rounded-xl p-5 space-y-3 ${
+                    isPriorityItem && req.status === 'Pending'
+                      ? 'bg-amber-50/40 border-amber-300'
+                      : 'bg-white border-slate-200'
+                  }`}
+                >
                   <div className="flex flex-wrap items-start justify-between gap-4">
                     <div>
-                      <p className="text-xs font-mono text-blue-700 font-semibold">
-                        {req.targetDocId} · Type {req.docType} · Requires {req.requiredRank}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                        {req.status === 'Pending' && (
+                          <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-bold">
+                            #{idx + 1}
+                          </span>
+                        )}
+                        <span className="text-blue-700 font-semibold">
+                          {req.targetDocId} · Type {req.docType} · Requires {req.requiredRank}
+                        </span>
+                        {isPriorityItem && (
+                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-bold">
+                            PRIORITY +{req.priorityFeeIon ?? 0} ION ({req.priorityTier || 'Priority'})
+                          </span>
+                        )}
+                      </div>
                       <p className="text-sm font-bold text-slate-900 mt-1">{req.summary}</p>
                       <p className="text-xs font-mono text-slate-500 mt-1">
                         Citizen {req.citizenDocId} · Made By <strong className="text-slate-800">{req.madeByMark}</strong>
+                        {req.paymentChoice && (
+                          <span>
+                            {' '}
+                            · Paid via {req.paymentChoice}
+                            {req.payerCardLast4 ? ` •••• ${req.payerCardLast4}` : ''}
+                            {req.payerCitizenDocId && req.payerCitizenDocId !== req.citizenDocId
+                              ? ` (Sponsor ${req.payerCitizenDocId})`
+                              : ''}
+                          </span>
+                        )}
                         {req.isAgentSubmission && (
                           <span> · 5% Agent Commission on Approval: {commIon} ION</span>
                         )}

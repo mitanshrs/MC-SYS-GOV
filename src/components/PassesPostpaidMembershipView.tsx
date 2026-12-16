@@ -9,11 +9,20 @@ import {
   getHighwayLanes,
 } from '../lib/transit';
 import { generateDocId, ionToEmr } from '../lib/currency';
+import {
+  executeFlexibleDebit,
+  FlexibleChargeSelection,
+  PRIORITY_PRESETS,
+  PriorityTierChoice,
+  validateFlexiblePaymentPlan,
+  verifyFlexiblePlanInline,
+} from '../lib/flexiblePayment';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
 import { DEFAULT_DISCOUNT_CONFIG } from '../lib/seedData';
 import { TransitPass } from '../types/civic';
 import { CitizenCodeInput } from './CitizenCodeInput';
 import { FindBar } from './FindBar';
+import { FlexiblePaymentSelector, PriorityTierPicker } from './FlexiblePaymentSelector';
 
 export function PassesPostpaidMembershipView({
   scopedCitizenDocId,
@@ -31,6 +40,7 @@ export function PassesPostpaidMembershipView({
     highways,
     passes,
     bankAccounts,
+    bankCards,
     operatorSession,
     upsertDoc,
     notify,
@@ -41,6 +51,7 @@ export function PassesPostpaidMembershipView({
   const areas = territories.filter((t) => t.kind === 'city' || t.kind === 'special');
 
   const [tab, setTab] = useState<'prepaid' | 'postpaid' | 'membership'>('prepaid');
+  const [busy, setBusy] = useState(false);
 
   // Membership Builder State
   const [mbCitizenDocId, setMbCitizenDocId] = useState(scopedCitizenDocId || '');
@@ -54,15 +65,24 @@ export function PassesPostpaidMembershipView({
   const [mbDay, setMbDay] = useState('Sunday');
   const [mbDurationMonths, setMbDurationMonths] = useState(2);
   const [mbCurrency, setMbCurrency] = useState<'EMR' | 'MAT'>('EMR');
-  const [mbPaymentMethod, setMbPaymentMethod] = useState<'Cash' | 'Online'>('Cash');
-  const [mbPayerBankId, setMbPayerBankId] = useState('');
+  const [mbSelection, setMbSelection] = useState<FlexibleChargeSelection>({
+    mode: operatorSession?.type === 'agent' ? 'cash' : 'own_bank',
+  });
+  const [mbPriorityTier, setMbPriorityTier] = useState<PriorityTierChoice>('Standard');
+  const [mbCustomPriorityIon, setMbCustomPriorityIon] = useState('100');
 
   // Postpaid Enroll State
   const [ppCitizenDocId, setPpCitizenDocId] = useState(scopedCitizenDocId || '');
   const [ppAgentAuthorized, setPpAgentAuthorized] = useState(true);
   const [ppCreditLimit, setPpCreditLimit] = useState(2000);
-  const [ppPaymentMethod, setPpPaymentMethod] = useState<'Cash' | 'Online'>('Cash');
-  const [ppPayerBankId, setPpPayerBankId] = useState('');
+  const [ppSelection, setPpSelection] = useState<FlexibleChargeSelection>({
+    mode: operatorSession?.type === 'agent' ? 'cash' : 'own_bank',
+  });
+  const [ppPriorityTier, setPpPriorityTier] = useState<PriorityTierChoice>('Standard');
+  const [ppCustomPriorityIon, setPpCustomPriorityIon] = useState('100');
+  const [ppSettleSelection, setPpSettleSelection] = useState<FlexibleChargeSelection>({
+    mode: 'own_bank',
+  });
 
   const [passFind, setPassFind] = useState('');
 
@@ -162,8 +182,19 @@ export function PassesPostpaidMembershipView({
     [routeSingleTrip.ion, mbTicketsPerCycle, mbCadence, mbDurationMonths, discountConfig]
   );
 
+  const ppCitizen = citizens.find((c) => c.docId === (scopedCitizenDocId || ppCitizenDocId));
+  const mbEffectivePriorityIon =
+    mbPriorityTier === 'Custom'
+      ? Math.max(10, Math.round(Number(mbCustomPriorityIon) || 0))
+      : PRIORITY_PRESETS.find((p) => p.tier === mbPriorityTier)?.feeIon ?? 0;
+  const ppEffectivePriorityIon =
+    ppPriorityTier === 'Custom'
+      ? Math.max(10, Math.round(Number(ppCustomPriorityIon) || 0))
+      : PRIORITY_PRESETS.find((p) => p.tier === ppPriorityTier)?.feeIon ?? 0;
+
   const handleCreateMembership = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const cz = citizens.find((c) => c.docId === (scopedCitizenDocId || mbCitizenDocId));
     if (!cz) {
       notify('Enter a valid Citizen CZ ID or exact MC username.', 'error');
@@ -181,95 +212,168 @@ export function PassesPostpaidMembershipView({
     const docId = generateDocId('MB', mbOrigin);
     const id = `ps_${Date.now()}`;
     const isAgent = operatorSession?.type === 'agent';
-    const mbCustomerBanks = bankAccounts.filter(
-      (b) => b.citizenDocId === cz.docId && (b.status || 'Active') === 'Active'
-    );
-    const selectedMbBank =
-      mbCustomerBanks.find((b) => b.id === mbPayerBankId) || mbCustomerBanks[0];
-    if (isAgent && mbPaymentMethod === 'Online' && mbQuote.finalPriceIon > 0) {
-      const neededEmr = ionToEmr(mbQuote.finalPriceIon, emrPerIon);
-      if (!selectedMbBank || (selectedMbBank.emeraldBalance ?? 0) < neededEmr) {
-        notify(`Customer Online Bank needs at least ${neededEmr} EMR for this membership.`, 'error');
+    const isInstant = Boolean(operatorSession?.instantApproval && operatorSession.handlesIntercity);
+    const priorityFee = !isInstant ? mbEffectivePriorityIon : 0;
+
+    const effectiveSelection: FlexibleChargeSelection =
+      mbCurrency === 'MAT' &&
+      mbSelection.mode !== 'cash' &&
+      mbSelection.mode !== 'other_payer' &&
+      mbSelection.mode !== 'own_card'
+        ? { ...mbSelection, mode: 'mat_vault' }
+        : mbSelection;
+
+    const totalChargeIon =
+      effectiveSelection.mode === 'cash' ? 0 : mbQuote.finalPriceIon + priorityFee;
+
+    let planResult: ReturnType<typeof validateFlexiblePaymentPlan> | null = null;
+    if (!isInstant && totalChargeIon > 0) {
+      planResult = validateFlexiblePaymentPlan({
+        selection: effectiveSelection,
+        subjectCitizen: cz,
+        amountEmr: ionToEmr(totalChargeIon, emrPerIon),
+        amountIon: totalChargeIon,
+        citizens,
+        bankAccounts,
+        bankCards,
+        allowCash: Boolean(operatorSession),
+        allowMatVault: true,
+        skipLimitCheckForTaxOrBill: true,
+      });
+      if (!planResult.ok) {
+        notify(planResult.error || 'Select a valid payment method for this membership.', 'error');
+        return;
+      }
+      const ver = await verifyFlexiblePlanInline(
+        planResult,
+        effectiveSelection.enteredPin || '',
+        effectiveSelection.enteredExp || ''
+      );
+      if (!ver.ok) {
+        notify(ver.error || 'Payment verification failed.', 'error');
         return;
       }
     }
-    const isInstant = Boolean(operatorSession?.instantApproval && operatorSession.handlesIntercity);
-    const madeByMark = operatorSession?.officialMark || `SELF-${cz.docId}`;
-    const approvalStatus = isInstant ? 'Approved' : 'Pending_Official_Gov';
-    const approvedByMark = isInstant ? operatorSession!.officialMark : 'Pending Official Gov';
 
-    await upsertDoc(
-      'passes',
-      id,
-      {
-        kind: 'membership',
-        docId,
-        citizenDocId: cz.docId,
-        citizenUsername: cz.username,
-        mode: mbMode,
-        includesIntercity: mbOrigin !== mbDest,
-        tier: 'Recurring Membership',
-        laneCode: mbMode === 'highway' ? routeSingleTrip.lane.code : undefined,
-        laneName: mbMode === 'highway' ? routeSingleTrip.lane.name : undefined,
-        laneSurchargeIon: mbMode === 'highway' ? routeSingleTrip.lane.surchargeIon : undefined,
-        originAreaCode: mbOrigin,
-        destinationAreaCode: mbDest,
-        routeStops: routeSingleTrip.stops,
-        coveredCheckpointCodes: routeSingleTrip.checkpoints,
-        homeCityExemptCheckpoints: routeSingleTrip.exemptCheckpoints,
-        coveredLineIds: routeSingleTrip.lines,
-        priceIon: mbQuote.finalPriceIon,
-        paidCurrency: mbCurrency,
-        status: isInstant ? 'Active' : 'Pending',
-        ticketsPerCycle: mbTicketsPerCycle,
-        cadence: mbCadence,
-        scheduleDay: mbCadence === 'Weekly' ? mbDay : undefined,
-        durationMonths: mbDurationMonths,
-        totalTickets: mbQuote.totalTickets,
-        ticketsUsed: 0,
-        durationDiscountPct: mbQuote.durationDiscountPct,
-        scheduleDiscountPct: mbQuote.scheduleDiscountPct,
-        madeByMark,
-        approvedByMark,
-        approvalStatus,
-      },
-      true
-    );
+    setBusy(true);
+    try {
+      let debitTxId: string | undefined;
+      if (planResult && totalChargeIon > 0 && planResult.paymentChoice !== 'Cash') {
+        const res = await executeFlexibleDebit({
+          plan: planResult,
+          upsertDoc,
+          txPrefix: mbQuote.finalPriceIon > 0 ? 'UP' : 'PR',
+          txType: mbQuote.finalPriceIon > 0 ? 'PassPurchase' : 'PriorityFee',
+          counterparty: `Federal Membership (${docId})`,
+          note: `Membership ${mbOrigin}→${mbDest}${priorityFee > 0 ? ` + ${priorityFee} ION Priority` : ''}`,
+        });
+        debitTxId = res.txId;
+      }
 
-    if (!isInstant) {
+      const madeByMark = operatorSession?.officialMark || `SELF-${cz.docId}`;
+      const approvalStatus = isInstant ? 'Approved' : 'Pending_Official_Gov';
+      const approvedByMark = isInstant ? operatorSession!.officialMark : 'Pending Official Gov';
+      const paidCurrencyLabel =
+        planResult?.paymentChoice === 'CreditCard' ||
+        planResult?.paymentChoice === 'DebitCard' ||
+        planResult?.paymentChoice === 'OtherPayerCard'
+          ? `CARD •••• ${planResult.payerCard?.cardLast4 || ''}`
+          : effectiveSelection.mode === 'mat_vault' || mbCurrency === 'MAT'
+            ? 'MAT'
+            : 'EMR';
+
       await upsertDoc(
-        'approvals',
-        `apr_${Date.now()}`,
+        'passes',
+        id,
         {
-          docType: 'MB',
-          targetCollection: 'passes',
-          targetDocKey: id,
-          targetDocId: docId,
-          summary: `Membership: ${mbTicketsPerCycle} tickets every ${mbCadence === 'Weekly' ? mbDay : mbCadence} for ${mbDurationMonths}mo (${mbOrigin}→${mbDest} ${mbMode === 'highway' ? routeSingleTrip.lane.name : 'train'})`,
+          kind: 'membership',
+          docId,
           citizenDocId: cz.docId,
-          amountIon: mbQuote.finalPriceIon,
+          citizenUsername: cz.username,
+          mode: mbMode,
+          includesIntercity: mbOrigin !== mbDest,
+          tier: 'Recurring Membership',
+          laneCode: mbMode === 'highway' ? routeSingleTrip.lane.code : undefined,
+          laneName: mbMode === 'highway' ? routeSingleTrip.lane.name : undefined,
+          laneSurchargeIon: mbMode === 'highway' ? routeSingleTrip.lane.surchargeIon : undefined,
+          originAreaCode: mbOrigin,
+          destinationAreaCode: mbDest,
+          routeStops: routeSingleTrip.stops,
+          coveredCheckpointCodes: routeSingleTrip.checkpoints,
+          homeCityExemptCheckpoints: routeSingleTrip.exemptCheckpoints,
+          coveredLineIds: routeSingleTrip.lines,
+          priceIon: mbQuote.finalPriceIon,
+          paidCurrency: paidCurrencyLabel,
+          status: isInstant ? 'Active' : 'Pending',
+          ticketsPerCycle: mbTicketsPerCycle,
+          cadence: mbCadence,
+          scheduleDay: mbCadence === 'Weekly' ? mbDay : undefined,
+          durationMonths: mbDurationMonths,
+          totalTickets: mbQuote.totalTickets,
+          ticketsUsed: 0,
+          durationDiscountPct: mbQuote.durationDiscountPct,
+          scheduleDiscountPct: mbQuote.scheduleDiscountPct,
           madeByMark,
-          isAgentSubmission: Boolean(isAgent),
-          shopId: operatorSession?.shopId,
-          ...(isAgent
-            ? {
-                paymentMethod: mbPaymentMethod,
-                payerBankAccountId:
-                  mbPaymentMethod === 'Online' ? selectedMbBank?.id : undefined,
-              }
-            : {}),
-          requiredRank: 'Official Gov',
-          status: 'Pending',
+          approvedByMark,
+          approvalStatus,
         },
         true
       );
-    }
 
-    notify(`Membership ${docId} created (${mbQuote.totalDiscountPct}% discount applied)`, 'success');
+      if (!isInstant) {
+        const usedCash = effectiveSelection.mode === 'cash';
+        const isOnlineOrder = !usedCash;
+        await upsertDoc(
+          'approvals',
+          `apr_${Date.now()}`,
+          {
+            docType: 'MB',
+            targetCollection: 'passes',
+            targetDocKey: id,
+            targetDocId: docId,
+            summary: `Membership: ${mbTicketsPerCycle} tickets every ${mbCadence === 'Weekly' ? mbDay : mbCadence} for ${mbDurationMonths}mo (${mbOrigin}→${mbDest} ${mbMode === 'highway' ? routeSingleTrip.lane.name : 'train'})`,
+            citizenDocId: cz.docId,
+            amountIon: mbQuote.finalPriceIon,
+            madeByMark,
+            isAgentSubmission: Boolean(isAgent),
+            shopId: operatorSession?.shopId,
+            paymentMethod: usedCash ? 'Cash' : 'Online',
+            paymentChoice: planResult?.paymentChoice || (usedCash ? 'Cash' : 'BankAccount'),
+            payerCitizenDocId: planResult?.payerCitizen?.docId || cz.docId,
+            payerLabel: planResult?.payerLabel || cz.username,
+            payerBankAccountId: isOnlineOrder ? planResult?.payerBank?.id : undefined,
+            payerCardId: isOnlineOrder ? planResult?.payerCard?.id : undefined,
+            payerCardLast4: isOnlineOrder ? planResult?.payerCard?.cardLast4 : undefined,
+            paidOnSubmit: Boolean(isOnlineOrder && mbQuote.finalPriceIon > 0 && debitTxId),
+            paymentTxId: debitTxId,
+            isPriority: priorityFee > 0,
+            priorityFeeIon: priorityFee,
+            priorityTier: priorityFee > 0 ? mbPriorityTier : undefined,
+            priorityPaidByCitizenDocId:
+              priorityFee > 0 ? planResult?.payerCitizen?.docId || cz.docId : undefined,
+            priorityPaymentMethod:
+              priorityFee > 0 ? planResult?.paymentChoice || 'Cash' : undefined,
+            priorityTxId: priorityFee > 0 ? debitTxId : undefined,
+            requiredRank: 'Official Gov',
+            status: 'Pending',
+          },
+          true
+        );
+      }
+
+      setMbSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+      notify(
+        `Membership ${docId} created (${mbQuote.totalDiscountPct}% discount applied)${priorityFee > 0 ? ` · Priority +${priorityFee} ION` : ''}`,
+        'success'
+      );
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleEnrollPostpaid = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const cz = citizens.find((c) => c.docId === (scopedCitizenDocId || ppCitizenDocId));
     if (!cz) {
       notify('Enter a valid Citizen CZ ID or exact MC username.', 'error');
@@ -288,83 +392,139 @@ export function PassesPostpaidMembershipView({
     const docId = generateDocId('PP', 'FED');
     const id = `ps_${Date.now()}`;
     const isAgent = operatorSession?.type === 'agent';
-    const ppCustomerBanks = bankAccounts.filter(
-      (b) => b.citizenDocId === cz.docId && (b.status || 'Active') === 'Active'
-    );
-    const selectedPpBank =
-      ppCustomerBanks.find((b) => b.id === ppPayerBankId) || ppCustomerBanks[0];
-    if (isAgent && ppPaymentMethod === 'Online') {
-      const neededEmr = ionToEmr(50, emrPerIon);
-      if (!selectedPpBank || (selectedPpBank.emeraldBalance ?? 0) < neededEmr) {
-        notify(`Customer Online Bank needs at least ${neededEmr} EMR for the 50 ION enrollment fee.`, 'error');
+    const isInstant = Boolean(operatorSession?.instantApproval);
+    const priorityFee = !isInstant ? ppEffectivePriorityIon : 0;
+    const totalChargeIon =
+      ppSelection.mode === 'cash' ? 0 : 50 + priorityFee;
+
+    let planResult: ReturnType<typeof validateFlexiblePaymentPlan> | null = null;
+    if (!isInstant && totalChargeIon > 0) {
+      planResult = validateFlexiblePaymentPlan({
+        selection: ppSelection,
+        subjectCitizen: cz,
+        amountEmr: ionToEmr(totalChargeIon, emrPerIon),
+        amountIon: totalChargeIon,
+        citizens,
+        bankAccounts,
+        bankCards,
+        allowCash: Boolean(operatorSession),
+        allowMatVault: true,
+        skipLimitCheckForTaxOrBill: true,
+      });
+      if (!planResult.ok) {
+        notify(planResult.error || 'Select a valid payment method for the 50 ION enrollment fee.', 'error');
+        return;
+      }
+      const ver = await verifyFlexiblePlanInline(
+        planResult,
+        ppSelection.enteredPin || '',
+        ppSelection.enteredExp || ''
+      );
+      if (!ver.ok) {
+        notify(ver.error || 'Payment verification failed.', 'error');
         return;
       }
     }
-    const isInstant = Boolean(operatorSession?.instantApproval);
-    const madeByMark = operatorSession?.officialMark || `SELF-${cz.docId}`;
-    const approvalStatus = isInstant ? 'Approved' : 'Pending_Gov_Worker';
-    const approvedByMark = isInstant ? operatorSession!.officialMark : 'Pending Gov Worker';
 
-    await upsertDoc(
-      'passes',
-      id,
-      {
-        kind: 'postpaid',
-        docId,
-        citizenDocId: cz.docId,
-        citizenUsername: cz.username,
-        mode: 'all',
-        includesIntercity: true,
-        tier: 'All Network Tiers',
-        originAreaCode: 'ANY',
-        destinationAreaCode: 'ANY',
-        coveredCheckpointCodes: [],
-        coveredLineIds: [],
-        priceIon: 0,
-        paidCurrency: 'POSTPAID',
-        status: isInstant ? 'Active' : 'Pending',
-        creditLimitIon: Math.max(100, ppCreditLimit),
-        trips: [],
-        madeByMark,
-        approvedByMark,
-        approvalStatus,
-      },
-      true
-    );
+    setBusy(true);
+    try {
+      let debitTxId: string | undefined;
+      if (planResult && totalChargeIon > 0 && planResult.paymentChoice !== 'Cash') {
+        const res = await executeFlexibleDebit({
+          plan: planResult,
+          upsertDoc,
+          txPrefix: 'UP',
+          txType: 'PassPurchase',
+          counterparty: `Federal Postpaid (${docId})`,
+          note: `Postpaid enrollment fee (50 ION)${priorityFee > 0 ? ` + ${priorityFee} ION Priority` : ''}`,
+        });
+        debitTxId = res.txId;
+      }
 
-    if (!isInstant) {
+      const madeByMark = operatorSession?.officialMark || `SELF-${cz.docId}`;
+      const approvalStatus = isInstant ? 'Approved' : 'Pending_Gov_Worker';
+      const approvedByMark = isInstant ? operatorSession!.officialMark : 'Pending Gov Worker';
+
       await upsertDoc(
-        'approvals',
-        `apr_${Date.now()}`,
+        'passes',
+        id,
         {
-          docType: 'PP',
-          targetCollection: 'passes',
-          targetDocKey: id,
-          targetDocId: docId,
-          summary: `Postpaid Travel-Anywhere Account (${ppCreditLimit} ION limit) for ${cz.username}`,
+          kind: 'postpaid',
+          docId,
           citizenDocId: cz.docId,
-          amountIon: 50,
+          citizenUsername: cz.username,
+          mode: 'all',
+          includesIntercity: true,
+          tier: 'All Network Tiers',
+          originAreaCode: 'ANY',
+          destinationAreaCode: 'ANY',
+          coveredCheckpointCodes: [],
+          coveredLineIds: [],
+          priceIon: 0,
+          paidCurrency: 'POSTPAID',
+          status: isInstant ? 'Active' : 'Pending',
+          creditLimitIon: Math.max(100, ppCreditLimit),
+          trips: [],
           madeByMark,
-          isAgentSubmission: Boolean(isAgent),
-          shopId: operatorSession?.shopId,
-          ...(isAgent
-            ? {
-                paymentMethod: ppPaymentMethod,
-                payerBankAccountId:
-                  ppPaymentMethod === 'Online' ? selectedPpBank?.id : undefined,
-              }
-            : {}),
-          requiredRank: 'Gov Worker',
-          status: 'Pending',
+          approvedByMark,
+          approvalStatus,
         },
         true
       );
-    }
 
-    notify(`Postpaid account ${docId} registered for ${cz.username}`, 'success');
+      if (!isInstant) {
+        const usedCash = ppSelection.mode === 'cash';
+        const isOnlineOrder = !usedCash;
+        await upsertDoc(
+          'approvals',
+          `apr_${Date.now()}`,
+          {
+            docType: 'PP',
+            targetCollection: 'passes',
+            targetDocKey: id,
+            targetDocId: docId,
+            summary: `Postpaid Travel-Anywhere Account (${ppCreditLimit} ION limit) for ${cz.username}`,
+            citizenDocId: cz.docId,
+            amountIon: 50,
+            madeByMark,
+            isAgentSubmission: Boolean(isAgent),
+            shopId: operatorSession?.shopId,
+            paymentMethod: usedCash ? 'Cash' : 'Online',
+            paymentChoice: planResult?.paymentChoice || (usedCash ? 'Cash' : 'BankAccount'),
+            payerCitizenDocId: planResult?.payerCitizen?.docId || cz.docId,
+            payerLabel: planResult?.payerLabel || cz.username,
+            payerBankAccountId: isOnlineOrder ? planResult?.payerBank?.id : undefined,
+            payerCardId: isOnlineOrder ? planResult?.payerCard?.id : undefined,
+            payerCardLast4: isOnlineOrder ? planResult?.payerCard?.cardLast4 : undefined,
+            paidOnSubmit: Boolean(isOnlineOrder && debitTxId),
+            paymentTxId: debitTxId,
+            isPriority: priorityFee > 0,
+            priorityFeeIon: priorityFee,
+            priorityTier: priorityFee > 0 ? ppPriorityTier : undefined,
+            priorityPaidByCitizenDocId:
+              priorityFee > 0 ? planResult?.payerCitizen?.docId || cz.docId : undefined,
+            priorityPaymentMethod:
+              priorityFee > 0 ? planResult?.paymentChoice || 'Cash' : undefined,
+            priorityTxId: priorityFee > 0 ? debitTxId : undefined,
+            requiredRank: 'Gov Worker',
+            status: 'Pending',
+          },
+          true
+        );
+      }
+
+      setPpSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+      notify(
+        `Postpaid account ${docId} registered for ${cz.username}${priorityFee > 0 ? ` · Priority +${priorityFee} ION` : ''}`,
+        'success'
+      );
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleSettlePostpaid = async (pp: TransitPass, via: 'EMR' | 'MAT') => {
+  const handleSettlePostpaid = async (pp: TransitPass, forceMode?: 'MAT') => {
+    if (busy) return;
     const unpaidIon = (pp.trips || [])
       .filter((t) => !t.settled)
       .reduce((s, t) => s + t.feeIon, 0);
@@ -373,61 +533,55 @@ export function PassesPostpaidMembershipView({
       return;
     }
 
-    const citizenAccs = bankAccounts.filter((b) => b.citizenDocId === pp.citizenDocId);
-    const bank =
-      citizenAccs.find((b) => b.isDefaultUsernameReceive) || citizenAccs[0];
-    if (via === 'EMR' && bank) {
-      const neededEmr = ionToEmr(unpaidIon, emrPerIon);
-      if ((bank.emeraldBalance ?? 0) < neededEmr) {
-        notify(`Insufficient Bank Emerald balance (${bank.emeraldBalance ?? 0} EMR < ${neededEmr} EMR).`, 'error');
-        return;
-      }
-      await upsertDoc(
-        'finance',
-        bank.id,
-        {
-          emeraldBalance: Number(((bank.emeraldBalance ?? 0) - neededEmr).toFixed(2)),
-          transactions: [
-            {
-              id: `tx_${Date.now()}`,
-              timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
-              type: 'PostpaidSettlement',
-              amountEmr: -neededEmr,
-              note: `Settled Postpaid Tab ${pp.docId}`,
-            },
-            ...(bank.transactions || []),
-          ].slice(0, 100),
-        },
-        false
-      );
-    } else if (via === 'MAT' && bank) {
-      if ((bank.matVaultIon ?? 0) < unpaidIon) {
-        notify(`Insufficient Mat Vault balance (${bank.matVaultIon ?? 0} ION < ${unpaidIon} ION).`, 'error');
-        return;
-      }
-      await upsertDoc(
-        'finance',
-        bank.id,
-        {
-          matVaultIon: (bank.matVaultIon ?? 0) - unpaidIon,
-          transactions: [
-            {
-              id: `tx_${Date.now()}`,
-              timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
-              type: 'PostpaidSettlement',
-              amountIon: -unpaidIon,
-              note: `Settled Postpaid Tab ${pp.docId} via Mat Vault`,
-            },
-            ...(bank.transactions || []),
-          ].slice(0, 100),
-        },
-        false
-      );
+    const cz = citizens.find((c) => c.docId === pp.citizenDocId) || null;
+    if (!cz) return;
+
+    const sel: FlexibleChargeSelection =
+      forceMode === 'MAT' ? { ...ppSettleSelection, mode: 'mat_vault' } : ppSettleSelection;
+
+    const plan = validateFlexiblePaymentPlan({
+      selection: sel,
+      subjectCitizen: cz,
+      amountEmr: ionToEmr(unpaidIon, emrPerIon),
+      amountIon: unpaidIon,
+      citizens,
+      bankAccounts,
+      bankCards,
+      allowCash: false,
+      allowMatVault: true,
+      skipLimitCheckForTaxOrBill: true,
+    });
+    if (!plan.ok) {
+      notify(plan.error || 'Choose a valid funding source to settle postpaid.', 'error');
+      return;
+    }
+    const ver = await verifyFlexiblePlanInline(
+      plan,
+      sel.enteredPin || '',
+      sel.enteredExp || ''
+    );
+    if (!ver.ok) {
+      notify(ver.error || 'Verification failed.', 'error');
+      return;
     }
 
-    const settledTrips = (pp.trips || []).map((t) => ({ ...t, settled: true }));
-    await upsertDoc('passes', pp.id, { trips: settledTrips }, false);
-    notify(`Settled ${unpaidIon} ION postpaid balance for ${pp.docId}`, 'success');
+    setBusy(true);
+    try {
+      await executeFlexibleDebit({
+        plan,
+        upsertDoc,
+        txPrefix: 'UP',
+        txType: 'PostpaidSettlement',
+        counterparty: `Postpaid Tab ${pp.docId}`,
+        note: `Settled Postpaid Tab ${pp.docId} via ${plan.methodLabel}`,
+      });
+      const settledTrips = (pp.trips || []).map((t) => ({ ...t, settled: true }));
+      await upsertDoc('passes', pp.id, { trips: settledTrips }, false);
+      setPpSettleSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+      notify(`Settled ${unpaidIon} ION postpaid balance for ${pp.docId} (${plan.methodLabel})`, 'success');
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -584,38 +738,32 @@ export function PassesPostpaidMembershipView({
                   <span>Enroll Postpaid (PP)</span>
                 </button>
               </div>
-              {!scopedCitizenDocId && operatorSession?.type === 'agent' && (
-                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-medium text-slate-700">Agent Enrollment Fee Payment (50 ION)</span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={ppPaymentMethod}
-                      onChange={(e) => setPpPaymentMethod(e.target.value as 'Cash' | 'Online')}
-                      className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                    >
-                      <option value="Cash">Cash (Collect at Shop)</option>
-                      <option value="Online">Online (Customer Bank → Gov)</option>
-                    </select>
-                    {ppPaymentMethod === 'Online' && (
-                      <select
-                        value={ppPayerBankId || bankAccounts.find((b) => b.citizenDocId === ppCitizenDocId && (b.status || 'Active') === 'Active')?.id || ''}
-                        onChange={(e) => setPpPayerBankId(e.target.value)}
-                        className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-                      >
-                        {bankAccounts.filter((b) => b.citizenDocId === ppCitizenDocId && (b.status || 'Active') === 'Active').length === 0 ? (
-                          <option value="">No active customer bank</option>
-                        ) : (
-                          bankAccounts
-                            .filter((b) => b.citizenDocId === ppCitizenDocId && (b.status || 'Active') === 'Active')
-                            .map((b) => (
-                              <option key={b.id} value={b.id}>
-                                {b.docId} — {(b.emeraldBalance ?? 0).toLocaleString()} EMR
-                              </option>
-                            ))
-                        )}
-                      </select>
-                    )}
-                  </div>
+              {ppCitizen && (
+                <div className="space-y-3">
+                  <FlexiblePaymentSelector
+                    subjectCitizen={ppCitizen}
+                    amountEmr={ionToEmr(50 + ppEffectivePriorityIon, emrPerIon)}
+                    amountIon={50 + ppEffectivePriorityIon}
+                    emrPerIon={emrPerIon}
+                    selection={ppSelection}
+                    onChange={setPpSelection}
+                    citizens={citizens}
+                    bankAccounts={bankAccounts}
+                    bankCards={bankCards}
+                    allowCash={Boolean(operatorSession)}
+                    allowMatVault={true}
+                    requirePinInline={true}
+                    title="Postpaid Enrollment Payment (50 ION) — Bank, Card, Someone Else, or Cash"
+                  />
+                  {!operatorSession?.instantApproval && (
+                    <PriorityTierPicker
+                      tier={ppPriorityTier}
+                      customIon={ppCustomPriorityIon}
+                      emrPerIon={emrPerIon}
+                      onChangeTier={setPpPriorityTier}
+                      onChangeCustomIon={setPpCustomPriorityIon}
+                    />
+                  )}
                 </div>
               )}
             </form>
@@ -664,22 +812,61 @@ export function PassesPostpaidMembershipView({
                       <DualCurrencyDisplay ion={unpaidIon} emrPerIon={emrPerIon} />
                     </div>
                     {!readOnly && unpaidIon > 0 && (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void handleSettlePostpaid(pp, 'EMR')}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
-                        >
-                          <Wallet className="w-3.5 h-3.5" />
-                          <span>Settle via Bank EMR</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleSettlePostpaid(pp, 'MAT')}
-                          className="px-3 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer whitespace-nowrap"
-                        >
-                          Settle via Mat
-                        </button>
+                      <div className="flex flex-col items-end gap-2">
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={ppSettleSelection.mode}
+                            onChange={(e) =>
+                              setPpSettleSelection((prev) => ({
+                                ...prev,
+                                mode: e.target.value as FlexibleChargeSelection['mode'],
+                              }))
+                            }
+                            className="px-2.5 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
+                          >
+                            <option value="own_bank">Bank Account</option>
+                            <option value="own_card">Debit / Credit Card</option>
+                            <option value="other_payer">Someone Else</option>
+                            <option value="mat_vault">MAT Vault</option>
+                          </select>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleSettlePostpaid(pp)}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                          >
+                            <Wallet className="w-3.5 h-3.5" />
+                            <span>Settle Balance</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleSettlePostpaid(pp, 'MAT')}
+                            className="px-3 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                          >
+                            MAT
+                          </button>
+                        </div>
+                        {ppSettleSelection.mode === 'other_payer' && (
+                          <div className="w-full max-w-md">
+                            <FlexiblePaymentSelector
+                              subjectCitizen={citizens.find((c) => c.docId === pp.citizenDocId) || null}
+                              amountEmr={ionToEmr(unpaidIon, emrPerIon)}
+                              amountIon={unpaidIon}
+                              emrPerIon={emrPerIon}
+                              selection={ppSettleSelection}
+                              onChange={setPpSettleSelection}
+                              citizens={citizens}
+                              bankAccounts={bankAccounts}
+                              bankCards={bankCards}
+                              allowCash={false}
+                              allowMatVault={true}
+                              requirePinInline={true}
+                              compact={true}
+                              title="Sponsor / Other Payer Details"
+                            />
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -889,38 +1076,32 @@ export function PassesPostpaidMembershipView({
               </div>
             </div>
 
-            {!scopedCitizenDocId && operatorSession?.type === 'agent' && (
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-medium text-slate-700">Agent Customer Payment Mode (5% Commission)</span>
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={mbPaymentMethod}
-                    onChange={(e) => setMbPaymentMethod(e.target.value as 'Cash' | 'Online')}
-                    className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                  >
-                    <option value="Cash">Cash (Collect at Shop)</option>
-                    <option value="Online">Online (Customer Bank → Gov)</option>
-                  </select>
-                  {mbPaymentMethod === 'Online' && (
-                    <select
-                      value={mbPayerBankId || bankAccounts.find((b) => b.citizenDocId === mbCitizenDocId && (b.status || 'Active') === 'Active')?.id || ''}
-                      onChange={(e) => setMbPayerBankId(e.target.value)}
-                      className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-                    >
-                      {bankAccounts.filter((b) => b.citizenDocId === mbCitizenDocId && (b.status || 'Active') === 'Active').length === 0 ? (
-                        <option value="">No active customer bank</option>
-                      ) : (
-                        bankAccounts
-                          .filter((b) => b.citizenDocId === mbCitizenDocId && (b.status || 'Active') === 'Active')
-                          .map((b) => (
-                            <option key={b.id} value={b.id}>
-                              {b.docId} — {(b.emeraldBalance ?? 0).toLocaleString()} EMR
-                            </option>
-                          ))
-                      )}
-                    </select>
-                  )}
-                </div>
+            {mbCitizen && (
+              <div className="space-y-3">
+                <FlexiblePaymentSelector
+                  subjectCitizen={mbCitizen}
+                  amountEmr={ionToEmr(mbQuote.finalPriceIon + mbEffectivePriorityIon, emrPerIon)}
+                  amountIon={mbQuote.finalPriceIon + mbEffectivePriorityIon}
+                  emrPerIon={emrPerIon}
+                  selection={mbSelection}
+                  onChange={setMbSelection}
+                  citizens={citizens}
+                  bankAccounts={bankAccounts}
+                  bankCards={bankCards}
+                  allowCash={Boolean(operatorSession)}
+                  allowMatVault={true}
+                  requirePinInline={true}
+                  title="Membership Payment Source (Bank, Card, Someone Else, MAT, or Agent Cash)"
+                />
+                {!operatorSession?.instantApproval && (
+                  <PriorityTierPicker
+                    tier={mbPriorityTier}
+                    customIon={mbCustomPriorityIon}
+                    emrPerIon={emrPerIon}
+                    onChangeTier={setMbPriorityTier}
+                    onChangeCustomIon={setMbCustomPriorityIon}
+                  />
+                )}
               </div>
             )}
 

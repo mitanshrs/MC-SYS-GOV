@@ -336,6 +336,16 @@ export interface StaffRecord {
   active: boolean;
 }
 
+export type FlexiblePaymentMethod =
+  | 'Cash'
+  | 'Online'
+  | 'BankAccount'
+  | 'DebitCard'
+  | 'CreditCard'
+  | 'OtherPayerBank'
+  | 'OtherPayerCard'
+  | 'MATVault';
+
 export interface ApprovalRequest {
   id: string;
   docType: string;
@@ -351,6 +361,21 @@ export interface ApprovalRequest {
   paymentMethod?: AgentPaymentMethod;
   payerBankAccountId?: string;
   paidViaOnline?: boolean;
+  // Flexible CZ payment & third-party payer audit
+  paymentChoice?: FlexiblePaymentMethod;
+  payerCitizenDocId?: string;
+  payerLabel?: string;
+  payerCardId?: string;
+  payerCardLast4?: string;
+  paidOnSubmit?: boolean;
+  paymentTxId?: string;
+  // Priority Approval Queue fields
+  isPriority?: boolean;
+  priorityFeeIon?: number;
+  priorityTier?: 'Standard' | 'Express' | 'Urgent' | 'Custom';
+  priorityPaidByCitizenDocId?: string;
+  priorityPaymentMethod?: FlexiblePaymentMethod;
+  priorityTxId?: string;
   requiredRank: 'Gov Worker' | 'Official Gov';
   status: 'Pending' | 'Approved' | 'Declined';
   approvedByMark?: string;
@@ -375,11 +400,13 @@ export interface BankTransaction {
     | 'CreditCardBill'
     | 'MerchantSale'
     | 'QuickPay'
+    | 'PaymentRequest'
     | 'BranchTransfer'
     | 'Exchange'
     | 'TaxPayment'
     | 'PostpaidSettlement'
     | 'PassPurchase'
+    | 'PriorityFee'
     | 'CommissionPayout'
     | 'InterestPayout'
     | 'CreditInterest'
@@ -398,7 +425,7 @@ export interface BankTransaction {
   merchantId?: string;
   merchantDocId?: string;
   merchantName?: string;
-  paymentMethod?: 'QuickPay' | 'CardPOS' | 'CreditSpend' | 'UPI';
+  paymentMethod?: 'QuickPay' | 'CardPOS' | 'CreditSpend' | 'UPI' | 'PaymentNumber';
   cardTaxEmr?: number;
   cardTaxPaidBy?: 'Free' | 'Customer' | 'Merchant';
   refunded?: boolean;
@@ -417,8 +444,9 @@ export interface FinanceRecord {
     | 'bank_request'
     | 'bank_alert'
     | 'merchant'
-    | 'quick_pay';
-  docId: string; // BK-xxxx, BR-xxxx, TX-xxxx, SC-xxxx, CD-xxxx, BTR-xxxx, OTP-xxxx, FRD-xxxx, ALR-xxxx, MR-xxxx, QP-xxxx
+    | 'quick_pay'
+    | 'payment_request';
+  docId: string; // BK-xxxx, BR-xxxx, TX-xxxx, SC-xxxx, CD-xxxx, BTR-xxxx, OTP-xxxx, FRD-xxxx, ALR-xxxx, MR-xxxx, QP-xxxx, PN-xxxx
   citizenDocId?: string;
   // Branch & Multi-Account Banking fields
   branchCode?: string; // e.g. BR-MC01-MAIN
@@ -451,7 +479,7 @@ export interface FinanceRecord {
   cardPinHash?: string; // Salted SHA-256 hash — required for Debit counter & Credit spend
   cardPinSet?: boolean;
   cardExpThresholdPct?: number; // 11-30 (default 20): % of total limit where EXP is required; PIN required at 50%
-  cardWithdrawalLimitEmr?: number; // Debit: fixed max 2,000 EMR; Credit: max 30% of creditLimitEmr
+  cardWithdrawalLimitEmr?: number; // Debit: 70% of bank balance max; Credit: max 30% of creditLimitEmr
   transactionLimitEmr?: number; // Per-transaction card limit (Credit <= creditLimitEmr; Debit <= 5,000 EMR)
   quickPayEnabled?: boolean; // Visa & Mastercard only, disabled by default
   quickPayLimitEmr?: number; // Max 50% of transactionLimitEmr
@@ -481,6 +509,19 @@ export interface FinanceRecord {
   usesCount?: number;
   lastUsedAt?: string;
   lastMerchantName?: string;
+  // Payment Number & Dynamic UPI Request fields (kind === 'payment_request')
+  paymentNumber?: string; // Random 8-digit payment number
+  payeeName?: string;
+  payeeUpiId?: string;
+  paymentNote?: string;
+  requestedFromUpiId?: string;
+  requestedFromCitizenDocId?: string;
+  paidByCitizenDocId?: string;
+  paidByName?: string;
+  paidByBankDocId?: string;
+  paidByCardLast4?: string;
+  paidMethod?: string;
+  paidTxId?: string;
   // Bank Request fields (kind === 'bank_request')
   requestType?: 'BranchTransfer' | 'WithdrawalCode' | 'FraudDispute';
   fromBranchCode?: string;
@@ -506,7 +547,8 @@ export interface FinanceRecord {
     | 'CardActivity'
     | 'LimitChange'
     | 'FraudDispute'
-    | 'InterestPayout';
+    | 'InterestPayout'
+    | 'PaymentRequest';
   severity?: 'info' | 'warning' | 'high';
   title?: string;
   message?: string;
@@ -531,6 +573,7 @@ export interface FinanceRecord {
     | 'Declined'
     | 'Used'
     | 'Expired'
+    | 'Cancelled'
     | 'Refunded';
   paidCurrency?: string;
   // Scan fields

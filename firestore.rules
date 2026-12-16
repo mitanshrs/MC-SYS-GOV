@@ -299,7 +299,13 @@ service cloud.firestore {
 
     function isValidApprovalRequest(data) {
       return data.keys().hasAll(['docType', 'targetCollection', 'targetDocKey', 'targetDocId', 'summary', 'citizenDocId', 'amountIon', 'madeByMark', 'isAgentSubmission', 'requiredRank', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['docType', 'targetCollection', 'targetDocKey', 'targetDocId', 'summary', 'citizenDocId', 'amountIon', 'madeByMark', 'isAgentSubmission', 'shopId', 'paymentMethod', 'payerBankAccountId', 'paidViaOnline', 'requiredRank', 'status', 'approvedByMark', 'reviewNote', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'docType', 'targetCollection', 'targetDocKey', 'targetDocId', 'summary', 'citizenDocId', 'amountIon',
+          'madeByMark', 'isAgentSubmission', 'shopId', 'paymentMethod', 'payerBankAccountId', 'paidViaOnline',
+          'paymentChoice', 'payerCitizenDocId', 'payerLabel', 'payerCardId', 'payerCardLast4', 'paidOnSubmit', 'paymentTxId',
+          'isPriority', 'priorityFeeIon', 'priorityTier', 'priorityPaidByCitizenDocId', 'priorityPaymentMethod', 'priorityTxId',
+          'requiredRank', 'status', 'approvedByMark', 'reviewNote', 'createdAt', 'updatedAt'
+        ])
         && data.docType is string && data.docType.size() >= 2 && data.docType.size() <= 4
         && data.targetCollection is string && data.targetCollection.size() >= 1 && data.targetCollection.size() <= 40
         && data.targetDocKey is string && data.targetDocKey.size() >= 1 && data.targetDocKey.size() <= 128
@@ -313,6 +319,19 @@ service cloud.firestore {
         && isValidOptionalString(data, 'paymentMethod', 16)
         && isValidOptionalString(data, 'payerBankAccountId', 128)
         && isValidOptionalBool(data, 'paidViaOnline')
+        && isValidOptionalString(data, 'paymentChoice', 32)
+        && isValidOptionalString(data, 'payerCitizenDocId', 40)
+        && isValidOptionalString(data, 'payerLabel', 120)
+        && isValidOptionalString(data, 'payerCardId', 128)
+        && isValidOptionalString(data, 'payerCardLast4', 8)
+        && isValidOptionalBool(data, 'paidOnSubmit')
+        && isValidOptionalString(data, 'paymentTxId', 40)
+        && isValidOptionalBool(data, 'isPriority')
+        && isValidOptionalNumber(data, 'priorityFeeIon')
+        && isValidOptionalString(data, 'priorityTier', 24)
+        && isValidOptionalString(data, 'priorityPaidByCitizenDocId', 40)
+        && isValidOptionalString(data, 'priorityPaymentMethod', 32)
+        && isValidOptionalString(data, 'priorityTxId', 40)
         && data.requiredRank in ['Gov Worker', 'Official Gov']
         && data.status in ['Pending', 'Approved', 'Declined']
         && isValidOptionalString(data, 'approvedByMark', 80)
@@ -570,6 +589,44 @@ service cloud.firestore {
         && isValidQuickPayFields(data);
     }
 
+    function isValidPaymentRequestFields(data) {
+      return isValidOptionalString(data, 'paymentNumber', 16)
+        && isValidOptionalString(data, 'citizenDocId', 40)
+        && isValidOptionalString(data, 'bankAccountId', 128)
+        && isValidOptionalString(data, 'bankDocId', 40)
+        && isValidOptionalString(data, 'branchCode', 32)
+        && isValidOptionalString(data, 'merchantId', 128)
+        && isValidOptionalString(data, 'merchantDocId', 40)
+        && isValidOptionalString(data, 'merchantName', 100)
+        && isValidOptionalString(data, 'payeeName', 100)
+        && isValidOptionalString(data, 'payeeUpiId', 80)
+        && isValidOptionalNumber(data, 'amountEmr')
+        && isValidOptionalString(data, 'paymentNote', 200)
+        && isValidOptionalString(data, 'requestedFromUpiId', 80)
+        && isValidOptionalString(data, 'requestedFromCitizenDocId', 40)
+        && isValidOptionalString(data, 'paidByCitizenDocId', 40)
+        && isValidOptionalString(data, 'paidByName', 80)
+        && isValidOptionalString(data, 'paidByBankDocId', 40)
+        && isValidOptionalString(data, 'paidByCardLast4', 8)
+        && isValidOptionalString(data, 'paidMethod', 40)
+        && isValidOptionalString(data, 'paidTxId', 40)
+        && isValidOptionalString(data, 'status', 40)
+        && isValidOptionalString(data, 'madeByMark', 80)
+        && isValidOptionalString(data, 'approvedByMark', 80)
+        && isValidOptionalString(data, 'approvalStatus', 40);
+    }
+
+    function isValidPaymentRequestRecord(data) {
+      return data.keys().hasOnly([
+          'kind', 'docId', 'paymentNumber', 'citizenDocId', 'bankAccountId', 'bankDocId', 'branchCode',
+          'merchantId', 'merchantDocId', 'merchantName', 'payeeName', 'payeeUpiId', 'amountEmr',
+          'paymentNote', 'requestedFromUpiId', 'requestedFromCitizenDocId',
+          'paidByCitizenDocId', 'paidByName', 'paidByBankDocId', 'paidByCardLast4', 'paidMethod', 'paidTxId',
+          'status', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
+        ])
+        && isValidPaymentRequestFields(data);
+    }
+
     function isValidFinanceRecord(data) {
       return data.keys().hasAll(['kind', 'docId', 'createdAt', 'updatedAt'])
         && data.docId is string && data.docId.size() >= 2 && data.docId.size() <= 40
@@ -583,6 +640,7 @@ service cloud.firestore {
           (data.kind == 'bank_alert' && isValidBankAlertRecord(data)) ||
           (data.kind == 'merchant' && isValidMerchantRecord(data)) ||
           (data.kind == 'quick_pay' && isValidQuickPayRecord(data)) ||
+          (data.kind == 'payment_request' && isValidPaymentRequestRecord(data)) ||
           (data.kind == 'tax' && isValidTaxRecord(data)) ||
           (data.kind == 'scan' && isValidScanRecord(data))
         );
@@ -594,9 +652,10 @@ service cloud.firestore {
         && data.docId is string && data.docId.size() >= 2 && data.docId.size() <= 40
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
-        && data.kind in ['bank', 'branch', 'card', 'bank_request', 'bank_alert', 'merchant', 'quick_pay', 'tax', 'scan']
+        && data.kind in ['bank', 'branch', 'card', 'bank_request', 'bank_alert', 'merchant', 'quick_pay', 'payment_request', 'tax', 'scan']
         && (
           (data.kind == 'quick_pay' && isValidQuickPayFields(data)) ||
+          (data.kind == 'payment_request' && isValidPaymentRequestFields(data)) ||
           (data.kind == 'card'
             && isValidOptionalString(data, 'citizenDocId', 40)
             && isValidOptionalBool(data, 'quickPayEnabled')
@@ -889,7 +948,12 @@ service cloud.firestore {
             isAdmin() ||
             (
               existing().status == 'Pending'
-              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByMark', 'reviewNote', 'paidViaOnline', 'createdAt', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'approvedByMark', 'reviewNote', 'paidViaOnline',
+                'isPriority', 'priorityFeeIon', 'priorityTier',
+                'priorityPaidByCitizenDocId', 'priorityPaymentMethod', 'priorityTxId',
+                'createdAt', 'updatedAt'
+              ])
               && isRegistryMember(registryId)
             )
           );
@@ -926,6 +990,7 @@ service cloud.firestore {
             'cardTaxCollectedEmr', 'cardTaxPaidEmr', 'fraudFlagged', 'fraudReason',
             'cardId', 'cardLast4', 'cardNetwork', 'quickPayCode', 'codeType',
             'maxAmountEmr', 'usesCount', 'lastUsedAt', 'lastMerchantName',
+            'paidByCitizenDocId', 'paidByName', 'paidByBankDocId', 'paidByCardLast4', 'paidMethod', 'paidTxId',
             'disputedTxId', 'disputedAmountEmr', 'disputeSourceType', 'fraudProof',
             'merchantId', 'merchantDocId', 'merchantName',
             'status', 'paidCurrency', 'amountIon', 'reason', 'read',

@@ -116,7 +116,7 @@ export function generateAgentAccessCode(): string {
 }
 
 export function generateBankTxId(
-  prefix: 'DP' | 'WD' | 'UP' | 'CC' | 'QP' | 'MR' | 'RF' | 'IN' | 'TR',
+  prefix: 'DP' | 'WD' | 'UP' | 'CC' | 'QP' | 'MR' | 'RF' | 'IN' | 'TR' | 'PN' | 'PR',
   branchOrScope?: string
 ): string {
   const rand = Math.floor(1000 + Math.random() * 9000);
@@ -125,6 +125,19 @@ export function generateBankTxId(
     return `${prefix}-${clean}-${rand}`;
   }
   return `${prefix}-${rand}`;
+}
+
+export function generatePaymentNumber(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const arr = new Uint32Array(1);
+      crypto.getRandomValues(arr);
+      return String(10000000 + (arr[0] % 90000000));
+    }
+  } catch {
+    // Fallback below
+  }
+  return String(Math.floor(10000000 + Math.random() * 90000000));
 }
 
 export function generateCardNumber(

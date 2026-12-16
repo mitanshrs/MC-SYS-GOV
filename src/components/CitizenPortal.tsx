@@ -19,6 +19,7 @@ import {
   Trash2,
   UserCheck,
   X,
+  Zap,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
@@ -36,6 +37,18 @@ import {
   detectDefaultPasskeyLabel,
   isPasskeySupported,
 } from '../lib/deviceAuth';
+import {
+  executeFlexibleDebit,
+  FlexibleChargeSelection,
+  PRIORITY_PRESETS,
+  PriorityTierChoice,
+  sortApprovalsByPriority,
+  validateFlexiblePaymentPlan,
+  verifyFlexiblePlanInline,
+} from '../lib/flexiblePayment';
+import { ionToEmr } from '../lib/currency';
+import { ApprovalRequest } from '../types/civic';
+import { FlexiblePaymentSelector, PriorityTierPicker } from './FlexiblePaymentSelector';
 
 type CitizenTab = 'dossier' | 'routes' | 'plots' | 'passes' | 'bank' | 'merchant' | 'requests_alerts';
 
@@ -43,12 +56,16 @@ export function CitizenPortal() {
   const {
     registry,
     activeCitizen,
+    citizens,
     plots,
     passes,
+    approvals,
     bankAccounts,
+    bankCards,
     bankRequests,
     bankAlerts,
     taxBills,
+    upsertDoc,
     setCitizenPrivatePassword,
     registerCitizenPasskeyForAccount,
     removeCitizenPasskey,
@@ -73,6 +90,13 @@ export function CitizenPortal() {
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyError, setPasskeyError] = useState('');
   const passkeySupported = useMemo(() => isPasskeySupported(), []);
+
+  // Priority Approval Boost state
+  const [boostTargetId, setBoostTargetId] = useState<string | null>(null);
+  const [boostTier, setBoostTier] = useState<PriorityTierChoice>('Express');
+  const [boostCustomIon, setBoostCustomIon] = useState('100');
+  const [boostSelection, setBoostSelection] = useState<FlexibleChargeSelection>({ mode: 'own_bank' });
+  const [boostBusy, setBoostBusy] = useState(false);
 
   const filteredRecords = useMemo(() => {
     const list = activeCitizen?.civicRecords || [];
@@ -102,6 +126,95 @@ export function CitizenPortal() {
   const unpaidPostpaidIon = (postpaid?.trips || [])
     .filter((t) => !t.settled)
     .reduce((s, t) => s + t.feeIon, 0);
+
+  const orderedPendingQueue = sortApprovalsByPriority(
+    approvals.filter((a) => a.status === 'Pending')
+  );
+  const myPendingApprovals = orderedPendingQueue.filter(
+    (a) => a.citizenDocId === activeCitizen.docId
+  );
+
+  const effectiveBoostIon =
+    boostTier === 'Custom'
+      ? Math.max(10, Math.round(Number(boostCustomIon) || 0))
+      : PRIORITY_PRESETS.find((p) => p.tier === boostTier)?.feeIon ?? 25;
+
+  const handleBoostApprovalPriority = async (req: ApprovalRequest) => {
+    if (boostBusy) return;
+    if (effectiveBoostIon <= 0) {
+      notify('Select an Express (+25 ION), Urgent (+75 ION), or Custom boost fee.', 'error');
+      return;
+    }
+    const feeEmr = ionToEmr(effectiveBoostIon, emrPerIon);
+    const plan = validateFlexiblePaymentPlan({
+      selection: boostSelection,
+      subjectCitizen: activeCitizen,
+      amountEmr: feeEmr,
+      amountIon: effectiveBoostIon,
+      citizens,
+      bankAccounts,
+      bankCards,
+      allowCash: false,
+      allowMatVault: true,
+      skipLimitCheckForTaxOrBill: true,
+    });
+    if (!plan.ok) {
+      notify(plan.error || 'Select a valid payment method for this priority boost.', 'error');
+      return;
+    }
+    const ver = await verifyFlexiblePlanInline(
+      plan,
+      boostSelection.enteredPin || '',
+      boostSelection.enteredExp || ''
+    );
+    if (!ver.ok) {
+      notify(ver.error || 'Payment verification failed.', 'error');
+      return;
+    }
+
+    setBoostBusy(true);
+    try {
+      const debitRes = await executeFlexibleDebit({
+        plan,
+        txPrefix: 'PR',
+        txType: 'PriorityFee',
+        counterparty: `Priority Approval Queue (${req.targetDocId})`,
+        note: `Priority Approval boost (${boostTier}) for ${req.targetDocId}`,
+        upsertDoc,
+      });
+      const nextFeeIon = (req.priorityFeeIon ?? 0) + effectiveBoostIon;
+      const resolvedTier = boostTier === 'Standard' ? 'Express' : boostTier;
+      await upsertDoc(
+        'approvals',
+        req.id,
+        {
+          isPriority: true,
+          priorityFeeIon: nextFeeIon,
+          priorityTier: resolvedTier,
+          priorityPaidByCitizenDocId: plan.payerCitizen?.docId || activeCitizen.docId,
+          priorityPaymentMethod: plan.paymentChoice,
+          priorityTxId: debitRes.txId,
+        },
+        false
+      );
+      setBoostSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+      setBoostTargetId(null);
+      notify(
+        `Priority boost (+${effectiveBoostIon} ION) applied to ${req.targetDocId} — now #${
+          sortApprovalsByPriority(
+            approvals
+              .filter((a) => a.status === 'Pending')
+              .map((a) => (a.id === req.id ? { ...a, priorityFeeIon: nextFeeIon, isPriority: true } : a))
+          ).findIndex((a) => a.id === req.id) + 1
+        } in queue`,
+        'success'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Priority boost payment failed.', 'error');
+    } finally {
+      setBoostBusy(false);
+    }
+  };
 
   const handleSavePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -751,6 +864,124 @@ export function CitizenPortal() {
                 </div>
               </div>
 
+              {/* Pending Approvals & Priority Queue Boost */}
+              {myPendingApprovals.length > 0 && (
+                <div className="bg-white border border-amber-200 rounded-xl p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Zap className="w-4 h-4 text-amber-600" />
+                      <h2 className="text-sm font-semibold text-slate-900">
+                        Pending Gov Approvals &amp; Priority Queue ({myPendingApprovals.length})
+                      </h2>
+                    </div>
+                    <span className="text-[11px] text-slate-500">
+                      Pay a Priority Fee to jump to the top of the Government review queue
+                    </span>
+                  </div>
+
+                  <div className="space-y-3">
+                    {myPendingApprovals.map((req) => {
+                      const rank = orderedPendingQueue.findIndex((a) => a.id === req.id) + 1;
+                      const isExpanded = boostTargetId === req.id;
+                      return (
+                        <div
+                          key={req.id}
+                          className={`border rounded-xl p-4 space-y-3 ${
+                            (req.priorityFeeIon ?? 0) > 0
+                              ? 'border-amber-300 bg-amber-50/40'
+                              : 'border-slate-200 bg-slate-50/50'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                                <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-bold">
+                                  Queue #{rank} / {orderedPendingQueue.length}
+                                </span>
+                                <span className="font-bold text-blue-700">{req.targetDocId}</span>
+                                <span className="text-slate-400">·</span>
+                                <span className="text-slate-600">{req.docType}</span>
+                                {(req.priorityFeeIon ?? 0) > 0 && (
+                                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-semibold">
+                                    PRIORITY +{req.priorityFeeIon} ION ({req.priorityTier || 'Boosted'})
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-sm font-semibold text-slate-900 mt-1">
+                                {req.summary}
+                              </p>
+                              <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+                                Requires {req.requiredRank}
+                                {req.paymentChoice
+                                  ? ` · Payment: ${req.paymentChoice}${req.payerCardLast4 ? ` •••• ${req.payerCardLast4}` : ''}`
+                                  : ''}
+                                {req.payerCitizenDocId && req.payerCitizenDocId !== req.citizenDocId
+                                  ? ` · Paid by ${req.payerCitizenDocId}`
+                                  : ''}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBoostTargetId(isExpanded ? null : req.id)
+                              }
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg cursor-pointer shrink-0"
+                            >
+                              <Zap className="w-3.5 h-3.5" />
+                              <span>{isExpanded ? 'Close Boost' : 'Boost to Top'}</span>
+                            </button>
+                          </div>
+
+                          {isExpanded && (
+                            <div className="pt-3 border-t border-amber-200 space-y-3">
+                              <PriorityTierPicker
+                                tier={boostTier}
+                                customIon={boostCustomIon}
+                                emrPerIon={emrPerIon}
+                                onChangeTier={(next) =>
+                                  setBoostTier(next === 'Standard' ? 'Express' : next)
+                                }
+                                onChangeCustomIon={setBoostCustomIon}
+                              />
+                              <FlexiblePaymentSelector
+                                subjectCitizen={activeCitizen}
+                                amountEmr={ionToEmr(effectiveBoostIon, emrPerIon)}
+                                amountIon={effectiveBoostIon}
+                                emrPerIon={emrPerIon}
+                                selection={boostSelection}
+                                onChange={setBoostSelection}
+                                citizens={citizens}
+                                bankAccounts={bankAccounts}
+                                bankCards={bankCards}
+                                allowCash={false}
+                                allowMatVault={true}
+                                requirePinInline={true}
+                                title="Priority Boost Payment Source"
+                              />
+                              <div className="flex justify-end">
+                                <button
+                                  type="button"
+                                  disabled={boostBusy}
+                                  onClick={() => void handleBoostApprovalPriority(req)}
+                                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg disabled:opacity-50 cursor-pointer"
+                                >
+                                  <Zap className="w-3.5 h-3.5" />
+                                  <span>
+                                    {boostBusy
+                                      ? 'Applying Boost...'
+                                      : `Pay +${effectiveBoostIon} ION & Move Up`}
+                                  </span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Civic History Records */}
               <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
                 <h2 className="text-sm font-semibold text-slate-900">
@@ -797,13 +1028,13 @@ export function CitizenPortal() {
           )}
 
           {tab === 'routes' && (
-            <RoutePlannerView scopedCitizenDocId={activeCitizen.docId} readOnly />
+            <RoutePlannerView scopedCitizenDocId={activeCitizen.docId} />
           )}
           {tab === 'plots' && (
-            <PlotMapperView scopedCitizenDocId={activeCitizen.docId} readOnly />
+            <PlotMapperView scopedCitizenDocId={activeCitizen.docId} />
           )}
           {tab === 'passes' && (
-            <PassesPostpaidMembershipView scopedCitizenDocId={activeCitizen.docId} readOnly />
+            <PassesPostpaidMembershipView scopedCitizenDocId={activeCitizen.docId} />
           )}
           {tab === 'bank' && (
             <CivicBankView scopedCitizenDocId={activeCitizen.docId} readOnly />

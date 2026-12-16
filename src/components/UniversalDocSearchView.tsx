@@ -90,6 +90,7 @@ export function UniversalDocSearchView({
     bankAlerts,
     merchants,
     quickPayCodes,
+    paymentRequests,
     taxBills,
     scanLogs,
     operatorSession,
@@ -506,7 +507,16 @@ export function UniversalDocSearchView({
       for (const tx of bk.transactions || []) {
         if (!tx.txId) continue;
         const txPrefix = tx.txId.split('-')[0] || 'TXN';
-        if (txPrefix !== 'DP' && txPrefix !== 'WD' && txPrefix !== 'UP' && txPrefix !== 'CC') continue;
+        if (
+          txPrefix !== 'DP' &&
+          txPrefix !== 'WD' &&
+          txPrefix !== 'UP' &&
+          txPrefix !== 'CC' &&
+          txPrefix !== 'PN' &&
+          txPrefix !== 'PR'
+        ) {
+          continue;
+        }
         items.push({
           key: `btx:${bk.id}:${tx.id}`,
           docId: tx.txId,
@@ -518,6 +528,10 @@ export function UniversalDocSearchView({
               ? 'Bank Withdrawal Receipt'
               : txPrefix === 'CC'
               ? 'Credit Card Receipt'
+              : txPrefix === 'PN'
+              ? 'Payment Number Receipt'
+              : txPrefix === 'PR'
+              ? 'Priority Queue Fee Receipt'
               : 'Instant UPI Receipt',
           category: 'finance',
           title: `${tx.type} · ${owner ? owner.username : bk.citizenDocId || bk.docId}`,
@@ -938,6 +952,7 @@ export function UniversalDocSearchView({
     }
 
     for (const a of approvals) {
+      const hasPrio = Boolean(a.isPriority || (a.priorityFeeIon ?? 0) > 0);
       items.push({
         key: `apr:${a.id}`,
         docId: `APR-${a.targetDocId}`,
@@ -945,7 +960,7 @@ export function UniversalDocSearchView({
         typeLabel: `Approval (${a.docType})`,
         category: 'staff',
         title: a.summary,
-        subtitle: `Target ${a.targetDocId} · Citizen ${a.citizenDocId} · Requires ${a.requiredRank}`,
+        subtitle: `Target ${a.targetDocId} · Citizen ${a.citizenDocId} · Requires ${a.requiredRank}${hasPrio ? ` · PRIORITY +${a.priorityFeeIon ?? 0} ION` : ''}`,
         status: a.status,
         statusTone: a.status === 'Approved' ? 'emerald' : a.status === 'Declined' ? 'red' : 'amber',
         amountIon: a.amountIon,
@@ -963,6 +978,9 @@ export function UniversalDocSearchView({
           a.approvedByMark || '',
           a.status,
           a.requiredRank,
+          a.priorityTier || '',
+          a.payerCitizenDocId || '',
+          a.paymentChoice || '',
         ]
           .join(' ')
           .toLowerCase(),
@@ -971,6 +989,18 @@ export function UniversalDocSearchView({
           { label: 'Subject Citizen', value: a.citizenDocId, mono: true, jumpDocId: a.citizenDocId },
           { label: 'Required Authority', value: a.requiredRank },
           { label: 'Review Status', value: a.status },
+          {
+            label: 'Queue Priority',
+            value: hasPrio
+              ? `${a.priorityTier || 'Priority'} (+${a.priorityFeeIon ?? 0} ION)`
+              : 'Standard',
+          },
+          {
+            label: 'Payment Source',
+            value: a.paymentChoice
+              ? `${a.paymentChoice}${a.payerCardLast4 ? ` •••• ${a.payerCardLast4}` : ''}${a.payerCitizenDocId && a.payerCitizenDocId !== a.citizenDocId ? ` (Sponsor ${a.payerCitizenDocId})` : ''}`
+              : a.paymentMethod || '—',
+          },
           { label: 'Summary', value: a.summary },
         ],
       });
@@ -1057,6 +1087,62 @@ export function UniversalDocSearchView({
           { label: 'Owner Citizen', value: owner ? `${owner.username} (${qp.citizenDocId})` : qp.citizenDocId || '—', mono: true, jumpDocId: qp.citizenDocId },
           { label: 'Max Amount', value: `${(qp.maxAmountEmr ?? 0).toLocaleString()} EMR`, mono: true },
           { label: 'Status', value: qp.status || 'Active' },
+        ],
+      });
+    }
+
+    for (const pr of paymentRequests) {
+      const owner = citizens.find((c) => c.docId === pr.citizenDocId);
+      items.push({
+        key: `pn:${pr.id}`,
+        docId: pr.docId,
+        prefix: 'PN',
+        typeLabel: 'Payment Number & UPI QR',
+        category: 'finance',
+        title: `${pr.payeeName || owner?.username || pr.citizenDocId || 'Seller'} — ${(pr.amountEmr ?? 0).toLocaleString()} EMR`,
+        subtitle: `Pay # ${pr.paymentNumber || pr.docId} · To ${pr.payeeUpiId || pr.bankDocId || '—'}${pr.requestedFromUpiId ? ` · Requested from ${pr.requestedFromUpiId}` : ''} · ${pr.status || 'Pending'}`,
+        status: pr.status || 'Pending',
+        statusTone:
+          pr.status === 'Paid'
+            ? 'emerald'
+            : pr.status === 'Cancelled' || pr.status === 'Expired'
+            ? 'red'
+            : 'amber',
+        madeByMark: pr.madeByMark,
+        targetTab: 'bank',
+        deleteTarget: { mode: 'collection', subcollection: 'finance', id: pr.id },
+        searchTokens: [
+          pr.docId,
+          pr.paymentNumber || '',
+          pr.payeeName || '',
+          pr.payeeUpiId || '',
+          pr.merchantName || '',
+          pr.merchantDocId || '',
+          pr.paymentNote || '',
+          pr.requestedFromUpiId || '',
+          pr.requestedFromCitizenDocId || '',
+          pr.paidByCitizenDocId || '',
+          pr.paidTxId || '',
+          pr.citizenDocId || '',
+          owner?.username || '',
+          pr.bankDocId || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Payment Number', value: pr.paymentNumber || pr.docId, mono: true },
+          { label: 'Amount Requested', value: `${(pr.amountEmr ?? 0).toLocaleString()} EMR`, mono: true },
+          { label: 'Seller / Payee', value: `${pr.payeeName || '—'} (${pr.payeeUpiId || '—'})` },
+          { label: 'Receive Account', value: pr.bankDocId || '—', mono: true, jumpDocId: pr.bankDocId },
+          { label: 'Note / Reason', value: pr.paymentNote || '—' },
+          { label: 'Target Payer UPI / CZ', value: pr.requestedFromUpiId || pr.requestedFromCitizenDocId || 'Open / Anyone with Code', mono: true },
+          {
+            label: 'Settlement',
+            value:
+              pr.status === 'Paid'
+                ? `${pr.paidByName || pr.paidByCitizenDocId || 'Paid'} via ${pr.paidMethod || 'Online'}${pr.paidTxId ? ` (${pr.paidTxId})` : ''}`
+                : pr.status || 'Pending',
+          },
         ],
       });
     }
@@ -1202,6 +1288,7 @@ export function UniversalDocSearchView({
     bankAlerts,
     merchants,
     quickPayCodes,
+    paymentRequests,
     taxBills,
     scanLogs,
     buildings,
@@ -1323,7 +1410,7 @@ export function UniversalDocSearchView({
     { id: 'citizens', label: 'CZ / CR' },
     { id: 'passes', label: 'TR / HW / IC / PP / MB' },
     { id: 'plots', label: 'Plots (PL)' },
-    { id: 'finance', label: 'BK / CD / MR / QP / TX' },
+    { id: 'finance', label: 'BK / CD / MR / QP / PN / TX' },
     { id: 'staff', label: 'GO / WK / SH / APR' },
     { id: 'network', label: 'Network' },
   ];
@@ -1336,7 +1423,7 @@ export function UniversalDocSearchView({
             Universal Document ID Searcher &amp; Deleter
           </h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            Admin, Management &amp; City Office lookup across every official document ID (CZ, CR, PL, TR, HW, IC, PP, MB, BK, BR, CD, MR, QP, DP, WD, UP, TX, SC, GO, WK, SH, APR), UPI ID, staff mark, or citizen username.
+            Admin, Management &amp; City Office lookup across every official document ID (CZ, CR, PL, TR, HW, IC, PP, MB, BK, BR, CD, MR, QP, PN, DP, WD, UP, TX, SC, GO, WK, SH, APR), UPI ID, staff mark, or citizen username.
           </p>
         </div>
         {canUseUniversalDeleter && (

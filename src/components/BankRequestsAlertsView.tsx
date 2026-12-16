@@ -1241,6 +1241,8 @@ export function BankRequestsAlertsView({
                               ? 'FRAUD DISPUTE'
                               : alert.alertType === 'InterestPayout'
                               ? 'INTEREST CREDITED'
+                              : alert.alertType === 'PaymentRequest'
+                              ? 'PAYMENT REQUEST'
                               : 'CARD ACTIVITY'}
                           </span>
                           {!alert.read && (

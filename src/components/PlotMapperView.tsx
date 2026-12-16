@@ -2,10 +2,19 @@ import React, { useMemo, useState } from 'react';
 import { Grid3X3, KeyRound, MapPin, Plus, Trash2 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import { generateDocId, ionToEmr } from '../lib/currency';
+import {
+  executeFlexibleDebit,
+  FlexibleChargeSelection,
+  PRIORITY_PRESETS,
+  PriorityTierChoice,
+  validateFlexiblePaymentPlan,
+  verifyFlexiblePlanInline,
+} from '../lib/flexiblePayment';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
 import { Plot, PlotBlock } from '../types/civic';
 import { CitizenCodeInput } from './CitizenCodeInput';
 import { FindBar } from './FindBar';
+import { FlexiblePaymentSelector, PriorityTierPicker } from './FlexiblePaymentSelector';
 
 interface PlotMapperViewProps {
   scopedCitizenDocId?: string;
@@ -19,6 +28,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
     citizens,
     plots,
     bankAccounts,
+    bankCards,
     operatorSession,
     checkAgentCzAccess,
     upsertDoc,
@@ -81,8 +91,12 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
   const [minZ, setMinZ] = useState(20);
   const [maxZ, setMaxZ] = useState(22);
   const [defaultRateIon, setDefaultRateIon] = useState(25);
-  const [agentPaymentMethod, setAgentPaymentMethod] = useState<'Cash' | 'Online'>('Cash');
-  const [payerBankAccountId, setPayerBankAccountId] = useState('');
+  const [plotSelection, setPlotSelection] = useState<FlexibleChargeSelection>({
+    mode: operatorSession?.type === 'agent' ? 'cash' : 'own_bank',
+  });
+  const [plotPriorityTier, setPlotPriorityTier] = useState<PriorityTierChoice>('Standard');
+  const [plotCustomPriorityIon, setPlotCustomPriorityIon] = useState('100');
+  const [submitting, setSubmitting] = useState(false);
 
   // Add single custom block to selected plot
   const [singleX, setSingleX] = useState(0);
@@ -154,8 +168,17 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
     return { xMin: padXMin, xMax: padXMax, zMin: padZMin, zMax: padZMax, lookup };
   }, [plots, selectedY]);
 
+  const targetPlotCz = citizens.find((c) => c.docId === (scopedCitizenDocId || newCitizenDocId)) || null;
+  const estPlotTotalIon =
+    (Math.abs(maxX - minX) + 1) * (Math.abs(maxZ - minZ) + 1) * Math.max(0, defaultRateIon);
+  const effectivePlotPriorityIon =
+    plotPriorityTier === 'Custom'
+      ? Math.max(10, Math.round(Number(plotCustomPriorityIon) || 0))
+      : PRIORITY_PRESETS.find((p) => p.tier === plotPriorityTier)?.feeIon ?? 0;
+
   const handleCreatePlot = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const x1 = Math.min(minX, maxX);
     const x2 = Math.max(minX, maxX);
     const z1 = Math.min(minZ, maxZ);
@@ -166,7 +189,8 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
       return;
     }
     const targetCzId = scopedCitizenDocId || newCitizenDocId;
-    if (!newName.trim() || !targetCzId) {
+    const cz = citizens.find((c) => c.docId === targetCzId);
+    if (!newName.trim() || !targetCzId || !cz) {
       notify('Enter plot name and a valid Citizen CZ ID.', 'error');
       return;
     }
@@ -186,88 +210,139 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
     const id = `pl_${Date.now()}`;
 
     const isAgent = operatorSession?.type === 'agent';
-    const customerBanks = bankAccounts.filter(
-      (b) => b.citizenDocId === targetCzId && (b.status || 'Active') === 'Active'
-    );
-    const effectiveBank =
-      customerBanks.find((b) => b.id === payerBankAccountId) || customerBanks[0];
-    if (isAgent && agentPaymentMethod === 'Online' && totalIon > 0) {
-      const neededEmr = ionToEmr(totalIon, emrPerIon);
-      if (!effectiveBank || (effectiveBank.emeraldBalance ?? 0) < neededEmr) {
-        notify(`Customer Online Bank needs at least ${neededEmr} EMR for this plot claim.`, 'error');
+    const isInstant = Boolean(operatorSession?.instantApproval);
+    const priorityFee = !isInstant ? effectivePlotPriorityIon : 0;
+    const totalChargeIon = plotSelection.mode === 'cash' ? 0 : totalIon + priorityFee;
+
+    let planResult: ReturnType<typeof validateFlexiblePaymentPlan> | null = null;
+    if (!isInstant && totalChargeIon > 0) {
+      planResult = validateFlexiblePaymentPlan({
+        selection: plotSelection,
+        subjectCitizen: cz,
+        amountEmr: ionToEmr(totalChargeIon, emrPerIon),
+        amountIon: totalChargeIon,
+        citizens,
+        bankAccounts,
+        bankCards,
+        allowCash: Boolean(operatorSession),
+        allowMatVault: true,
+        skipLimitCheckForTaxOrBill: true,
+      });
+      if (!planResult.ok) {
+        notify(planResult.error || 'Select a valid payment method for this plot claim.', 'error');
+        return;
+      }
+      const ver = await verifyFlexiblePlanInline(
+        planResult,
+        plotSelection.enteredPin || '',
+        plotSelection.enteredExp || ''
+      );
+      if (!ver.ok) {
+        notify(ver.error || 'Payment verification failed.', 'error');
         return;
       }
     }
-    const isInstant = Boolean(operatorSession?.instantApproval);
-    const madeByMark = operatorSession?.officialMark || `SELF-${targetCzId}`;
-    const approvalStatus = isInstant ? 'Approved' : 'Pending_Gov_Worker';
-    const approvedByMark = isInstant
-      ? operatorSession!.officialMark
-      : 'Pending Gov Worker';
 
-    await upsertDoc(
-      'plots',
-      id,
-      {
-        docId,
-        citizenDocId: targetCzId,
-        areaCode: newAreaCode,
-        name: newName.trim(),
-        minX: x1,
-        maxX: x2,
-        minY: yLevel,
-        maxY: yLevel,
-        minZ: z1,
-        maxZ: z2,
-        defaultRateIon: Math.max(0, defaultRateIon),
-        blocks,
-        totalIon,
-        madeByMark,
-        approvedByMark,
-        approvalStatus,
-      },
-      true
-    );
+    setSubmitting(true);
+    try {
+      let debitTxId: string | undefined;
+      if (planResult && totalChargeIon > 0 && planResult.paymentChoice !== 'Cash') {
+        const res = await executeFlexibleDebit({
+          plan: planResult,
+          upsertDoc,
+          txPrefix: totalIon > 0 ? 'UP' : 'PR',
+          txType: totalIon > 0 ? 'TaxPayment' : 'PriorityFee',
+          counterparty: `Federal Land Registry (${docId})`,
+          note: `Plot claim "${newName.trim()}" (${docId})${priorityFee > 0 ? ` + ${priorityFee} ION Priority` : ''}`,
+        });
+        debitTxId = res.txId;
+      }
 
-    if (!isInstant) {
+      const madeByMark = operatorSession?.officialMark || `SELF-${targetCzId}`;
+      const approvalStatus = isInstant ? 'Approved' : 'Pending_Gov_Worker';
+      const approvedByMark = isInstant
+        ? operatorSession!.officialMark
+        : 'Pending Gov Worker';
+
       await upsertDoc(
-        'approvals',
-        `apr_${Date.now()}`,
+        'plots',
+        id,
         {
-          docType: 'PL',
-          targetCollection: 'plots',
-          targetDocKey: id,
-          targetDocId: docId,
-          summary: `Plot Claim "${newName.trim()}" in ${newAreaCode} (${blocks.length} blocks)`,
+          docId,
           citizenDocId: targetCzId,
-          amountIon: totalIon,
+          areaCode: newAreaCode,
+          name: newName.trim(),
+          minX: x1,
+          maxX: x2,
+          minY: yLevel,
+          maxY: yLevel,
+          minZ: z1,
+          maxZ: z2,
+          defaultRateIon: Math.max(0, defaultRateIon),
+          blocks,
+          totalIon,
           madeByMark,
-          isAgentSubmission: Boolean(isAgent),
-          shopId: operatorSession?.shopId,
-          ...(isAgent
-            ? {
-                paymentMethod: agentPaymentMethod,
-                payerBankAccountId:
-                  agentPaymentMethod === 'Online' ? effectiveBank?.id : undefined,
-              }
-            : {}),
-          requiredRank: 'Gov Worker',
-          status: 'Pending',
+          approvedByMark,
+          approvalStatus,
         },
         true
       );
-    }
 
-    setSelectedPlotId(id);
-    setSelectedY(yLevel);
-    setShowNew(false);
-    setNewName('');
-    notify(
-      isInstant
-        ? `Plot ${docId} registered (${blocks.length} blocks) — Instant Approval`
-        : `Plot ${docId} submitted to Gov Worker approval queue`,
-      'success'
-    );
+      if (!isInstant) {
+        const usedCash = plotSelection.mode === 'cash';
+        const isOnlineOrder = !usedCash;
+        await upsertDoc(
+          'approvals',
+          `apr_${Date.now()}`,
+          {
+            docType: 'PL',
+            targetCollection: 'plots',
+            targetDocKey: id,
+            targetDocId: docId,
+            summary: `Plot Claim "${newName.trim()}" in ${newAreaCode} (${blocks.length} blocks)`,
+            citizenDocId: targetCzId,
+            amountIon: totalIon,
+            madeByMark,
+            isAgentSubmission: Boolean(isAgent),
+            shopId: operatorSession?.shopId,
+            paymentMethod: usedCash ? 'Cash' : 'Online',
+            paymentChoice: planResult?.paymentChoice || (usedCash ? 'Cash' : 'BankAccount'),
+            payerCitizenDocId: planResult?.payerCitizen?.docId || targetCzId,
+            payerLabel: planResult?.payerLabel || cz.username,
+            payerBankAccountId: isOnlineOrder ? planResult?.payerBank?.id : undefined,
+            payerCardId: isOnlineOrder ? planResult?.payerCard?.id : undefined,
+            payerCardLast4: isOnlineOrder ? planResult?.payerCard?.cardLast4 : undefined,
+            paidOnSubmit: Boolean(isOnlineOrder && totalIon > 0 && debitTxId),
+            paymentTxId: debitTxId,
+            isPriority: priorityFee > 0,
+            priorityFeeIon: priorityFee,
+            priorityTier: priorityFee > 0 ? plotPriorityTier : undefined,
+            priorityPaidByCitizenDocId:
+              priorityFee > 0 ? planResult?.payerCitizen?.docId || targetCzId : undefined,
+            priorityPaymentMethod:
+              priorityFee > 0 ? planResult?.paymentChoice || 'Cash' : undefined,
+            priorityTxId: priorityFee > 0 ? debitTxId : undefined,
+            requiredRank: 'Gov Worker',
+            status: 'Pending',
+          },
+          true
+        );
+      }
+
+      setPlotSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+      setSelectedPlotId(id);
+      setSelectedY(yLevel);
+      setShowNew(false);
+      setNewName('');
+      notify(
+        isInstant
+          ? `Plot ${docId} registered (${blocks.length} blocks) — Instant Approval`
+          : `Plot ${docId} submitted to Gov Worker approval queue${priorityFee > 0 ? ` (Priority +${priorityFee} ION)` : ''}`,
+        'success'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleSaveBlockRate = async () => {
@@ -428,38 +503,32 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
             </div>
           </div>
 
-          {!scopedCitizenDocId && operatorSession?.type === 'agent' && (
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-slate-700">Agent Customer Payment Mode (5% Commission)</span>
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={agentPaymentMethod}
-                  onChange={(e) => setAgentPaymentMethod(e.target.value as 'Cash' | 'Online')}
-                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                >
-                  <option value="Cash">Cash (Collect at Shop)</option>
-                  <option value="Online">Online (Customer Bank → Gov)</option>
-                </select>
-                {agentPaymentMethod === 'Online' && (
-                  <select
-                    value={payerBankAccountId || bankAccounts.find((b) => b.citizenDocId === newCitizenDocId && (b.status || 'Active') === 'Active')?.id || ''}
-                    onChange={(e) => setPayerBankAccountId(e.target.value)}
-                    className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-                  >
-                    {bankAccounts.filter((b) => b.citizenDocId === newCitizenDocId && (b.status || 'Active') === 'Active').length === 0 ? (
-                      <option value="">No active customer bank</option>
-                    ) : (
-                      bankAccounts
-                        .filter((b) => b.citizenDocId === newCitizenDocId && (b.status || 'Active') === 'Active')
-                        .map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.docId} — {(b.emeraldBalance ?? 0).toLocaleString()} EMR
-                          </option>
-                        ))
-                    )}
-                  </select>
-                )}
-              </div>
+          {targetPlotCz && (
+            <div className="space-y-3">
+              <FlexiblePaymentSelector
+                subjectCitizen={targetPlotCz}
+                amountEmr={ionToEmr(estPlotTotalIon + effectivePlotPriorityIon, emrPerIon)}
+                amountIon={estPlotTotalIon + effectivePlotPriorityIon}
+                emrPerIon={emrPerIon}
+                selection={plotSelection}
+                onChange={setPlotSelection}
+                citizens={citizens}
+                bankAccounts={bankAccounts}
+                bankCards={bankCards}
+                allowCash={Boolean(operatorSession)}
+                allowMatVault={true}
+                requirePinInline={true}
+                title="Plot Claim Payment Method (Bank, Card, Someone Else, MAT, or Agent Cash)"
+              />
+              {!operatorSession?.instantApproval && (
+                <PriorityTierPicker
+                  tier={plotPriorityTier}
+                  customIon={plotCustomPriorityIon}
+                  emrPerIon={emrPerIon}
+                  onChangeTier={setPlotPriorityTier}
+                  onChangeCustomIon={setPlotCustomPriorityIon}
+                />
+              )}
             </div>
           )}
 
@@ -468,16 +537,16 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
               Blocks: {(Math.abs(maxX - minX) + 1) * (Math.abs(maxZ - minZ) + 1)} · Est. Total:{' '}
               <DualCurrencyDisplay
                 compact
-                ion={(Math.abs(maxX - minX) + 1) * (Math.abs(maxZ - minZ) + 1) * Math.max(0, defaultRateIon)}
+                ion={estPlotTotalIon}
                 emrPerIon={emrPerIon}
               />
             </div>
             <button
               type="submit"
-              disabled={!scopedCitizenDocId && (!newCitizenDocId || (operatorSession?.type === 'agent' && !newAgentAuthorized))}
+              disabled={submitting || (!scopedCitizenDocId && (!newCitizenDocId || (operatorSession?.type === 'agent' && !newAgentAuthorized)))}
               className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-40 transition-colors cursor-pointer"
             >
-              Register Plot Claim
+              {submitting ? 'Submitting...' : 'Register Plot Claim'}
             </button>
           </div>
         </form>
@@ -567,11 +636,11 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
           <span>Numbers inside cells show individual block rate (ION)</span>
           <span aria-hidden="true">·</span>
           <span>
-            {readOnly
+            {readOnly || scopedCitizenDocId
               ? 'Click any claimed cell to inspect its coordinates and valuation'
               : 'Click any claimed cell to inspect/edit its per-block rate'}
           </span>
-          {!readOnly && (
+          {!readOnly && !scopedCitizenDocId && (
             <>
               <span aria-hidden="true">·</span>
               <span>Click an empty cell to pre-fill single-block add coordinates</span>
@@ -710,7 +779,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
                       {selectedPlot.blocks[selectedBlockIdx].z})
                     </strong>
                   </div>
-                  {readOnly ? (
+                  {readOnly || scopedCitizenDocId ? (
                     <DualCurrencyDisplay
                       compact
                       ion={selectedPlot.blocks[selectedBlockIdx].rateIon}
@@ -739,7 +808,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
               )}
 
               {/* Add single individual coordinate block */}
-              {!readOnly && (
+              {!readOnly && !scopedCitizenDocId && (
                 <form
                   onSubmit={(e) => void handleAddSingleBlock(e)}
                   className="grid grid-cols-2 sm:grid-cols-5 gap-2 items-end"

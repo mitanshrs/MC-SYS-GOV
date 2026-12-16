@@ -18,8 +18,17 @@ import {
   isSpecialRootCityCitizen,
 } from '../lib/transit';
 import { generateDocId, ionToEmr } from '../lib/currency';
+import {
+  executeFlexibleDebit,
+  FlexibleChargeSelection,
+  PRIORITY_PRESETS,
+  PriorityTierChoice,
+  validateFlexiblePaymentPlan,
+  verifyFlexiblePlanInline,
+} from '../lib/flexiblePayment';
 import { DualCurrencyDisplay } from './ProvenanceFooter';
 import { CitizenCodeInput } from './CitizenCodeInput';
+import { FlexiblePaymentSelector, PriorityTierPicker } from './FlexiblePaymentSelector';
 
 export function RoutePlannerView({
   scopedCitizenDocId,
@@ -36,6 +45,7 @@ export function RoutePlannerView({
     railLines,
     highways,
     bankAccounts,
+    bankCards,
     operatorSession,
     upsertDoc,
     notify,
@@ -51,20 +61,19 @@ export function RoutePlannerView({
   const [selectedLaneCode, setSelectedLaneCode] = useState('STD');
   const [allowDigging, setAllowDigging] = useState(false);
   const [payCurrency, setPayCurrency] = useState<'EMR' | 'MAT'>('EMR');
-  const [agentPaymentMethod, setAgentPaymentMethod] = useState<'Cash' | 'Online'>('Cash');
-  const [payerBankAccountId, setPayerBankAccountId] = useState('');
+  const [paymentSelection, setPaymentSelection] = useState<FlexibleChargeSelection>({
+    mode: operatorSession?.type === 'agent' ? 'cash' : 'own_bank',
+  });
+  const [priorityTier, setPriorityTier] = useState<PriorityTierChoice>('Standard');
+  const [customPriorityIon, setCustomPriorityIon] = useState('100');
+  const [submitting, setSubmitting] = useState(false);
 
   const activeCzId = scopedCitizenDocId || citizenDocId;
   const selectedCitizen = citizens.find((c) => c.docId === activeCzId);
-  const customerBanks = useMemo(
-    () =>
-      bankAccounts.filter(
-        (b) => b.citizenDocId === selectedCitizen?.docId && (b.status || 'Active') === 'Active'
-      ),
-    [bankAccounts, selectedCitizen?.docId]
-  );
-  const effectivePayerBank =
-    customerBanks.find((b) => b.id === payerBankAccountId) || customerBanks[0] || null;
+  const effectivePriorityIon =
+    priorityTier === 'Custom'
+      ? Math.max(10, Math.round(Number(customPriorityIon) || 0))
+      : PRIORITY_PRESETS.find((p) => p.tier === priorityTier)?.feeIon ?? 0;
 
   const trainRoute = useMemo(
     () =>
@@ -110,6 +119,7 @@ export function RoutePlannerView({
     (Boolean(scopedCitizenDocId) || operatorSession?.type !== 'agent' || agentAuthorized);
 
   const issuePassFromRoute = async (mode: 'train' | 'highway') => {
+    if (submitting) return;
     if (!selectedCitizen) {
       notify('Type a valid Citizen CZ ID or exact MC username first.', 'error');
       return;
@@ -138,99 +148,174 @@ export function RoutePlannerView({
     const id = `ps_${Date.now()}`;
 
     const isAgent = operatorSession?.type === 'agent';
-    if (isAgent && agentPaymentMethod === 'Online' && totalIon > 0) {
-      const neededEmr = ionToEmr(totalIon, emrPerIon);
-      if (!effectivePayerBank || (effectivePayerBank.emeraldBalance ?? 0) < neededEmr) {
-        notify(
-          `Customer Online Bank needs at least ${neededEmr} EMR to charge this ticket online.`,
-          'error'
-        );
-        return;
-      }
-    }
-
     const isInstant = Boolean(
       operatorSession?.instantApproval &&
         (!includesIntercity || operatorSession.handlesIntercity)
     );
-    const requiredRank = includesIntercity ? 'Official Gov' : 'Gov Worker';
-    const madeByMark = operatorSession?.officialMark || `SELF-${selectedCitizen.docId}`;
-    const approvalStatus = isInstant
-      ? 'Approved'
-      : includesIntercity
-      ? 'Pending_Official_Gov'
-      : 'Pending_Gov_Worker';
-    const approvedByMark = isInstant
-      ? operatorSession!.officialMark
-      : `Pending ${requiredRank}`;
+    const priorityFee = !isInstant ? effectivePriorityIon : 0;
 
-    await upsertDoc(
-      'passes',
-      id,
-      {
-        kind: 'prepaid',
-        docId,
-        citizenDocId: selectedCitizen.docId,
-        citizenUsername: selectedCitizen.username,
-        mode,
-        includesIntercity,
-        tier: isTrain ? trainRoute.highestTier : highwayRoute.highway?.tier || 'Inter-City',
-        laneCode: isTrain ? undefined : highwayRoute.selectedLane.code,
-        laneName: isTrain ? undefined : highwayRoute.selectedLane.name,
-        laneSurchargeIon: isTrain ? undefined : highwayRoute.selectedLane.surchargeIon,
-        originAreaCode: originArea,
-        destinationAreaCode: destArea,
-        routeStops: isTrain ? trainRoute.visitedAreas : highwayRoute.visitedAreas,
-        coveredCheckpointCodes: isTrain
-          ? []
-          : highwayRoute.checkpoints.map((c) => c.code),
-        homeCityExemptCheckpoints: isTrain ? [] : highwayRoute.homeCityExemptCheckpoints,
-        coveredLineIds: isTrain ? trainRoute.coveredLineIds : [],
-        priceIon: totalIon,
-        paidCurrency: payCurrency,
-        status: isInstant ? 'Active' : 'Pending',
-        madeByMark,
-        approvedByMark,
-        approvalStatus,
-      },
-      true
-    );
+    const effectiveSelection: FlexibleChargeSelection =
+      payCurrency === 'MAT' &&
+      paymentSelection.mode !== 'cash' &&
+      paymentSelection.mode !== 'other_payer' &&
+      paymentSelection.mode !== 'own_card'
+        ? { ...paymentSelection, mode: 'mat_vault' }
+        : paymentSelection;
 
-    if (!isInstant) {
+    const totalChargeIon =
+      effectiveSelection.mode === 'cash' ? 0 : totalIon + priorityFee;
+
+    let planResult: ReturnType<typeof validateFlexiblePaymentPlan> | null = null;
+    if (!isInstant && totalChargeIon > 0) {
+      planResult = validateFlexiblePaymentPlan({
+        selection: effectiveSelection,
+        subjectCitizen: selectedCitizen,
+        amountEmr: ionToEmr(totalChargeIon, emrPerIon),
+        amountIon: totalChargeIon,
+        citizens,
+        bankAccounts,
+        bankCards,
+        allowCash: Boolean(operatorSession),
+        allowMatVault: true,
+        skipLimitCheckForTaxOrBill: true,
+      });
+
+      if (!planResult.ok) {
+        notify(planResult.error || 'Select a valid payment method.', 'error');
+        return;
+      }
+
+      const ver = await verifyFlexiblePlanInline(
+        planResult,
+        effectiveSelection.enteredPin || '',
+        effectiveSelection.enteredExp || ''
+      );
+      if (!ver.ok) {
+        notify(ver.error || 'Payment verification failed.', 'error');
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    try {
+      let debitTxId: string | undefined;
+      if (planResult && totalChargeIon > 0 && planResult.paymentChoice !== 'Cash') {
+        const res = await executeFlexibleDebit({
+          plan: planResult,
+          upsertDoc,
+          txPrefix: totalIon > 0 ? 'UP' : 'PR',
+          txType: totalIon > 0 ? 'PassPurchase' : 'PriorityFee',
+          counterparty: `Federal Transit (${docId})`,
+          note: `${isTrain ? 'Train' : 'Highway'} pass ${originArea}→${destArea}${priorityFee > 0 ? ` + ${priorityFee} ION Priority` : ''}`,
+        });
+        debitTxId = res.txId;
+      }
+
+      const requiredRank = includesIntercity ? 'Official Gov' : 'Gov Worker';
+      const madeByMark = operatorSession?.officialMark || `SELF-${selectedCitizen.docId}`;
+      const approvalStatus = isInstant
+        ? 'Approved'
+        : includesIntercity
+        ? 'Pending_Official_Gov'
+        : 'Pending_Gov_Worker';
+      const approvedByMark = isInstant
+        ? operatorSession!.officialMark
+        : `Pending ${requiredRank}`;
+
+      const paidCurrencyLabel =
+        planResult?.paymentChoice === 'CreditCard' ||
+        planResult?.paymentChoice === 'DebitCard' ||
+        planResult?.paymentChoice === 'OtherPayerCard'
+          ? `CARD •••• ${planResult.payerCard?.cardLast4 || ''}`
+          : effectiveSelection.mode === 'mat_vault' || payCurrency === 'MAT'
+            ? 'MAT'
+            : 'EMR';
+
       await upsertDoc(
-        'approvals',
-        `apr_${Date.now()}`,
+        'passes',
+        id,
         {
-          docType: prefix,
-          targetCollection: 'passes',
-          targetDocKey: id,
-          targetDocId: docId,
-          summary: `${isTrain ? 'Train' : `Highway (${highwayRoute.selectedLane.name})`} Pass ${originArea} → ${destArea} for ${selectedCitizen.username}`,
+          kind: 'prepaid',
+          docId,
           citizenDocId: selectedCitizen.docId,
-          amountIon: totalIon,
+          citizenUsername: selectedCitizen.username,
+          mode,
+          includesIntercity,
+          tier: isTrain ? trainRoute.highestTier : highwayRoute.highway?.tier || 'Inter-City',
+          laneCode: isTrain ? undefined : highwayRoute.selectedLane.code,
+          laneName: isTrain ? undefined : highwayRoute.selectedLane.name,
+          laneSurchargeIon: isTrain ? undefined : highwayRoute.selectedLane.surchargeIon,
+          originAreaCode: originArea,
+          destinationAreaCode: destArea,
+          routeStops: isTrain ? trainRoute.visitedAreas : highwayRoute.visitedAreas,
+          coveredCheckpointCodes: isTrain
+            ? []
+            : highwayRoute.checkpoints.map((c) => c.code),
+          homeCityExemptCheckpoints: isTrain ? [] : highwayRoute.homeCityExemptCheckpoints,
+          coveredLineIds: isTrain ? trainRoute.coveredLineIds : [],
+          priceIon: totalIon,
+          paidCurrency: paidCurrencyLabel,
+          status: isInstant ? 'Active' : 'Pending',
           madeByMark,
-          isAgentSubmission: Boolean(isAgent),
-          shopId: operatorSession?.shopId,
-          ...(isAgent
-            ? {
-                paymentMethod: agentPaymentMethod,
-                payerBankAccountId:
-                  agentPaymentMethod === 'Online' ? effectivePayerBank?.id : undefined,
-              }
-            : {}),
-          requiredRank,
-          status: 'Pending',
+          approvedByMark,
+          approvalStatus,
         },
         true
       );
-    }
 
-    notify(
-      isInstant
-        ? `Issued active pass ${docId} — Instant Approval`
-        : `Submitted ${docId} to ${requiredRank} approval queue`,
-      'success'
-    );
+      if (!isInstant) {
+        const usedCash = effectiveSelection.mode === 'cash';
+        const isOnlineOrder = !usedCash;
+        await upsertDoc(
+          'approvals',
+          `apr_${Date.now()}`,
+          {
+            docType: prefix,
+            targetCollection: 'passes',
+            targetDocKey: id,
+            targetDocId: docId,
+            summary: `${isTrain ? 'Train' : `Highway (${highwayRoute.selectedLane.name})`} Pass ${originArea} → ${destArea} for ${selectedCitizen.username}`,
+            citizenDocId: selectedCitizen.docId,
+            amountIon: totalIon,
+            madeByMark,
+            isAgentSubmission: Boolean(isAgent),
+            shopId: operatorSession?.shopId,
+            paymentMethod: usedCash ? 'Cash' : 'Online',
+            paymentChoice: planResult?.paymentChoice || (usedCash ? 'Cash' : 'BankAccount'),
+            payerCitizenDocId: planResult?.payerCitizen?.docId || selectedCitizen.docId,
+            payerLabel: planResult?.payerLabel || selectedCitizen.username,
+            payerBankAccountId: isOnlineOrder ? planResult?.payerBank?.id : undefined,
+            payerCardId: isOnlineOrder ? planResult?.payerCard?.id : undefined,
+            payerCardLast4: isOnlineOrder ? planResult?.payerCard?.cardLast4 : undefined,
+            paidOnSubmit: Boolean(isOnlineOrder && totalIon > 0 && debitTxId),
+            paymentTxId: debitTxId,
+            isPriority: priorityFee > 0,
+            priorityFeeIon: priorityFee,
+            priorityTier: priorityFee > 0 ? priorityTier : undefined,
+            priorityPaidByCitizenDocId:
+              priorityFee > 0
+                ? planResult?.payerCitizen?.docId || selectedCitizen.docId
+                : undefined,
+            priorityPaymentMethod:
+              priorityFee > 0 ? planResult?.paymentChoice || 'Cash' : undefined,
+            priorityTxId: priorityFee > 0 ? debitTxId : undefined,
+            requiredRank,
+            status: 'Pending',
+          },
+          true
+        );
+      }
+
+      setPaymentSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+      notify(
+        isInstant
+          ? `Issued active pass ${docId} — Instant Approval`
+          : `Submitted ${docId} to ${requiredRank} approval queue${priorityFee > 0 ? ` (Priority +${priorityFee} ION)` : ''}`,
+        'success'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -308,72 +393,48 @@ export function RoutePlannerView({
             onChange={(czId, _cz, authorized) => {
               setCitizenDocId(czId);
               setAgentAuthorized(authorized);
-              setPayerBankAccountId('');
             }}
             helperText="Enter the exact CZ ID or Minecraft username to check city entry bans and apply Home-City Free Final-Stop pricing."
           />
         )}
 
-        {!readOnly && !scopedCitizenDocId && operatorSession?.type === 'agent' && (
-          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-900">
-                Agent Customer Payment Mode (5% Commission applies on both)
-              </span>
-              <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setAgentPaymentMethod('Cash')}
-                  className={`px-3 py-1 rounded-md font-medium cursor-pointer ${
-                    agentPaymentMethod === 'Cash'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Cash (Collect at Shop)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAgentPaymentMethod('Online')}
-                  className={`px-3 py-1 rounded-md font-medium cursor-pointer ${
-                    agentPaymentMethod === 'Online'
-                      ? 'bg-blue-700 text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Online (Customer Bank → Gov)
-                </button>
-              </div>
-            </div>
-            {agentPaymentMethod === 'Cash' ? (
-              <p className="text-[11px] text-slate-600">
-                Collect cash directly from customer. Upon Gov approval, your shop owes this sale amount to Government and earns <strong>5% commission</strong> (settleable net or separately at Bank Cash or Online).
-              </p>
-            ) : (
-              <div className="space-y-1.5">
-                {customerBanks.length === 0 ? (
-                  <p className="text-[11px] text-red-700">
-                    Selected customer has no active Civic Bank account. Switch to Cash or ask customer to open a Bank Account.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={effectivePayerBank?.id || ''}
-                      onChange={(e) => setPayerBankAccountId(e.target.value)}
-                      className="flex-1 min-w-[220px] px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-                    >
-                      {customerBanks.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.docId} ({b.accountType || 'Savings'}) — {(b.emeraldBalance ?? 0).toLocaleString()} EMR
-                        </option>
-                      ))}
-                    </select>
-                    <span className="text-[11px] text-emerald-700 font-medium">
-                      Debited to Gov on approval · Agent earns 5% commission
-                    </span>
-                  </div>
-                )}
-              </div>
+        {!readOnly && selectedCitizen && (
+          <div className="space-y-3 pt-1">
+            <FlexiblePaymentSelector
+              subjectCitizen={selectedCitizen}
+              amountEmr={ionToEmr(
+                (trainRoute.found ? trainRoute.totalIon : highwayRoute.totalIon) +
+                  effectivePriorityIon,
+                emrPerIon
+              )}
+              amountIon={
+                (trainRoute.found ? trainRoute.totalIon : highwayRoute.totalIon) +
+                effectivePriorityIon
+              }
+              emrPerIon={emrPerIon}
+              selection={paymentSelection}
+              onChange={setPaymentSelection}
+              citizens={citizens}
+              bankAccounts={bankAccounts}
+              bankCards={bankCards}
+              allowCash={Boolean(operatorSession)}
+              allowMatVault={true}
+              requirePinInline={true}
+              title={
+                operatorSession?.type === 'agent'
+                  ? 'Agent & Customer Payment Choice (Cash, Bank, Card, or Someone Else)'
+                  : 'Payment Source (Your Bank, Your Debit/Credit Card, or Someone Else)'
+              }
+            />
+
+            {!operatorSession?.instantApproval && (
+              <PriorityTierPicker
+                tier={priorityTier}
+                customIon={customPriorityIon}
+                emrPerIon={emrPerIon}
+                onChangeTier={setPriorityTier}
+                onChangeCustomIon={setCustomPriorityIon}
+              />
             )}
           </div>
         )}

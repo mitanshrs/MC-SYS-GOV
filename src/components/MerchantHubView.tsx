@@ -10,6 +10,7 @@ import {
   Lock,
   Nfc,
   Plus,
+  QrCode,
   Receipt,
   ShieldCheck,
   Store,
@@ -21,6 +22,7 @@ import {
   formatMat,
   generateBankTxId,
   generateDocId,
+  generatePaymentNumber,
   ionToEmr,
 } from '../lib/currency';
 import { verifySecret } from '../lib/security';
@@ -37,6 +39,7 @@ import {
 } from '../lib/bankEconomics';
 import { FindBar } from './FindBar';
 import { CitizenCodeInput } from './CitizenCodeInput';
+import { DynamicUpiQrCard, formatPaymentNumberDisplay } from './DynamicUpiQrCard';
 
 const BUSINESS_CATEGORIES = [
   'Retail',
@@ -91,6 +94,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
     bankCards,
     merchants,
     quickPayCodes,
+    paymentRequests,
     taxBills,
     operatorSession,
     isRegistryOwner,
@@ -110,7 +114,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
 
   const [selectedMerchantId, setSelectedMerchantId] = useState<string>('');
   const [showRegisterForm, setShowRegisterForm] = useState<boolean>(false);
-  const [posMode, setPosMode] = useState<'quickpay' | 'card'>('quickpay');
+  const [posMode, setPosMode] = useState<'quickpay' | 'card' | 'paynum'>('quickpay');
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState<PosReceipt | null>(null);
 
@@ -146,6 +150,11 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
 
   // Shared POS tick-box: Charge card payment tax to customer vs merchant absorbs it
   const [chargeCardPaymentTax, setChargeCardPaymentTax] = useState(false);
+
+  // POS Payment Number & Dynamic UPI Request State
+  const [pnAmount, setPnAmount] = useState('');
+  const [pnNote, setPnNote] = useState('');
+  const [pnTargetUpi, setPnTargetUpi] = useState('');
 
   // Extra Business Account / UPI State
   const [showAddBizBank, setShowAddBizBank] = useState(false);
@@ -346,6 +355,57 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       !cardExceedsFullLimit
   );
 
+  // Merchant Payment Numbers (dynamic QR / request links)
+  const merchantPaymentRequests = useMemo(() => {
+    if (!activeMerchant) return [];
+    return paymentRequests.filter(
+      (r) =>
+        r.merchantId === activeMerchant.id ||
+        r.merchantDocId === activeMerchant.docId ||
+        r.bankAccountId === activeMerchant.bankAccountId
+    );
+  }, [paymentRequests, activeMerchant]);
+
+  const resolvedPnTarget = useMemo(() => {
+    const raw = pnTargetUpi.trim().toLowerCase();
+    if (!raw) return null;
+    const bankByUpi = bankAccounts.find(
+      (b) =>
+        (b.status || 'Active') === 'Active' &&
+        (b.upiIds || []).some((u) => u.toLowerCase() === raw)
+    );
+    if (bankByUpi) {
+      const cz = citizens.find((c) => c.docId === bankByUpi.citizenDocId) || null;
+      return {
+        citizen: cz,
+        bank: bankByUpi,
+        upiId: (bankByUpi.upiIds || []).find((u) => u.toLowerCase() === raw) || raw,
+      };
+    }
+    const cz = citizens.find(
+      (c) => c.docId.toLowerCase() === raw || c.username.toLowerCase() === raw
+    );
+    if (cz) {
+      const defBank =
+        bankAccounts.find(
+          (b) =>
+            b.citizenDocId === cz.docId &&
+            (b.status || 'Active') === 'Active' &&
+            b.isDefaultUsernameReceive
+        ) ||
+        bankAccounts.find(
+          (b) => b.citizenDocId === cz.docId && (b.status || 'Active') === 'Active'
+        ) ||
+        null;
+      return {
+        citizen: cz,
+        bank: defBank,
+        upiId: defBank?.upiIds?.[0] || `${cz.username.toLowerCase()}@civicpay`,
+      };
+    }
+    return null;
+  }, [pnTargetUpi, bankAccounts, citizens]);
+
   // Sales History across merchant business bank account(s)
   const merchantSalesHistory = useMemo(() => {
     if (!merchantPrimaryBank) return [];
@@ -354,6 +414,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
         tx.type === 'MerchantSale' ||
         tx.type === 'UPIPayment' ||
         tx.type === 'QuickPay' ||
+        tx.type === 'PaymentRequest' ||
         tx.type === 'TaxPayment'
     );
     return list;
@@ -1317,6 +1378,125 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
   };
 
   // ---------------------------------------------------------------------------
+  // 4b. Generate Payment Number & Dynamic UPI Payment Request (Seller POS)
+  // ---------------------------------------------------------------------------
+  const handleCreatePaymentNumber = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeMerchant || !merchantPrimaryBank || busy) return;
+    const amt = Number(Number(pnAmount).toFixed(2));
+    if (!Number.isFinite(amt) || amt <= 0) {
+      notify('Enter a valid EMR amount greater than 0.', 'error');
+      return;
+    }
+
+    const noteClean = pnNote.trim();
+    const targetInput = pnTargetUpi.trim();
+    const requestedFromUpiId = resolvedPnTarget
+      ? resolvedPnTarget.upiId
+      : targetInput || undefined;
+    const requestedFromCitizenDocId = resolvedPnTarget?.citizen?.docId;
+
+    const paymentNumber = generatePaymentNumber();
+    const docId = `PN-${paymentNumber}`;
+    const recordId = `pn_${paymentNumber}_${Date.now()}`;
+    const actorMark = operatorSession
+      ? operatorSession.officialMark
+      : `MR:${activeMerchant.docId}`;
+
+    setBusy(true);
+    try {
+      await upsertDoc(
+        'finance',
+        recordId,
+        {
+          kind: 'payment_request',
+          docId: docId.slice(0, 40),
+          paymentNumber,
+          citizenDocId: (activeMerchant.citizenDocId || '').slice(0, 40),
+          bankAccountId: merchantPrimaryBank.id.slice(0, 128),
+          bankDocId: merchantPrimaryBank.docId.slice(0, 40),
+          branchCode: (merchantPrimaryBank.branchCode || activeMerchant.branchCode || 'BR-MAIN').slice(0, 32),
+          merchantId: activeMerchant.id.slice(0, 128),
+          merchantDocId: activeMerchant.docId.slice(0, 40),
+          merchantName: (activeMerchant.businessName || activeMerchant.docId).slice(0, 100),
+          payeeName: (activeMerchant.businessName || activeMerchant.docId).slice(0, 100),
+          payeeUpiId: (activeMerchant.businessUpiId || merchantPrimaryBank.upiIds?.[0] || '').slice(0, 80),
+          amountEmr: amt,
+          paymentNote: noteClean.slice(0, 200),
+          ...(requestedFromUpiId
+            ? { requestedFromUpiId: requestedFromUpiId.slice(0, 80) }
+            : {}),
+          ...(requestedFromCitizenDocId
+            ? { requestedFromCitizenDocId: requestedFromCitizenDocId.slice(0, 40) }
+            : {}),
+          status: 'Pending',
+          madeByMark: actorMark.slice(0, 80),
+        },
+        true
+      );
+
+      if (resolvedPnTarget?.bank && resolvedPnTarget.citizen) {
+        try {
+          const alrDocId = generateDocId('ALR', resolvedPnTarget.bank.branchCode || 'BNK');
+          await upsertDoc(
+            'finance',
+            `alr_${alrDocId.toLowerCase()}`,
+            {
+              kind: 'bank_alert',
+              docId: alrDocId.slice(0, 40),
+              citizenDocId: resolvedPnTarget.citizen.docId.slice(0, 40),
+              bankAccountId: resolvedPnTarget.bank.id.slice(0, 128),
+              bankDocId: resolvedPnTarget.bank.docId.slice(0, 40),
+              branchCode: (resolvedPnTarget.bank.branchCode || 'BR-MAIN').slice(0, 32),
+              alertType: 'PaymentRequest',
+              severity: 'warning',
+              title: `Payment Request ${formatPaymentNumberDisplay(paymentNumber)} (${amt.toLocaleString()} EMR)`,
+              message: `${activeMerchant.businessName} requested ${amt.toLocaleString()} EMR${noteClean ? ` for "${noteClean}"` : ''}. Pay with Payment # ${paymentNumber} in Civic Bank Pay.`,
+              amountEmr: amt,
+              read: false,
+              status: 'Active',
+              madeByMark: actorMark.slice(0, 80),
+            },
+            true
+          );
+        } catch {
+          // Do not fail request creation if alert emission fails
+        }
+      }
+
+      setPnAmount('');
+      setPnNote('');
+      setPnTargetUpi('');
+      notify(
+        requestedFromUpiId
+          ? `Payment # ${formatPaymentNumberDisplay(paymentNumber)} (${amt} EMR) sent to ${requestedFromUpiId}!`
+          : `Payment # ${formatPaymentNumberDisplay(paymentNumber)} (${amt} EMR) generated!`,
+        'success'
+      );
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Failed to create Payment Number.',
+        'error'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCancelPaymentNumber = async (req: FinanceRecord) => {
+    if (busy || req.status !== 'Pending') return;
+    setBusy(true);
+    try {
+      await upsertDoc('finance', req.id, { status: 'Cancelled' });
+      notify(`Cancelled Payment # ${formatPaymentNumberDisplay(req.paymentNumber || req.docId)}.`, 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not cancel Payment Number.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ---------------------------------------------------------------------------
   // 5. Business Tax Remittance & Gov Business Tax Assessment
   // ---------------------------------------------------------------------------
   const unremittedSalesTaxEmr = activeMerchant
@@ -1923,7 +2103,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                     </p>
                   </div>
 
-                  <div className="inline-grid grid-cols-2 bg-slate-100 rounded-xl p-1 gap-1 self-start sm:self-auto w-full sm:w-auto">
+                  <div className="inline-grid grid-cols-3 bg-slate-100 rounded-xl p-1 gap-1 self-start sm:self-auto w-full sm:w-auto">
                     <button
                       type="button"
                       onClick={() => setPosMode('quickpay')}
@@ -1947,6 +2127,18 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                     >
                       <CreditCard className="w-3.5 h-3.5" />
                       <span>Charge Card</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPosMode('paynum')}
+                      className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                        posMode === 'paynum'
+                          ? 'bg-emerald-700 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                      <span>Pay # / QR</span>
                     </button>
                   </div>
                 </div>
@@ -2400,6 +2592,146 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                       </span>
                     </p>
                   </form>
+                )}
+
+                {/* POS Mode C: Payment Number & Dynamic UPI Request QR */}
+                {posMode === 'paynum' && (
+                  <div className="space-y-5">
+                    <form onSubmit={(e) => void handleCreatePaymentNumber(e)} className="space-y-4">
+                      <div className="space-y-2">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Invoice / Request Amount (EMR)
+                        </label>
+                        <div className="relative">
+                          <input
+                            type="number"
+                            min="0.01"
+                            step="any"
+                            required
+                            inputMode="decimal"
+                            value={pnAmount}
+                            onChange={(e) => setPnAmount(e.target.value)}
+                            placeholder="0"
+                            className="w-full min-h-[54px] pl-4 pr-16 py-2.5 text-2xl font-bold font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-emerald-700"
+                          />
+                          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-mono font-bold text-slate-500">
+                            EMR
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {QUICK_POS_AMOUNTS.map((inc) => (
+                            <button
+                              key={inc}
+                              type="button"
+                              onClick={() =>
+                                setPnAmount(
+                                  String(Number(((Number(pnAmount) || 0) + inc).toFixed(2)))
+                                )
+                              }
+                              className="min-h-[36px] px-3 py-1 text-xs font-mono font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                            >
+                              +{inc}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-semibold text-slate-700">
+                            Seller Note / Description
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={160}
+                            value={pnNote}
+                            onChange={(e) => setPnNote(e.target.value)}
+                            placeholder="e.g. Netherite Pickaxe + Delivery..."
+                            className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-emerald-700"
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-semibold text-slate-700">
+                            Send to Buyer UPI ID <span className="font-normal text-slate-400">(optional)</span>
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={80}
+                            value={pnTargetUpi}
+                            onChange={(e) => setPnTargetUpi(e.target.value)}
+                            placeholder="buyer@civicpay or MC username / CZ..."
+                            className="w-full min-h-[44px] px-3.5 py-2 text-sm font-mono bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-emerald-700"
+                          />
+                        </div>
+                      </div>
+
+                      {pnTargetUpi.trim() && (
+                        <div
+                          className={`rounded-xl px-3.5 py-2 text-xs border ${
+                            resolvedPnTarget?.citizen
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                              : 'bg-slate-50 border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {resolvedPnTarget?.citizen ? (
+                            <span>
+                              Dynamic UPI Request will push live to{' '}
+                              <strong>{resolvedPnTarget.citizen.username}</strong> (
+                              {resolvedPnTarget.citizen.docId}) · UPI{' '}
+                              <span className="font-mono">{resolvedPnTarget.upiId}</span>
+                            </span>
+                          ) : (
+                            <span>
+                              Request tagged for <span className="font-mono">{pnTargetUpi.trim()}</span> — anyone with the Payment Number can also pay it.
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={busy || !(Number(pnAmount) > 0)}
+                        className="w-full min-h-[48px] px-5 py-3 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <QrCode className="w-4 h-4" />
+                        <span>
+                          {busy
+                            ? 'Generating...'
+                            : Number(pnAmount) > 0
+                              ? `Generate Payment # & Dynamic QR (${Number(pnAmount).toLocaleString()} EMR)`
+                              : 'Generate Payment Number'}
+                        </span>
+                      </button>
+                    </form>
+
+                    {/* Active & Recent Payment Numbers with Dynamic QR */}
+                    {merchantPaymentRequests.length > 0 && (
+                      <div className="space-y-3 pt-4 border-t border-slate-100">
+                        <div className="flex items-center justify-between">
+                          <p className="text-xs font-bold text-slate-900">
+                            Generated Payment Numbers ({merchantPaymentRequests.length})
+                          </p>
+                          <span className="text-[11px] text-slate-500">
+                            Share code or scan QR in Civic Bank Pay
+                          </span>
+                        </div>
+                        <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">
+                          {merchantPaymentRequests.slice(0, 8).map((pr) => (
+                            <DynamicUpiQrCard
+                              key={pr.id}
+                              request={pr}
+                              onCopy={(val, label) => handleCopy(val, label)}
+                              onCancel={
+                                pr.status === 'Pending'
+                                  ? () => void handleCancelPaymentNumber(pr)
+                                  : undefined
+                              }
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 

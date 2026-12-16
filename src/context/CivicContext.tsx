@@ -290,6 +290,7 @@ export interface CivicContextValue {
   bankAlerts: FinanceRecord[];
   merchants: FinanceRecord[];
   quickPayCodes: FinanceRecord[];
+  paymentRequests: FinanceRecord[];
   taxBills: FinanceRecord[];
   scanLogs: FinanceRecord[];
 
@@ -1407,25 +1408,82 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     async (req: ApprovalRequest, approverMark: string, note = 'Approved via Government Queue') => {
       try {
         const emrPerIon = registry?.emrPerIon ?? 1;
-        const isOnlineOrder = Boolean(req.isAgentSubmission && req.paymentMethod === 'Online' && req.amountIon > 0);
+        const isOnlineOrder = Boolean(
+          req.isAgentSubmission &&
+            req.paymentMethod === 'Online' &&
+            req.amountIon > 0 &&
+            !req.paidOnSubmit
+        );
         const neededEmr = isOnlineOrder ? ionToEmr(req.amountIon, emrPerIon) : 0;
 
         let payerBank: FinanceRecord | undefined;
+        let payerCard: FinanceRecord | undefined;
         if (isOnlineOrder) {
-          const citizenBanks = finance.filter(
-            (f) => f.kind === 'bank' && f.citizenDocId === req.citizenDocId && (f.status || 'Active') === 'Active'
-          );
-          payerBank =
-            citizenBanks.find((b) => b.id === req.payerBankAccountId) ||
-            citizenBanks.find((b) => (b.emeraldBalance ?? 0) >= neededEmr) ||
-            citizenBanks[0];
-
-          if (!payerBank || (payerBank.emeraldBalance ?? 0) < neededEmr) {
-            notify(
-              `Cannot approve ${req.targetDocId}: customer online bank account needs at least ${neededEmr} EMR.`,
-              'error'
+          if (req.payerCardId) {
+            payerCard = finance.find(
+              (f) => f.kind === 'card' && f.id === req.payerCardId && f.status === 'Active'
             );
-            return;
+            if (!payerCard) {
+              notify(`Cannot approve ${req.targetDocId}: selected payment card is unavailable or inactive.`, 'error');
+              return;
+            }
+            if (payerCard.cardType === 'Credit') {
+              const availCredit = Math.max(
+                0,
+                (payerCard.creditLimitEmr ?? 5000) - (payerCard.creditUsedEmr ?? 0)
+              );
+              if (availCredit < neededEmr) {
+                notify(
+                  `Cannot approve ${req.targetDocId}: card needs ${neededEmr} EMR available credit (${availCredit} EMR left).`,
+                  'error'
+                );
+                return;
+              }
+              payerBank = finance.find(
+                (f) => f.kind === 'bank' && f.id === payerCard!.bankAccountId
+              );
+            } else {
+              payerBank = finance.find(
+                (f) =>
+                  f.kind === 'bank' &&
+                  (f.id === payerCard!.bankAccountId || f.docId === payerCard!.bankDocId) &&
+                  (f.status || 'Active') === 'Active'
+              );
+              if (!payerBank || (payerBank.emeraldBalance ?? 0) < neededEmr) {
+                notify(
+                  `Cannot approve ${req.targetDocId}: Debit card bank account needs at least ${neededEmr} EMR.`,
+                  'error'
+                );
+                return;
+              }
+            }
+          } else {
+            const payerCz = req.payerCitizenDocId || req.citizenDocId;
+            const citizenBanks = finance.filter(
+              (f) =>
+                f.kind === 'bank' &&
+                f.citizenDocId === payerCz &&
+                (f.status || 'Active') === 'Active'
+            );
+            payerBank =
+              (req.payerBankAccountId
+                ? finance.find(
+                    (f) =>
+                      f.kind === 'bank' &&
+                      f.id === req.payerBankAccountId &&
+                      (f.status || 'Active') === 'Active'
+                  )
+                : undefined) ||
+              citizenBanks.find((b) => (b.emeraldBalance ?? 0) >= neededEmr) ||
+              citizenBanks[0];
+
+            if (!payerBank || (payerBank.emeraldBalance ?? 0) < neededEmr) {
+              notify(
+                `Cannot approve ${req.targetDocId}: payer online bank account needs at least ${neededEmr} EMR.`,
+                'error'
+              );
+              return;
+            }
           }
         }
 
@@ -1435,7 +1493,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           status: 'Approved',
           approvedByMark: approverMark,
           reviewNote: note,
-          ...(isOnlineOrder ? { paidViaOnline: true } : {}),
+          ...(isOnlineOrder || req.paidOnSubmit ? { paidViaOnline: true } : {}),
           updatedAt: serverTimestamp(),
         });
 
@@ -1456,26 +1514,66 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         }
         batch.update(targetRef, targetPatch);
 
-        if (isOnlineOrder && payerBank) {
+        if (isOnlineOrder) {
           const nowIso = new Date().toISOString();
-          const txEntry = {
-            id: `tx_agt_${Date.now()}`,
-            txId: `AGT-${Date.now().toString().slice(-6)}`,
-            timestamp: nowIso.slice(0, 16).replace('T', ' '),
-            type: req.docType === 'PL' ? ('TaxPayment' as const) : ('PassPurchase' as const),
-            amountEmr: -neededEmr,
-            amountIon: -req.amountIon,
-            counterparty: 'Government Treasury (Online Agent Order)',
-            tellerMark: req.madeByMark,
-            paymentMethod: 'UPI' as const,
-            note: `Paid ${req.targetDocId} online (${neededEmr} EMR) via Agent ${req.madeByMark} directly to Government`,
-          };
-          batch.update(doc(db, 'registries', REGISTRY_ID, 'finance', payerBank.id), {
-            emeraldBalance: Number(((payerBank.emeraldBalance ?? 0) - neededEmr).toFixed(2)),
-            lastMovementAt: nowIso,
-            transactions: [txEntry, ...(payerBank.transactions || [])].slice(0, 80),
-            updatedAt: serverTimestamp(),
-          });
+          const sponsorNote =
+            req.payerCitizenDocId && req.payerCitizenDocId !== req.citizenDocId
+              ? ` on behalf of ${req.citizenDocId}`
+              : '';
+
+          if (payerCard && payerCard.cardType === 'Credit') {
+            batch.update(doc(db, 'registries', REGISTRY_ID, 'finance', payerCard.id), {
+              creditUsedEmr: Number(((payerCard.creditUsedEmr ?? 0) + neededEmr).toFixed(2)),
+              updatedAt: serverTimestamp(),
+            });
+            if (payerBank) {
+              const txEntry = {
+                id: `tx_agt_${Date.now()}`,
+                txId: `CC-${Date.now().toString().slice(-6)}`,
+                timestamp: nowIso.slice(0, 16).replace('T', ' '),
+                type: req.docType === 'PL' ? ('TaxPayment' as const) : ('PassPurchase' as const),
+                amountEmr: -neededEmr,
+                amountIon: -req.amountIon,
+                counterparty: `Government Treasury${sponsorNote}`,
+                cardId: payerCard.id,
+                cardLast4: payerCard.cardLast4,
+                cardNetwork: payerCard.cardNetwork,
+                tellerMark: req.madeByMark,
+                paymentMethod: 'CreditSpend' as const,
+                note: `Paid ${req.targetDocId}${sponsorNote} (${neededEmr} EMR) via ${payerCard.cardNetwork} Credit •••• ${payerCard.cardLast4}`,
+              };
+              batch.update(doc(db, 'registries', REGISTRY_ID, 'finance', payerBank.id), {
+                transactions: [txEntry, ...(payerBank.transactions || [])].slice(0, 80),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          } else if (payerBank) {
+            const txEntry = {
+              id: `tx_agt_${Date.now()}`,
+              txId: `AGT-${Date.now().toString().slice(-6)}`,
+              timestamp: nowIso.slice(0, 16).replace('T', ' '),
+              type: req.docType === 'PL' ? ('TaxPayment' as const) : ('PassPurchase' as const),
+              amountEmr: -neededEmr,
+              amountIon: -req.amountIon,
+              counterparty: `Government Treasury (Online Order${sponsorNote})`,
+              ...(payerCard
+                ? {
+                    cardId: payerCard.id,
+                    cardLast4: payerCard.cardLast4,
+                    cardNetwork: payerCard.cardNetwork,
+                  }
+                : {}),
+              tellerMark: req.madeByMark,
+              paymentMethod: payerCard ? ('CardPOS' as const) : ('UPI' as const),
+              note: `Paid ${req.targetDocId}${sponsorNote} online (${neededEmr} EMR) via ${req.madeByMark} directly to Government`,
+            };
+            batch.update(doc(db, 'registries', REGISTRY_ID, 'finance', payerBank.id), {
+              emeraldBalance: Number(((payerBank.emeraldBalance ?? 0) - neededEmr).toFixed(2)),
+              lastMovementAt: nowIso,
+              transactions: [txEntry, ...(payerBank.transactions || [])].slice(0, 80),
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
 
         // Credit 5% seller commission & track cash collected vs online direct-to-gov sales
@@ -1489,7 +1587,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
               commissionEarnedIon: (shop.commissionEarnedIon ?? 0) + commissionIon,
               updatedAt: serverTimestamp(),
             };
-            if (isOnlineOrder) {
+            if (req.paymentMethod === 'Online' || req.paidOnSubmit) {
               shopPatch.onlineSalesIon = (shop.onlineSalesIon ?? 0) + req.amountIon;
             } else {
               shopPatch.cashCollectedIon = (shop.cashCollectedIon ?? 0) + req.amountIon;
@@ -1510,6 +1608,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const declineRequest = useCallback(
     async (req: ApprovalRequest, approverMark: string, note: string) => {
       try {
+        const emrPerIon = registry?.emrPerIon ?? 1;
         const batch = writeBatch(db);
         batch.update(doc(db, 'registries', REGISTRY_ID, 'approvals', req.id), {
           status: 'Declined',
@@ -1532,13 +1631,84 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           targetPatch
         );
 
+        // Refund base order amount if already paid upfront on submit
+        if (req.paidOnSubmit && req.amountIon > 0 && req.paymentChoice !== 'Cash') {
+          const refundEmr = ionToEmr(req.amountIon, emrPerIon);
+          const nowIso = new Date().toISOString();
+          const refundCard = req.payerCardId
+            ? finance.find((f) => f.kind === 'card' && f.id === req.payerCardId)
+            : undefined;
+          const refundBank =
+            (req.payerBankAccountId
+              ? finance.find((f) => f.kind === 'bank' && f.id === req.payerBankAccountId)
+              : undefined) ||
+            (refundCard
+              ? finance.find(
+                  (f) =>
+                    f.kind === 'bank' &&
+                    (f.id === refundCard.bankAccountId || f.docId === refundCard.bankDocId)
+                )
+              : undefined);
+
+          if (refundCard && refundCard.cardType === 'Credit') {
+            batch.update(doc(db, 'registries', REGISTRY_ID, 'finance', refundCard.id), {
+              creditUsedEmr: Number(
+                Math.max(0, (refundCard.creditUsedEmr ?? 0) - refundEmr).toFixed(2)
+              ),
+              updatedAt: serverTimestamp(),
+            });
+            if (refundBank) {
+              const rfTx = {
+                id: `tx_rf_${Date.now()}`,
+                txId: `RF-${Date.now().toString().slice(-6)}`,
+                timestamp: nowIso.slice(0, 16).replace('T', ' '),
+                type: 'Refund' as const,
+                amountEmr: refundEmr,
+                counterparty: `Government Treasury (${req.targetDocId})`,
+                cardId: refundCard.id,
+                cardLast4: refundCard.cardLast4,
+                cardNetwork: refundCard.cardNetwork,
+                tellerMark: approverMark,
+                note: `Refund for declined submission ${req.targetDocId} (credited back to ${refundCard.cardNetwork} Credit •••• ${refundCard.cardLast4})`,
+              };
+              batch.update(doc(db, 'registries', REGISTRY_ID, 'finance', refundBank.id), {
+                transactions: [rfTx, ...(refundBank.transactions || [])].slice(0, 80),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          } else if (refundBank) {
+            const isMatRefund = req.paymentChoice === 'MATVault';
+            const rfTx = {
+              id: `tx_rf_${Date.now()}`,
+              txId: `RF-${Date.now().toString().slice(-6)}`,
+              timestamp: nowIso.slice(0, 16).replace('T', ' '),
+              type: 'Refund' as const,
+              ...(isMatRefund ? { amountIon: req.amountIon } : { amountEmr: refundEmr }),
+              counterparty: `Government Treasury (${req.targetDocId})`,
+              tellerMark: approverMark,
+              note: `Refund for declined submission ${req.targetDocId}${req.paymentTxId ? ` (orig ${req.paymentTxId})` : ''}`,
+            };
+            batch.update(doc(db, 'registries', REGISTRY_ID, 'finance', refundBank.id), {
+              ...(isMatRefund
+                ? { matVaultIon: (refundBank.matVaultIon ?? 0) + req.amountIon }
+                : {
+                    emeraldBalance: Number(
+                      ((refundBank.emeraldBalance ?? 0) + refundEmr).toFixed(2)
+                    ),
+                  }),
+              transactions: [rfTx, ...(refundBank.transactions || [])].slice(0, 80),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
         await batch.commit();
         notify(`Declined ${req.targetDocId}`, 'info');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `registries/${REGISTRY_ID}/approvals/${req.id}`);
       }
     },
-    [notify]
+    [finance, registry?.emrPerIon, notify]
   );
 
   const exportRegistryJson = useCallback(() => {
@@ -1622,6 +1792,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const bankAlerts = finance.filter((f) => f.kind === 'bank_alert');
   const merchants = finance.filter((f) => f.kind === 'merchant');
   const quickPayCodes = finance.filter((f) => f.kind === 'quick_pay');
+  const paymentRequests = finance.filter((f) => f.kind === 'payment_request');
   const taxBills = finance.filter((f) => f.kind === 'tax');
   const scanLogs = finance.filter((f) => f.kind === 'scan');
 
@@ -1678,6 +1849,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         bankAlerts,
         merchants,
         quickPayCodes,
+        paymentRequests,
         taxBills,
         scanLogs,
         seedStarterWorld,
