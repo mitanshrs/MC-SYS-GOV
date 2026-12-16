@@ -1,12 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarClock, CreditCard, Ticket, Wallet } from 'lucide-react';
+import { CalendarClock, CreditCard, DoorOpen, Ticket, Wallet } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import {
   calculateMembershipQuote,
+  clampScanField,
   DEFAULT_HIGHWAY_LANES,
   findHighwayRoute,
   findTrainRoute,
+  formatCheckpointGateLabel,
+  getCheckpointGateStatus,
   getHighwayLanes,
+  verifyAtCheckpoint,
 } from '../lib/transit';
 import { generateDocId, ionToEmr } from '../lib/currency';
 import {
@@ -39,6 +43,7 @@ export function PassesPostpaidMembershipView({
     railLines,
     highways,
     passes,
+    scanLogs,
     bankAccounts,
     bankCards,
     operatorSession,
@@ -50,8 +55,14 @@ export function PassesPostpaidMembershipView({
   const discountConfig = registry?.discountConfig || DEFAULT_DISCOUNT_CONFIG;
   const areas = territories.filter((t) => t.kind === 'city' || t.kind === 'special');
 
-  const [tab, setTab] = useState<'prepaid' | 'postpaid' | 'membership'>('prepaid');
+  const [tab, setTab] = useState<'prepaid' | 'postpaid' | 'membership' | 'open_gate'>('prepaid');
   const [busy, setBusy] = useState(false);
+
+  // Open-Gate Check-In State (for Off / Gates Open & Free Open Connectors)
+  const [ogCitizenDocId, setOgCitizenDocId] = useState(scopedCitizenDocId || '');
+  const [ogCheckpointCode, setOgCheckpointCode] = useState('');
+  const [ogPassInput, setOgPassInput] = useState('');
+  const [ogAssumeUpstream, setOgAssumeUpstream] = useState(true);
 
   // Membership Builder State
   const [mbCitizenDocId, setMbCitizenDocId] = useState(scopedCitizenDocId || '');
@@ -183,6 +194,181 @@ export function PassesPostpaidMembershipView({
   );
 
   const ppCitizen = citizens.find((c) => c.docId === (scopedCitizenDocId || ppCitizenDocId));
+
+  const allHighwayCheckpoints = useMemo(() => {
+    const list = highways.flatMap((hw) =>
+      hw.checkpoints.map((cp) => ({ hw, cp, gateStatus: getCheckpointGateStatus(cp) }))
+    );
+    return list.sort((a, b) => {
+      const rank = (s: string) => (s === 'OffOpen' ? 0 : s === 'FreeOpen' ? 1 : 2);
+      return rank(a.gateStatus) - rank(b.gateStatus);
+    });
+  }, [highways]);
+
+  const openOrFreeCount = useMemo(
+    () =>
+      allHighwayCheckpoints.filter(
+        (x) => x.gateStatus === 'OffOpen' || x.gateStatus === 'FreeOpen'
+      ).length,
+    [allHighwayCheckpoints]
+  );
+
+  const selectedOgEntry = useMemo(
+    () =>
+      allHighwayCheckpoints.find((x) => x.cp.code === ogCheckpointCode) ||
+      allHighwayCheckpoints.find(
+        (x) => x.gateStatus === 'OffOpen' || x.gateStatus === 'FreeOpen'
+      ) ||
+      allHighwayCheckpoints[0],
+    [allHighwayCheckpoints, ogCheckpointCode]
+  );
+
+  const ogCitizen = citizens.find((c) => c.docId === (scopedCitizenDocId || ogCitizenDocId));
+
+  const ogPreviewVerdict = useMemo(() => {
+    if (!selectedOgEntry || !ogCitizen) return null;
+    const lane =
+      getHighwayLanes(selectedOgEntry.hw).find((l) => l.code === 'STD') ||
+      DEFAULT_HIGHWAY_LANES[0];
+    const query = ogPassInput.trim() || ogCitizen.docId;
+    return verifyAtCheckpoint(
+      query,
+      selectedOgEntry.cp,
+      lane,
+      selectedOgEntry.hw,
+      citizens,
+      passes,
+      territories,
+      { assumeUpstreamHighwayTicket: ogAssumeUpstream }
+    );
+  }, [selectedOgEntry, ogCitizen, ogPassInput, citizens, passes, territories, ogAssumeUpstream]);
+
+  const handleLogOpenGateEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy || !selectedOgEntry || !ogCitizen || !ogPreviewVerdict) {
+      notify('Select a citizen and an open/free checkpoint first.', 'error');
+      return;
+    }
+    const { cp, hw, gateStatus } = selectedOgEntry;
+    if (ogPreviewVerdict.status === 'DECLINED_BAN') {
+      setBusy(true);
+      try {
+        await upsertDoc(
+          'finance',
+          `fin_sc_${Date.now()}`,
+          {
+            kind: 'scan',
+            docId: generateDocId('SC', cp.code),
+            checkpointCode: clampScanField(cp.code, 40),
+            lane: clampScanField(
+              gateStatus === 'FreeOpen'
+                ? 'Free Open Self-Check'
+                : 'Open Gate Self-Check',
+              60
+            ),
+            workerUsername: clampScanField(
+              operatorSession?.username || 'SELF-GATE',
+              40
+            ),
+            workerMark: clampScanField(
+              operatorSession?.officialMark || `SELF-${ogCitizen.docId}`,
+              80
+            ),
+            travelerUsername: clampScanField(ogCitizen.username, 40),
+            passCode: clampScanField(ogPreviewVerdict.passCode, 40),
+            fromArea: clampScanField(cp.fromAreaCode, 40),
+            toArea: clampScanField(cp.toAreaCode, 40),
+            verdict: clampScanField(ogPreviewVerdict.headline, 160),
+          },
+          true
+        );
+        notify(`Entry declined at ${cp.code}: citizen is restricted from ${cp.toAreaCode}.`, 'error');
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (!ogPreviewVerdict.status.startsWith('CLEAR')) {
+      notify(
+        gateStatus === 'Active'
+          ? 'This checkpoint is Active (manned) and requires a valid pass or worker verification at the gate.'
+          : 'Enable "Assume Upstream Highway Ticket" or enter a valid pass/postpaid account to log.',
+        'error'
+      );
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      const loggerUser = operatorSession?.username || 'SELF-GATE';
+      const loggerMark = operatorSession?.officialMark || `SELF-${ogCitizen.docId}`;
+
+      if (ogPreviewVerdict.status === 'CLEAR_MEMBERSHIP' && ogPreviewVerdict.matchedPass) {
+        await upsertDoc(
+          'passes',
+          ogPreviewVerdict.matchedPass.id,
+          { ticketsUsed: (ogPreviewVerdict.matchedPass.ticketsUsed ?? 0) + 1 },
+          false
+        );
+      }
+
+      if (ogPreviewVerdict.status === 'CLEAR_POSTPAID' && ogPreviewVerdict.matchedPass) {
+        const nextTrips = [
+          {
+            id: `trp_${Date.now()}`,
+            timestamp: now,
+            mode: 'highway' as const,
+            checkpointCode: cp.code,
+            laneCode: 'OPEN',
+            laneName:
+              gateStatus === 'FreeOpen'
+                ? 'Free Open Connector'
+                : 'Open Gate Self Check-In',
+            fromArea: cp.fromAreaCode,
+            toArea: cp.toAreaCode,
+            feeIon: ogPreviewVerdict.postpaidFeeIon,
+            workerUsername: loggerUser,
+            workerMark: loggerMark,
+            settled: false,
+          },
+          ...(ogPreviewVerdict.matchedPass.trips || []),
+        ].slice(0, 100);
+        await upsertDoc('passes', ogPreviewVerdict.matchedPass.id, { trips: nextTrips }, false);
+      }
+
+      await upsertDoc(
+        'finance',
+        `fin_sc_${Date.now()}`,
+        {
+          kind: 'scan',
+          docId: generateDocId('SC', cp.code),
+          checkpointCode: clampScanField(cp.code, 40),
+          lane: clampScanField(
+            gateStatus === 'FreeOpen'
+              ? `Free Open Link (${hw.code})`
+              : gateStatus === 'OffOpen'
+              ? `Off / Open Gate (${hw.code})`
+              : `Remote Gate Check-In (${hw.code})`,
+            60
+          ),
+          workerUsername: clampScanField(loggerUser, 40),
+          workerMark: clampScanField(loggerMark, 80),
+          travelerUsername: clampScanField(ogCitizen.username, 40),
+          passCode: clampScanField(ogPreviewVerdict.passCode, 40),
+          fromArea: clampScanField(cp.fromAreaCode, 40),
+          toArea: clampScanField(cp.toAreaCode, 40),
+          verdict: clampScanField(ogPreviewVerdict.headline, 160),
+        },
+        true
+      );
+      setOgPassInput('');
+      notify(`Logged ${cp.fromAreaCode} → ${cp.toAreaCode} entry at ${cp.code}`, 'success');
+    } finally {
+      setBusy(false);
+    }
+  };
   const mbEffectivePriorityIon =
     mbPriorityTier === 'Custom'
       ? Math.max(10, Math.round(Number(mbCustomPriorityIon) || 0))
@@ -596,12 +782,13 @@ export function PassesPostpaidMembershipView({
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
           {(
             [
               ['prepaid', `Prepaid (${prepaidList.length})`],
               ['postpaid', `Postpaid (${postpaidList.length})`],
               ['membership', `Memberships (${membershipList.length})`],
+              ['open_gate', `Open-Gate Check-In (${openOrFreeCount})`],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -1179,6 +1366,159 @@ export function PassesPostpaidMembershipView({
               </div>
             ))
             )}
+          </div>
+        </div>
+      )}
+
+      {/* OPEN-GATE CHECK-IN TAB (Unmanned Off/Open & Free Connectors) */}
+      {tab === 'open_gate' && (
+        <div className="space-y-6">
+          <form
+            onSubmit={(e) => void handleLogOpenGateEntry(e)}
+            className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+          >
+            <div className="flex items-start gap-2.5">
+              <DoorOpen className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Open-Gate &amp; Free Connector Check-In (Unmanned Gates)
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Log entry when passing through checkpoints whose gates are off &amp; open (e.g. MC-03-02 where being on the highway already assumes an upstream ticket) or free city connectors (e.g. MC-02 ↔ MC-02-RC).
+                </p>
+              </div>
+            </div>
+
+            {!scopedCitizenDocId && (
+              <CitizenCodeInput
+                label="Traveler Citizen CZ ID or Exact MC Username"
+                value={ogCitizenDocId}
+                onChange={(czId) => setOgCitizenDocId(czId)}
+              />
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Open / Free Checkpoint
+                </label>
+                <select
+                  value={selectedOgEntry?.cp.code || ''}
+                  onChange={(e) => setOgCheckpointCode(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                >
+                  {allHighwayCheckpoints.map(({ cp, hw, gateStatus }) => (
+                    <option key={`${hw.id}_${cp.code}`} value={cp.code}>
+                      {cp.code} ({cp.fromAreaCode} → {cp.toAreaCode}) · {formatCheckpointGateLabel(gateStatus)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Optional Pass ID (HW-/IC-/MB-/PP-)
+                </label>
+                <input
+                  type="text"
+                  value={ogPassInput}
+                  onChange={(e) => setOgPassInput(e.target.value)}
+                  placeholder="Leave blank to auto-check or assume upstream ticket"
+                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy || !ogCitizen || !selectedOgEntry}
+                className="px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                {busy ? 'Logging...' : 'Log Gate Entry Now'}
+              </button>
+            </div>
+
+            {selectedOgEntry && selectedOgEntry.gateStatus === 'OffOpen' && (
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={ogAssumeUpstream}
+                  onChange={(e) => setOgAssumeUpstream(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                <span>
+                  On this highway with upstream ticket cleared
+                  {selectedOgEntry.cp.assumedTicketFrom
+                    ? ` (at ${selectedOgEntry.cp.assumedTicketFrom})`
+                    : ''}{' '}
+                  — allow open-gate log
+                </span>
+              </label>
+            )}
+
+            {ogPreviewVerdict && selectedOgEntry && (
+              <div
+                className={`border rounded-lg p-3.5 text-xs space-y-1 ${
+                  ogPreviewVerdict.status.startsWith('CLEAR')
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                    : 'bg-red-50 border-red-200 text-red-900'
+                }`}
+              >
+                <p className="font-semibold">{ogPreviewVerdict.headline}</p>
+                <p>{ogPreviewVerdict.detail}</p>
+                <p className="font-mono text-[11px] opacity-80">
+                  Gate Mode: {formatCheckpointGateLabel(selectedOgEntry.gateStatus)} · Ref: {ogPreviewVerdict.passCode} · Charge: {ogPreviewVerdict.postpaidFeeIon} ION
+                </p>
+              </div>
+            )}
+          </form>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Recent Highway &amp; Open-Gate Entry Logs
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 border-y border-slate-200 text-slate-500">
+                  <tr>
+                    <th className="py-2 px-3">Scan ID</th>
+                    <th className="py-2 px-3">Checkpoint</th>
+                    <th className="py-2 px-3">Traveler</th>
+                    <th className="py-2 px-3">Ticket / Basis</th>
+                    <th className="py-2 px-3">From → To</th>
+                    <th className="py-2 px-3">Verdict</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono">
+                  {scanLogs
+                    .filter(
+                      (log) =>
+                        !scopedCitizenDocId ||
+                        !ogCitizen ||
+                        log.travelerUsername?.toLowerCase() === ogCitizen.username.toLowerCase()
+                    )
+                    .slice(0, 25)
+                    .map((log) => (
+                      <tr key={log.id}>
+                        <td className="py-2 px-3 text-slate-500">{log.docId}</td>
+                        <td className="py-2 px-3 font-semibold text-slate-900">{log.checkpointCode}</td>
+                        <td className="py-2 px-3 text-slate-800">{log.travelerUsername}</td>
+                        <td className="py-2 px-3 text-slate-600">{log.passCode}</td>
+                        <td className="py-2 px-3 text-slate-700">
+                          {log.fromArea} → {log.toArea}
+                        </td>
+                        <td
+                          className={`py-2 px-3 font-sans font-medium ${
+                            (log.verdict || '').startsWith('ALLOW') ||
+                            (log.verdict || '').startsWith('CLEAR')
+                              ? 'text-emerald-700'
+                              : 'text-red-700'
+                          }`}
+                        >
+                          {log.verdict}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}

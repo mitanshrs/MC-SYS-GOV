@@ -1269,7 +1269,17 @@ export function UniversalDocSearchView({
           { label: 'Ordered Stops', value: hw.orderedStops.join(' → '), mono: true },
           {
             label: 'Checkpoints',
-            value: hw.checkpoints.map((c) => `${c.code} (${c.segmentPriceIon} ION)`).join(', '),
+            value: hw.checkpoints
+              .map((c) => {
+                const mode =
+                  c.gateStatus === 'FreeOpen'
+                    ? 'Free Open · 0 ION'
+                    : c.gateStatus === 'OffOpen'
+                    ? `Off/Open · ${c.segmentPriceIon} ION`
+                    : `${c.segmentPriceIon} ION`;
+                return `${c.code} (${mode})`;
+              })
+              .join(', '),
             mono: true,
           },
         ],

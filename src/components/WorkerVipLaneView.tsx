@@ -16,7 +16,10 @@ import {
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import {
+  clampScanField,
   DEFAULT_HIGHWAY_LANES,
+  formatCheckpointGateLabel,
+  getCheckpointGateStatus,
   getHighwayLanes,
   verifyAtCheckpoint,
   verifyAtStation,
@@ -206,6 +209,23 @@ export function WorkerVipLaneView() {
   const [scanInput, setScanInput] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
   const [logFind, setLogFind] = useState('');
+  const [assumeUpstreamTicket, setAssumeUpstreamTicket] = useState(true);
+  const [autoLogOpenCorridor, setAutoLogOpenCorridor] = useState(true);
+
+  const activeGateStatus = activeCheckpoint
+    ? getCheckpointGateStatus(activeCheckpoint)
+    : 'Active';
+
+  const downstreamOpenGates = useMemo(() => {
+    if (mode !== 'highway' || !activeCheckpoint) return [];
+    const hw = activeCheckpoint.highway;
+    return hw.checkpoints.filter(
+      (cp) =>
+        cp.code !== activeCheckpoint.code &&
+        (getCheckpointGateStatus(cp) === 'OffOpen' ||
+          getCheckpointGateStatus(cp) === 'FreeOpen')
+    );
+  }, [mode, activeCheckpoint]);
 
   const activePostCode =
     mode === 'highway'
@@ -231,7 +251,8 @@ export function WorkerVipLaneView() {
         activeCheckpoint.highway,
         citizens,
         passes,
-        territories
+        territories,
+        { assumeUpstreamHighwayTicket: assumeUpstreamTicket }
       );
     }
     if (mode === 'station' && activeStation) {
@@ -269,6 +290,7 @@ export function WorkerVipLaneView() {
     passes,
     territories,
     registry?.tierConfigs,
+    assumeUpstreamTicket,
   ]);
 
   const postLogs = useMemo(
@@ -307,7 +329,14 @@ export function WorkerVipLaneView() {
   };
 
   const logScanAndAct = async (
-    action: 'prepaid' | 'home_citizen' | 'membership' | 'postpaid' | 'refusal'
+    action:
+      | 'prepaid'
+      | 'home_citizen'
+      | 'membership'
+      | 'postpaid'
+      | 'free_open'
+      | 'open_gate'
+      | 'refusal'
   ) => {
     if (!verdict || !activePostCode) return;
     const workerMark = operatorSession?.officialMark || 'WRK-MC-01-00001';
@@ -352,38 +381,100 @@ export function WorkerVipLaneView() {
       await upsertDoc('passes', verdict.matchedPass.id, { trips: nextTrips }, false);
     }
 
+    const baseLaneLabel =
+      mode === 'highway'
+        ? `${activeLane.name} (${activeLane.code})`
+        : mode === 'station'
+        ? `Station Platform (${activeStation?.code || ''})`
+        : `City Entry Gate (${activeCity?.fullCode || ''})`;
+
+    const tsBase = Date.now();
     await upsertDoc(
       'finance',
-      `fin_sc_${Date.now()}`,
+      `fin_sc_${tsBase}`,
       {
         kind: 'scan',
         docId: generateDocId('SC', activePostCode),
-        checkpointCode: activePostCode,
-        lane:
-          mode === 'highway'
-            ? `${activeLane.name} (${activeLane.code})`
-            : mode === 'station'
-            ? `Station Platform (${activeStation?.code || ''})`
-            : `City Entry Gate (${activeCity?.fullCode || ''})`,
-        workerUsername,
-        workerMark,
-        travelerUsername: verdict.travelerUsername,
-        passCode: verdict.passCode,
-        fromArea: verdict.fromArea,
-        toArea: verdict.toArea,
-        verdict: verdict.headline,
+        checkpointCode: clampScanField(activePostCode, 40),
+        lane: clampScanField(baseLaneLabel, 60),
+        workerUsername: clampScanField(workerUsername, 40),
+        workerMark: clampScanField(workerMark, 80),
+        travelerUsername: clampScanField(verdict.travelerUsername, 40),
+        passCode: clampScanField(verdict.passCode, 40),
+        fromArea: clampScanField(verdict.fromArea, 40),
+        toArea: clampScanField(verdict.toArea, 40),
+        verdict: clampScanField(verdict.headline, 160),
       },
       true
     );
 
+    let extraLoggedCount = 0;
+    if (
+      mode === 'highway' &&
+      autoLogOpenCorridor &&
+      action !== 'refusal' &&
+      verdict.status.startsWith('CLEAR') &&
+      downstreamOpenGates.length > 0
+    ) {
+      const coveredSet = new Set(verdict.matchedPass?.coveredCheckpointCodes || []);
+      const routeStopsSet = new Set(verdict.matchedPass?.routeStops || []);
+      const matchingOpenCps = downstreamOpenGates.filter(
+        (cp) =>
+          coveredSet.has(cp.code) ||
+          (routeStopsSet.size > 0 &&
+            (routeStopsSet.has(cp.fromAreaCode) || routeStopsSet.has(cp.toAreaCode))) ||
+          cp.assumedTicketFrom?.toUpperCase() === activePostCode.toUpperCase()
+      );
+      for (let idx = 0; idx < matchingOpenCps.length; idx++) {
+        const cp = matchingOpenCps[idx];
+        const cpStatus = getCheckpointGateStatus(cp);
+        await upsertDoc(
+          'finance',
+          `fin_sc_${tsBase}_${idx + 1}`,
+          {
+            kind: 'scan',
+            docId: generateDocId('SC', cp.code),
+            checkpointCode: clampScanField(cp.code, 40),
+            lane: clampScanField(
+              cpStatus === 'FreeOpen' ? 'Free Open Link (Auto)' : 'Open Gate Corridor (Auto)',
+              60
+            ),
+            workerUsername: clampScanField(workerUsername, 40),
+            workerMark: clampScanField(workerMark, 80),
+            travelerUsername: clampScanField(verdict.travelerUsername, 40),
+            passCode: clampScanField(verdict.passCode, 40),
+            fromArea: clampScanField(cp.fromAreaCode, 40),
+            toArea: clampScanField(cp.toAreaCode, 40),
+            verdict: clampScanField(
+              cpStatus === 'FreeOpen'
+                ? `ALLOW — Free Open Connector (${cp.code}) via ${activePostCode}`
+                : `ALLOW — Open Gate Corridor (${cp.code}) via ${activePostCode}`,
+              160
+            ),
+          },
+          true
+        );
+        extraLoggedCount += 1;
+      }
+    }
+
+    const extraNote =
+      extraLoggedCount > 0
+        ? ` (+${extraLoggedCount} downstream open gate${extraLoggedCount === 1 ? '' : 's'} logged)`
+        : '';
+
     notify(
       action === 'postpaid'
-        ? `Postpaid passage logged at ${activePostCode} (+${verdict.postpaidFeeIon} ION billed)`
+        ? `Postpaid passage logged at ${activePostCode} (+${verdict.postpaidFeeIon} ION billed)${extraNote}`
         : action === 'membership'
-        ? `Membership ticket redeemed & logged at ${activePostCode}`
+        ? `Membership ticket redeemed & logged at ${activePostCode}${extraNote}`
         : action === 'home_citizen'
-        ? `Home resident free entry logged at ${activePostCode}`
-        : `Verification logged at ${activePostCode}`,
+        ? `Home resident free entry logged at ${activePostCode}${extraNote}`
+        : action === 'free_open'
+        ? `Free Open Connector entry logged at ${activePostCode}${extraNote}`
+        : action === 'open_gate'
+        ? `Open-Gate highway entry logged at ${activePostCode}${extraNote}`
+        : `Verification logged at ${activePostCode}${extraNote}`,
       action === 'refusal' ? 'info' : 'success'
     );
     setScanInput('');
@@ -496,7 +587,7 @@ export function WorkerVipLaneView() {
                   >
                     {permittedCheckpoints.map((cp) => (
                       <option key={cp.code} value={cp.code}>
-                        {cp.code} ({cp.fromAreaCode} → {cp.toAreaCode} · {cp.highway.code})
+                        {cp.code} ({cp.fromAreaCode} → {cp.toAreaCode} · {formatCheckpointGateLabel(getCheckpointGateStatus(cp))})
                       </option>
                     ))}
                   </select>
@@ -561,6 +652,42 @@ export function WorkerVipLaneView() {
                 </div>
               </div>
             </div>
+
+            {(activeGateStatus === 'OffOpen' || activeGateStatus === 'FreeOpen' || (activeCheckpoint.bypassFromOrigins?.length ?? 0) > 0) && (
+              <div
+                className={`rounded-lg px-4 py-3 text-xs border space-y-1 ${
+                  activeGateStatus === 'FreeOpen'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : activeGateStatus === 'OffOpen'
+                    ? 'bg-amber-50 border-amber-200 text-amber-950'
+                    : 'bg-blue-50 border-blue-200 text-blue-950'
+                }`}
+              >
+                <p className="font-semibold">
+                  Gate Status: {formatCheckpointGateLabel(activeGateStatus)}
+                  {activeCheckpoint.assumedTicketFrom
+                    ? ` · Upstream Ticket Gate: ${activeCheckpoint.assumedTicketFrom}`
+                    : ''}
+                </p>
+                {activeGateStatus === 'OffOpen' && (
+                  <p>
+                    Physical gates are left open here because being on {activeCheckpoint.highway.code} implies prior ticket clearance. You can log open-gate passages directly below or use Citizen Open-Gate Check-In.
+                  </p>
+                )}
+                {activeGateStatus === 'FreeOpen' && (
+                  <p>
+                    Free Open Connector ({activeCheckpoint.fromAreaCode} ↔ {activeCheckpoint.toAreaCode}) charges 0 ION. Logging records arrival &amp; enforces city entry bans.
+                  </p>
+                )}
+                {(activeCheckpoint.bypassFromOrigins?.length ?? 0) > 0 && (
+                  <p>
+                    Through-traffic from{' '}
+                    <strong className="font-mono">{activeCheckpoint.bypassFromOrigins?.join(', ')}</strong>{' '}
+                    bypasses this gate and does not enter through here.
+                  </p>
+                )}
+              </div>
+            )}
 
             {!shiftStarted && (
               <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-xs text-amber-900">
@@ -687,29 +814,62 @@ export function WorkerVipLaneView() {
             )}
           </div>
 
-          <form onSubmit={handleRunCheck} className="flex flex-col sm:flex-row gap-3">
-            <div className="relative flex-1">
-              <ScanLine className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-              <input
-                type="text"
-                value={scanInput}
-                onChange={(e) => setScanInput(e.target.value)}
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={
-                  mode === 'city_entry'
-                    ? 'Enter Traveler Username, CZ ID, or Ticket Number (no list options)'
-                    : 'Enter exact Ticket Number or Traveler Username (no list options)'
-                }
-                className="w-full pl-10 pr-4 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-              />
+          <form onSubmit={handleRunCheck} className="space-y-3">
+            <div className="flex flex-col sm:flex-row gap-3">
+              <div className="relative flex-1">
+                <ScanLine className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                <input
+                  type="text"
+                  value={scanInput}
+                  onChange={(e) => setScanInput(e.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={
+                    mode === 'city_entry'
+                      ? 'Enter Traveler Username, CZ ID, or Ticket Number (no list options)'
+                      : 'Enter exact Ticket Number or Traveler Username (no list options)'
+                  }
+                  className="w-full pl-10 pr-4 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                />
+              </div>
+              <button
+                type="submit"
+                className="px-5 py-2.5 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Verify Clearance
+              </button>
             </div>
-            <button
-              type="submit"
-              className="px-5 py-2.5 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              Verify Clearance
-            </button>
+
+            {mode === 'highway' && (
+              <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
+                {activeGateStatus === 'OffOpen' && (
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={assumeUpstreamTicket}
+                      onChange={(e) => setAssumeUpstreamTicket(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <span>
+                      Highway Ticket Assumed on Open Gate (unless banned)
+                    </span>
+                  </label>
+                )}
+                {downstreamOpenGates.length > 0 && (
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoLogOpenCorridor}
+                      onChange={(e) => setAutoLogOpenCorridor(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <span>
+                      Also auto-log downstream Off/Free open gates on route ({downstreamOpenGates.map((g) => g.code).join(', ')})
+                    </span>
+                  </label>
+                )}
+              </div>
+            )}
           </form>
 
           {/* Strict Privacy-Scoped Ticket Data Card */}
@@ -759,6 +919,24 @@ export function WorkerVipLaneView() {
                       className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
                     >
                       Allow Home Resident &amp; Log
+                    </button>
+                  )}
+                  {verdict.status === 'CLEAR_FREE_OPEN' && (
+                    <button
+                      type="button"
+                      onClick={() => void logScanAndAct('free_open')}
+                      className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
+                    >
+                      Allow Free Open &amp; Log
+                    </button>
+                  )}
+                  {verdict.status === 'CLEAR_OPEN_GATE' && (
+                    <button
+                      type="button"
+                      onClick={() => void logScanAndAct('open_gate')}
+                      className="px-4 py-2 text-xs font-medium text-white bg-amber-700 rounded-lg hover:bg-amber-800 cursor-pointer whitespace-nowrap"
+                    >
+                      Log Open-Gate Passage
                     </button>
                   )}
                   {verdict.status === 'CLEAR_MEMBERSHIP' && (

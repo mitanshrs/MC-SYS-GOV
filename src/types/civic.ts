@@ -196,12 +196,17 @@ export interface HighwayLane {
   citizenHomeFree?: boolean; // dedicated lane for citizens entering their home city at last stop
 }
 
+export type CheckpointGateStatus = 'Active' | 'OffOpen' | 'FreeOpen';
+
 export interface HighwayCheckpoint {
-  code: string; // e.g., MC-03-01, MC-01-03
+  code: string; // e.g., MC-03-01, MC-01-03, MC-03-02, MC-02-RC
   fromAreaCode: string;
   toAreaCode: string;
   segmentPriceIon: number;
   vipLaneEnabled: boolean;
+  gateStatus?: CheckpointGateStatus; // 'Active' (default manned), 'OffOpen' (gate off/open; highway ticket assumed), 'FreeOpen' (0 ION free connector)
+  bypassFromOrigins?: string[]; // Origin area codes that bypass this checkpoint on trunk traffic (e.g. ['MC-03'] bypasses MC-02-01)
+  assumedTicketFrom?: string; // Upstream active gate code covering travelers on this open highway segment (e.g. 'MC-03-01')
 }
 
 export interface Highway {

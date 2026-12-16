@@ -2,13 +2,19 @@ import React, { useMemo, useState } from 'react';
 import { Footprints, Globe, Layers, Plus, Trash2, TrainFront } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import {
+  CheckpointGateStatus,
   HighwayCheckpoint,
   HighwayLane,
   NetworkTier,
   RailLineStatus,
   TerritoryKind,
 } from '../types/civic';
-import { DEFAULT_HIGHWAY_LANES, getHighwayLanes } from '../lib/transit';
+import {
+  DEFAULT_HIGHWAY_LANES,
+  formatCheckpointGateLabel,
+  getCheckpointGateStatus,
+  getHighwayLanes,
+} from '../lib/transit';
 import { DualCurrencyDisplay } from './ProvenanceFooter';
 import { FindBar } from './FindBar';
 
@@ -77,12 +83,28 @@ export function TransitAndTerritoriesView() {
   const [hwStopsRaw, setHwStopsRaw] = useState('MC-03, MC-01, MC-02');
   const [hwSegPrice, setHwSegPrice] = useState(10);
 
-  // Inline Checkpoint Price Editor
+  // Inline Checkpoint Editor (Price, Gate Status, Endpoints, Bypass Origins, Assumed Gate)
   const [editingCp, setEditingCp] = useState<{
     hwId: string;
     code: string;
+    fromAreaCode: string;
+    toAreaCode: string;
     priceIon: string;
+    gateStatus: CheckpointGateStatus;
+    bypassFromOriginsRaw: string;
+    assumedTicketFrom: string;
   } | null>(null);
+
+  // Add Checkpoint / Connector to Existing Highway
+  const [addingCpHwId, setAddingCpHwId] = useState<string | null>(null);
+  const [newCpCode, setNewCpCode] = useState('');
+  const [newCpFrom, setNewCpFrom] = useState('MC-03');
+  const [newCpTo, setNewCpTo] = useState('MC-02');
+  const [newCpPrice, setNewCpPrice] = useState(0);
+  const [newCpGateStatus, setNewCpGateStatus] = useState<CheckpointGateStatus>('OffOpen');
+  const [newCpBypassRaw, setNewCpBypassRaw] = useState('');
+  const [newCpAssumedFrom, setNewCpAssumedFrom] = useState('MC-03-01');
+  const [newCpAddReverse, setNewCpAddReverse] = useState(true);
 
   // Inline Highway Lane Editor & Add Form
   const [addingLaneHwId, setAddingLaneHwId] = useState<string | null>(null);
@@ -355,7 +377,7 @@ export function TransitAndTerritoriesView() {
     notify(`Created highway ${hwCode.trim().toUpperCase()} with ${checkpoints.length} directional checkpoints`, 'success');
   };
 
-  const handleSaveCheckpointPrice = async (e: React.FormEvent, hwId: string, cpCode: string) => {
+  const handleSaveCheckpoint = async (e: React.FormEvent, hwId: string, cpCode: string) => {
     e.preventDefault();
     if (!editingCp || editingCp.hwId !== hwId || editingCp.code !== cpCode) return;
     const hw = highways.find((h) => h.id === hwId);
@@ -366,21 +388,134 @@ export function TransitAndTerritoriesView() {
       notify('Enter a valid non-negative ION price.', 'error');
       return;
     }
-    const nextPriceIon = Math.floor(raw);
-    const existing = hw.checkpoints.find((c) => c.code === cpCode);
-    if (!existing) return;
+    const nextPriceIon = editingCp.gateStatus === 'FreeOpen' ? 0 : Math.floor(raw);
+    const fromArea = editingCp.fromAreaCode.trim().toUpperCase();
+    const toArea = editingCp.toAreaCode.trim().toUpperCase();
+    if (!fromArea || !toArea || fromArea === toArea) {
+      notify('Enter distinct From and To area codes.', 'error');
+      return;
+    }
+    const bypassList = editingCp.bypassFromOriginsRaw
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+    const assumedFrom = editingCp.assumedTicketFrom.trim().toUpperCase();
 
-    if (existing.segmentPriceIon === nextPriceIon) {
-      setEditingCp(null);
+    const nextCheckpoints = hw.checkpoints.map((c) =>
+      c.code === cpCode
+        ? {
+            ...c,
+            fromAreaCode: fromArea,
+            toAreaCode: toArea,
+            segmentPriceIon: nextPriceIon,
+            gateStatus: editingCp.gateStatus,
+            bypassFromOrigins: bypassList,
+            assumedTicketFrom: assumedFrom || undefined,
+          }
+        : c
+    );
+    const stopSet = new Set(hw.orderedStops);
+    stopSet.add(fromArea);
+    stopSet.add(toArea);
+    await upsertDoc(
+      'highways',
+      hw.id,
+      { checkpoints: nextCheckpoints, orderedStops: Array.from(stopSet) },
+      false
+    );
+    setEditingCp(null);
+    notify(
+      `Updated ${cpCode}: ${formatCheckpointGateLabel(editingCp.gateStatus)} · ${nextPriceIon} ION`,
+      'success'
+    );
+  };
+
+  const handleAddCheckpointToHighway = async (e: React.FormEvent, hwId: string) => {
+    e.preventDefault();
+    const hw = highways.find((h) => h.id === hwId);
+    if (!hw) return;
+    const code = newCpCode.trim().toUpperCase();
+    const fromArea = newCpFrom.trim().toUpperCase();
+    const toArea = newCpTo.trim().toUpperCase();
+    if (!code || !fromArea || !toArea || fromArea === toArea) {
+      notify('Enter checkpoint code and distinct From / To areas.', 'error');
+      return;
+    }
+    if (hw.checkpoints.some((c) => c.code.toUpperCase() === code)) {
+      notify(`Checkpoint ${code} already exists on ${hw.code}.`, 'error');
+      return;
+    }
+    if (hw.checkpoints.length + (newCpAddReverse ? 2 : 1) > 60) {
+      notify('Maximum 60 checkpoints per highway.', 'error');
       return;
     }
 
-    const nextCheckpoints = hw.checkpoints.map((c) =>
-      c.code === cpCode ? { ...c, segmentPriceIon: nextPriceIon } : c
+    const priceIon = newCpGateStatus === 'FreeOpen' ? 0 : Math.max(0, Math.floor(newCpPrice));
+    const bypassList = newCpBypassRaw
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+    const assumed = newCpAssumedFrom.trim().toUpperCase();
+
+    const added: HighwayCheckpoint[] = [
+      {
+        code,
+        fromAreaCode: fromArea,
+        toAreaCode: toArea,
+        segmentPriceIon: priceIon,
+        vipLaneEnabled: newCpGateStatus !== 'FreeOpen',
+        gateStatus: newCpGateStatus,
+        ...(bypassList.length > 0 ? { bypassFromOrigins: bypassList } : {}),
+        ...(assumed ? { assumedTicketFrom: assumed } : {}),
+      },
+    ];
+
+    if (newCpAddReverse) {
+      const aShort = fromArea.includes('-') ? fromArea.split('-').slice(-1)[0] : fromArea;
+      const revCode = `${code}-REV`.startsWith(`${toArea}`)
+        ? `${code}-REV`
+        : `${toArea}-${aShort}`;
+      const uniqueRev = hw.checkpoints.some((c) => c.code === revCode) || revCode === code
+        ? `${code}-REV`
+        : revCode;
+      added.push({
+        code: uniqueRev,
+        fromAreaCode: toArea,
+        toAreaCode: fromArea,
+        segmentPriceIon: priceIon,
+        vipLaneEnabled: newCpGateStatus !== 'FreeOpen',
+        gateStatus: newCpGateStatus,
+        ...(bypassList.length > 0 ? { bypassFromOrigins: bypassList } : {}),
+      });
+    }
+
+    const stopSet = new Set(hw.orderedStops);
+    stopSet.add(fromArea);
+    stopSet.add(toArea);
+
+    await upsertDoc(
+      'highways',
+      hw.id,
+      {
+        checkpoints: [...hw.checkpoints, ...added],
+        orderedStops: Array.from(stopSet),
+      },
+      false
     );
+    setAddingCpHwId(null);
+    setNewCpCode('');
+    notify(`Added checkpoint ${added.map((c) => c.code).join(' & ')} to ${hw.code}`, 'success');
+  };
+
+  const handleRemoveCheckpoint = async (hwId: string, cpCode: string) => {
+    const hw = highways.find((h) => h.id === hwId);
+    if (!hw || hw.checkpoints.length <= 1) {
+      notify('A highway must keep at least one checkpoint.', 'info');
+      return;
+    }
+    const nextCheckpoints = hw.checkpoints.filter((c) => c.code !== cpCode);
     await upsertDoc('highways', hw.id, { checkpoints: nextCheckpoints }, false);
-    setEditingCp(null);
-    notify(`Updated checkpoint ${cpCode} toll to ${nextPriceIon} ION`, 'success');
+    notify(`Removed checkpoint ${cpCode}`, 'info');
   };
 
   const handleAddHighwayLane = async (e: React.FormEvent, hwId: string) => {
@@ -896,44 +1031,217 @@ export function TransitAndTerritoriesView() {
                 )}
               </div>
 
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-800">
+                  Checkpoints &amp; Connectors ({hw.checkpoints.length})
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setAddingCpHwId(addingCpHwId === hw.id ? null : hw.id)}
+                  className="text-xs font-medium text-emerald-700 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  {addingCpHwId === hw.id ? 'Cancel Add Checkpoint' : '+ Add Checkpoint / Free Connector'}
+                </button>
+              </div>
+
+              {addingCpHwId === hw.id && (
+                <form
+                  onSubmit={(e) => void handleAddCheckpointToHighway(e, hw.id)}
+                  className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-end text-xs"
+                >
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1">Checkpoint Code</label>
+                    <input
+                      type="text"
+                      required
+                      value={newCpCode}
+                      onChange={(e) => setNewCpCode(e.target.value)}
+                      placeholder="MC-03-02 or MC-02-RC"
+                      className="w-full px-2.5 py-1.5 font-mono uppercase bg-white border border-slate-300 rounded"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1">From Area</label>
+                    <input
+                      type="text"
+                      required
+                      value={newCpFrom}
+                      onChange={(e) => setNewCpFrom(e.target.value)}
+                      placeholder="MC-03 or MC-02"
+                      className="w-full px-2.5 py-1.5 font-mono uppercase bg-white border border-slate-300 rounded"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1">To Area</label>
+                    <input
+                      type="text"
+                      required
+                      value={newCpTo}
+                      onChange={(e) => setNewCpTo(e.target.value)}
+                      placeholder="MC-02 or MC-02-RC"
+                      className="w-full px-2.5 py-1.5 font-mono uppercase bg-white border border-slate-300 rounded"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1">Gate Mode</label>
+                    <select
+                      value={newCpGateStatus}
+                      onChange={(e) => {
+                        const mode = e.target.value as CheckpointGateStatus;
+                        setNewCpGateStatus(mode);
+                        if (mode === 'FreeOpen') setNewCpPrice(0);
+                      }}
+                      className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded"
+                    >
+                      <option value="Active">Active Gate (Manned)</option>
+                      <option value="OffOpen">Off / Gates Open (Highway Ticket Assumed)</option>
+                      <option value="FreeOpen">Free Open Connector (0 ION)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1">Toll (ION)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      disabled={newCpGateStatus === 'FreeOpen'}
+                      value={newCpGateStatus === 'FreeOpen' ? 0 : newCpPrice}
+                      onChange={(e) => setNewCpPrice(Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-300 rounded disabled:bg-slate-100"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 font-medium text-white bg-emerald-700 rounded hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
+                  >
+                    Add Gate
+                  </button>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] text-slate-600 mb-1">
+                      Bypassed For Origins (Comma-separated, optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={newCpBypassRaw}
+                      onChange={(e) => setNewCpBypassRaw(e.target.value)}
+                      placeholder="e.g. MC-03"
+                      className="w-full px-2.5 py-1.5 font-mono uppercase bg-white border border-slate-300 rounded"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] text-slate-600 mb-1">
+                      Upstream Assumed Ticket Gate (if Off/Open)
+                    </label>
+                    <input
+                      type="text"
+                      value={newCpAssumedFrom}
+                      onChange={(e) => setNewCpAssumedFrom(e.target.value)}
+                      placeholder="e.g. MC-03-01"
+                      className="w-full px-2.5 py-1.5 font-mono uppercase bg-white border border-slate-300 rounded"
+                    />
+                  </div>
+                  <label className="sm:col-span-2 inline-flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newCpAddReverse}
+                      onChange={(e) => setNewCpAddReverse(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <span>Also add reverse direction link</span>
+                  </label>
+                </form>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {hw.checkpoints.map((cp) => {
                   const isEditing = editingCp?.hwId === hw.id && editingCp?.code === cp.code;
+                  const gateStatus = getCheckpointGateStatus(cp);
                   const draftIon = isEditing
-                    ? Math.max(0, Math.floor(Number(editingCp.priceIon) || 0))
+                    ? editingCp.gateStatus === 'FreeOpen'
+                      ? 0
+                      : Math.max(0, Math.floor(Number(editingCp.priceIon) || 0))
+                    : gateStatus === 'FreeOpen'
+                    ? 0
                     : cp.segmentPriceIon;
 
                   return (
                     <div
                       key={cp.code}
                       className={`border rounded-lg p-3 text-xs space-y-2 transition-colors ${
-                        isEditing ? 'border-emerald-300 bg-emerald-50/40' : 'border-slate-200'
+                        isEditing
+                          ? 'border-emerald-300 bg-emerald-50/40'
+                          : gateStatus === 'OffOpen'
+                          ? 'border-amber-200 bg-amber-50/30'
+                          : gateStatus === 'FreeOpen'
+                          ? 'border-emerald-200 bg-emerald-50/30'
+                          : 'border-slate-200'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <p className="font-mono font-semibold text-slate-900">{cp.code}</p>
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-mono font-semibold text-slate-900">{cp.code}</p>
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                                gateStatus === 'OffOpen'
+                                  ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                  : gateStatus === 'FreeOpen'
+                                  ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                  : 'bg-blue-50 text-blue-800 border-blue-200'
+                              }`}
+                            >
+                              {formatCheckpointGateLabel(gateStatus)}
+                            </span>
+                          </div>
                           <p className="font-mono text-slate-500">
                             {cp.fromAreaCode} → {cp.toAreaCode}
                           </p>
+                          {cp.bypassFromOrigins && cp.bypassFromOrigins.length > 0 && (
+                            <p className="text-[11px] font-mono text-slate-600">
+                              Skips traffic from: {cp.bypassFromOrigins.join(', ')}
+                            </p>
+                          )}
+                          {gateStatus === 'OffOpen' && cp.assumedTicketFrom && (
+                            <p className="text-[11px] font-mono text-amber-800">
+                              Assumes ticket from: {cp.assumedTicketFrom}
+                            </p>
+                          )}
                         </div>
                         {!isEditing && (
-                          <div className="text-right space-y-1">
-                            <DualCurrencyDisplay compact ion={cp.segmentPriceIon} emrPerIon={emrPerIon} />
-                            <div>
+                          <div className="text-right space-y-1 shrink-0">
+                            <DualCurrencyDisplay
+                              compact
+                              ion={gateStatus === 'FreeOpen' ? 0 : cp.segmentPriceIon}
+                              emrPerIon={emrPerIon}
+                            />
+                            <div className="flex items-center justify-end gap-2">
                               <button
                                 type="button"
                                 onClick={() =>
                                   setEditingCp({
                                     hwId: hw.id,
                                     code: cp.code,
+                                    fromAreaCode: cp.fromAreaCode,
+                                    toAreaCode: cp.toAreaCode,
                                     priceIon: String(cp.segmentPriceIon),
+                                    gateStatus,
+                                    bypassFromOriginsRaw: (cp.bypassFromOrigins || []).join(', '),
+                                    assumedTicketFrom: cp.assumedTicketFrom || '',
                                   })
                                 }
                                 className="text-[11px] font-medium text-blue-700 hover:underline cursor-pointer whitespace-nowrap"
                               >
-                                Edit Price
+                                Configure
                               </button>
+                              {canDelete && hw.checkpoints.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRemoveCheckpoint(hw.id, cp.code)}
+                                  title="Remove checkpoint"
+                                  className="text-slate-400 hover:text-red-700 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3 inline" />
+                                </button>
+                              )}
                             </div>
                           </div>
                         )}
@@ -941,24 +1249,109 @@ export function TransitAndTerritoriesView() {
 
                       {isEditing && (
                         <form
-                          onSubmit={(e) => void handleSaveCheckpointPrice(e, hw.id, cp.code)}
-                          className="pt-1 border-t border-emerald-200/80 space-y-2"
+                          onSubmit={(e) => void handleSaveCheckpoint(e, hw.id, cp.code)}
+                          className="pt-2 border-t border-emerald-200/80 space-y-2"
                         >
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <div>
+                              <label className="block text-[10px] text-slate-600 mb-0.5">From Area</label>
+                              <input
+                                type="text"
+                                required
+                                value={editingCp.fromAreaCode}
+                                onChange={(e) =>
+                                  setEditingCp({ ...editingCp, fromAreaCode: e.target.value })
+                                }
+                                className="w-full px-2 py-1 text-[11px] font-mono uppercase bg-white border border-slate-300 rounded"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] text-slate-600 mb-0.5">To Area</label>
+                              <input
+                                type="text"
+                                required
+                                value={editingCp.toAreaCode}
+                                onChange={(e) =>
+                                  setEditingCp({ ...editingCp, toAreaCode: e.target.value })
+                                }
+                                className="w-full px-2 py-1 text-[11px] font-mono uppercase bg-white border border-slate-300 rounded"
+                              />
+                            </div>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] text-slate-600 mb-0.5">Gate Status</label>
+                            <select
+                              value={editingCp.gateStatus}
+                              onChange={(e) =>
+                                setEditingCp({
+                                  ...editingCp,
+                                  gateStatus: e.target.value as CheckpointGateStatus,
+                                  priceIon:
+                                    e.target.value === 'FreeOpen' ? '0' : editingCp.priceIon,
+                                })
+                              }
+                              className="w-full px-2 py-1 text-[11px] bg-white border border-slate-300 rounded"
+                            >
+                              <option value="Active">Active Gate (Manned Ticket Check)</option>
+                              <option value="OffOpen">Off / Gates Open (Highway Ticket Assumed)</option>
+                              <option value="FreeOpen">Free Open Connector (0 ION)</option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] text-slate-600 mb-0.5">
+                              Bypassed For Origins (comma-separated, e.g. MC-03)
+                            </label>
+                            <input
+                              type="text"
+                              value={editingCp.bypassFromOriginsRaw}
+                              onChange={(e) =>
+                                setEditingCp({
+                                  ...editingCp,
+                                  bypassFromOriginsRaw: e.target.value,
+                                })
+                              }
+                              placeholder="MC-03"
+                              className="w-full px-2 py-1 text-[11px] font-mono uppercase bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+
+                          {editingCp.gateStatus === 'OffOpen' && (
+                            <div>
+                              <label className="block text-[10px] text-slate-600 mb-0.5">
+                                Upstream Active Ticket Gate
+                              </label>
+                              <input
+                                type="text"
+                                value={editingCp.assumedTicketFrom}
+                                onChange={(e) =>
+                                  setEditingCp({
+                                    ...editingCp,
+                                    assumedTicketFrom: e.target.value,
+                                  })
+                                }
+                                placeholder="e.g. MC-03-01"
+                                className="w-full px-2 py-1 text-[11px] font-mono uppercase bg-white border border-slate-300 rounded"
+                              />
+                            </div>
+                          )}
+
                           <div className="flex items-center gap-1.5">
                             <input
                               type="number"
                               min={0}
                               step={1}
                               required
-                              autoFocus
-                              value={editingCp.priceIon}
+                              disabled={editingCp.gateStatus === 'FreeOpen'}
+                              value={editingCp.gateStatus === 'FreeOpen' ? '0' : editingCp.priceIon}
                               onChange={(e) =>
                                 setEditingCp({ ...editingCp, priceIon: e.target.value })
                               }
                               onKeyDown={(e) => {
                                 if (e.key === 'Escape') setEditingCp(null);
                               }}
-                              className="w-24 px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                              className="w-24 px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded disabled:bg-slate-100"
                             />
                             <span className="font-mono text-[11px] text-slate-600">ION</span>
                             <div className="ml-auto flex items-center gap-1.5">

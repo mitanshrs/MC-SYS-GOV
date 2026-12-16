@@ -1,4 +1,5 @@
 import {
+  CheckpointGateStatus,
   Citizen,
   DiscountConfig,
   Highway,
@@ -92,12 +93,41 @@ export interface TrainRouteResult {
   blockedByCities: string[];
 }
 
+export function getCheckpointGateStatus(cp: HighwayCheckpoint): CheckpointGateStatus {
+  return cp.gateStatus || 'Active';
+}
+
+export function formatCheckpointGateLabel(status: CheckpointGateStatus): string {
+  if (status === 'OffOpen') return 'Off · Gates Open';
+  if (status === 'FreeOpen') return 'Free Open (0 ION)';
+  return 'Active Gate';
+}
+
+export function isCheckpointBypassedForOrigin(
+  cp: HighwayCheckpoint,
+  originArea?: string
+): boolean {
+  if (!originArea || !cp.bypassFromOrigins || cp.bypassFromOrigins.length === 0) {
+    return false;
+  }
+  const orig = originArea.trim().toUpperCase();
+  return cp.bypassFromOrigins.some((code) => code.trim().toUpperCase() === orig);
+}
+
+export function clampScanField(value: string, maxLen: number): string {
+  return (value || '').trim().slice(0, maxLen);
+}
+
 export interface HighwayRouteSegment {
   checkpoint: HighwayCheckpoint;
   basePriceIon: number;
   laneSurchargeIon: number;
   homeCityExempt: boolean;
   effectivePriceIon: number;
+  gateStatus: CheckpointGateStatus;
+  bypassedForOrigin: boolean;
+  isFreeConnector: boolean;
+  assumedTicketFrom?: string;
 }
 
 export interface HighwayRouteResult {
@@ -107,6 +137,8 @@ export interface HighwayRouteResult {
   checkpoints: HighwayCheckpoint[];
   segments: HighwayRouteSegment[];
   homeCityExemptCheckpoints: string[];
+  openGateCheckpointCodes: string[];
+  bypassedCheckpointCodes: string[];
   totalIon: number;
   visitedAreas: string[];
   includesIntercity: boolean;
@@ -322,11 +354,30 @@ function buildHighwaySegments(
   lane: HighwayLane,
   destinationArea: string,
   citizen?: Citizen,
-  territories?: Territory[]
-): { segments: HighwayRouteSegment[]; homeCityExemptCheckpoints: string[]; totalIon: number } {
+  territories?: Territory[],
+  originArea?: string
+): {
+  segments: HighwayRouteSegment[];
+  homeCityExemptCheckpoints: string[];
+  openGateCheckpointCodes: string[];
+  totalIon: number;
+} {
   const homeCityExemptCheckpoints: string[] = [];
+  const openGateCheckpointCodes: string[] = [];
+
   const segments: HighwayRouteSegment[] = checkpoints.map((cp, idx) => {
+    const gateStatus = getCheckpointGateStatus(cp);
+    const isFreeConnector = gateStatus === 'FreeOpen';
+    const isOffOpen = gateStatus === 'OffOpen';
+    const bypassedForOrigin = isCheckpointBypassedForOrigin(cp, originArea);
+
+    if (isFreeConnector || isOffOpen) {
+      openGateCheckpointCodes.push(cp.code);
+    }
+
     const isLastStopIntoExemptArea =
+      !isFreeConnector &&
+      !bypassedForOrigin &&
       Boolean(citizen) &&
       idx === checkpoints.length - 1 &&
       cp.toAreaCode === destinationArea &&
@@ -336,8 +387,19 @@ function buildHighwaySegments(
       homeCityExemptCheckpoints.push(cp.code);
     }
 
-    const basePriceIon = isLastStopIntoExemptArea ? 0 : cp.segmentPriceIon;
-    const laneSurchargeIon = lane.citizenHomeFree ? 0 : Math.max(0, lane.surchargeIon || 0);
+    let basePriceIon = cp.segmentPriceIon;
+    let laneSurchargeIon = lane.citizenHomeFree ? 0 : Math.max(0, lane.surchargeIon || 0);
+
+    if (isFreeConnector || bypassedForOrigin) {
+      basePriceIon = 0;
+      laneSurchargeIon = 0;
+    } else if (isLastStopIntoExemptArea) {
+      basePriceIon = 0;
+    } else if (isOffOpen && cp.segmentPriceIon <= 0) {
+      basePriceIon = 0;
+      laneSurchargeIon = 0;
+    }
+
     const effectivePriceIon = basePriceIon + laneSurchargeIon;
 
     return {
@@ -346,11 +408,78 @@ function buildHighwaySegments(
       laneSurchargeIon,
       homeCityExempt: isLastStopIntoExemptArea,
       effectivePriceIon,
+      gateStatus,
+      bypassedForOrigin,
+      isFreeConnector,
+      assumedTicketFrom: cp.assumedTicketFrom,
     };
   });
 
   const totalIon = segments.reduce((sum, seg) => sum + seg.effectivePriceIon, 0);
-  return { segments, homeCityExemptCheckpoints, totalIon };
+  return { segments, homeCityExemptCheckpoints, openGateCheckpointCodes, totalIon };
+}
+
+function findShortestCheckpointPath(
+  originArea: string,
+  destinationArea: string,
+  pool: HighwayCheckpoint[]
+): HighwayCheckpoint[] | null {
+  const adj = new Map<string, HighwayCheckpoint[]>();
+  const nodes = new Set<string>([originArea, destinationArea]);
+  for (const cp of pool) {
+    nodes.add(cp.fromAreaCode);
+    nodes.add(cp.toAreaCode);
+    if (!adj.has(cp.fromAreaCode)) adj.set(cp.fromAreaCode, []);
+    adj.get(cp.fromAreaCode)!.push(cp);
+  }
+
+  const dist = new Map<string, number>();
+  const prev = new Map<string, { fromArea: string; cp: HighwayCheckpoint }>();
+  const unvisited = new Set<string>(nodes);
+  dist.set(originArea, 0);
+
+  while (unvisited.size > 0) {
+    let bestArea: string | null = null;
+    let bestCost = Infinity;
+    for (const area of unvisited) {
+      const d = dist.get(area) ?? Infinity;
+      if (d < bestCost) {
+        bestCost = d;
+        bestArea = area;
+      }
+    }
+    if (!bestArea || bestCost === Infinity) break;
+    unvisited.delete(bestArea);
+
+    if (bestArea === destinationArea) break;
+
+    for (const cp of adj.get(bestArea) || []) {
+      if (!unvisited.has(cp.toAreaCode)) continue;
+      const bypassed = isCheckpointBypassedForOrigin(cp, originArea);
+      const gateStatus = getCheckpointGateStatus(cp);
+      const baseCost = gateStatus === 'FreeOpen' ? 0 : Math.max(0, cp.segmentPriceIon);
+      // Prefer non-bypassed trunk/branch links, shorter hop counts, and free open connectors
+      const stepWeight = (bypassed ? 1000 : 0) + baseCost + 1;
+      const alt = bestCost + stepWeight;
+      if (alt < (dist.get(cp.toAreaCode) ?? Infinity)) {
+        dist.set(cp.toAreaCode, alt);
+        prev.set(cp.toAreaCode, { fromArea: bestArea, cp });
+      }
+    }
+  }
+
+  if (!prev.has(destinationArea)) return null;
+
+  const path: HighwayCheckpoint[] = [];
+  let cursor = destinationArea;
+  const guard = new Set<string>();
+  while (cursor !== originArea && prev.has(cursor) && !guard.has(cursor)) {
+    guard.add(cursor);
+    const step = prev.get(cursor)!;
+    path.unshift(step.cp);
+    cursor = step.fromArea;
+  }
+  return cursor === originArea && path.length > 0 ? path : null;
 }
 
 export function findHighwayRoute(
@@ -368,6 +497,8 @@ export function findHighwayRoute(
     checkpoints: [],
     segments: [],
     homeCityExemptCheckpoints: [],
+    openGateCheckpointCodes: [],
+    bypassedCheckpointCodes: [],
     totalIon: 0,
     visitedAreas: [],
     includesIntercity: false,
@@ -375,112 +506,120 @@ export function findHighwayRoute(
   };
   if (!originArea || !destinationArea || originArea === destinationArea) return empty;
 
-  // Direct corridor along any highway first (supports forward & reverse)
+  const computeBypassedOtherCheckpoints = (
+    pool: HighwayCheckpoint[],
+    chosen: HighwayCheckpoint[],
+    visitedAreas: string[]
+  ): string[] => {
+    const chosenCodes = new Set(chosen.map((c) => c.code));
+    const visitedSet = new Set(visitedAreas);
+    return pool
+      .filter(
+        (cp) =>
+          !chosenCodes.has(cp.code) &&
+          isCheckpointBypassedForOrigin(cp, originArea) &&
+          visitedSet.has(cp.toAreaCode)
+      )
+      .map((cp) => cp.code);
+  };
+
+  // 1. Direct corridor search within each single highway (supports trunk shortcuts, OffOpen gates, FreeOpen links & bypassed spurs)
   for (const hw of highways) {
-    const idxA = hw.orderedStops.indexOf(originArea);
-    const idxB = hw.orderedStops.indexOf(destinationArea);
-    if (idxA === -1 || idxB === -1) continue;
+    const path = findShortestCheckpointPath(originArea, destinationArea, hw.checkpoints);
+    if (!path || path.length === 0) continue;
 
-    const step = idxB > idxA ? 1 : -1;
-    const checkpoints: HighwayCheckpoint[] = [];
-    const visitedAreas: string[] = [originArea];
-    let valid = true;
+    const visitedAreas = [originArea, ...path.map((c) => c.toAreaCode)];
+    const hwLanes = getHighwayLanes(hw);
+    const selectedLane =
+      hwLanes.find((l) => l.code === laneCode) || hwLanes[0] || fallbackLane;
+    const {
+      segments,
+      homeCityExemptCheckpoints,
+      openGateCheckpointCodes,
+      totalIon,
+    } = buildHighwaySegments(
+      path,
+      selectedLane,
+      destinationArea,
+      citizen,
+      territories,
+      originArea
+    );
+    const bypassedCheckpointCodes = Array.from(
+      new Set([
+        ...segments.filter((s) => s.bypassedForOrigin).map((s) => s.checkpoint.code),
+        ...computeBypassedOtherCheckpoints(hw.checkpoints, path, visitedAreas),
+      ])
+    );
+    const blockedByCities = citizen
+      ? visitedAreas.filter(
+          (code) => code !== originArea && citizen.bannedCityCodes.includes(code)
+        )
+      : [];
 
-    for (let i = idxA; i !== idxB; i += step) {
-      const from = hw.orderedStops[i];
-      const to = hw.orderedStops[i + step];
-      const cp = hw.checkpoints.find(
-        (c) => c.fromAreaCode === from && c.toAreaCode === to
-      );
-      if (!cp) {
-        valid = false;
-        break;
-      }
-      checkpoints.push(cp);
-      visitedAreas.push(to);
-    }
-
-    if (valid && checkpoints.length > 0) {
-      const hwLanes = getHighwayLanes(hw);
-      const selectedLane =
-        hwLanes.find((l) => l.code === laneCode) || hwLanes[0] || fallbackLane;
-      const { segments, homeCityExemptCheckpoints, totalIon } = buildHighwaySegments(
-        checkpoints,
-        selectedLane,
-        destinationArea,
-        citizen,
-        territories
-      );
-      const blockedByCities = citizen
-        ? visitedAreas.filter(
-            (code) => code !== originArea && citizen.bannedCityCodes.includes(code)
-          )
-        : [];
-      return {
-        found: true,
-        highway: hw,
-        selectedLane,
-        checkpoints,
-        segments,
-        homeCityExemptCheckpoints,
-        totalIon,
-        visitedAreas,
-        includesIntercity: hw.tier !== 'Inter-District' || originArea !== destinationArea,
-        blockedByCities,
-      };
-    }
+    const allFreeConnectors = segments.every((s) => s.isFreeConnector);
+    return {
+      found: true,
+      highway: hw,
+      selectedLane,
+      checkpoints: path,
+      segments,
+      homeCityExemptCheckpoints,
+      openGateCheckpointCodes,
+      bypassedCheckpointCodes,
+      totalIon,
+      visitedAreas,
+      includesIntercity:
+        !allFreeConnectors && (hw.tier !== 'Inter-District' || originArea !== destinationArea),
+      blockedByCities,
+    };
   }
 
-  // Fallback: BFS across all highway checkpoints
-  const adj = new Map<string, HighwayCheckpoint[]>();
-  for (const hw of highways) {
-    for (const cp of hw.checkpoints) {
-      if (!adj.has(cp.fromAreaCode)) adj.set(cp.fromAreaCode, []);
-      adj.get(cp.fromAreaCode)!.push(cp);
-    }
-  }
-
-  const queue: { area: string; path: HighwayCheckpoint[] }[] = [
-    { area: originArea, path: [] },
-  ];
-  const seen = new Set<string>([originArea]);
-
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
-    if (cur.area === destinationArea && cur.path.length > 0) {
-      const visitedAreas = [originArea, ...cur.path.map((c) => c.toAreaCode)];
-      const selectedLane =
-        DEFAULT_HIGHWAY_LANES.find((l) => l.code === laneCode) || fallbackLane;
-      const { segments, homeCityExemptCheckpoints, totalIon } = buildHighwaySegments(
-        cur.path,
-        selectedLane,
-        destinationArea,
-        citizen,
-        territories
-      );
-      const blockedByCities = citizen
-        ? visitedAreas.filter(
-            (code) => code !== originArea && citizen.bannedCityCodes.includes(code)
-          )
-        : [];
-      return {
-        found: true,
-        selectedLane,
-        checkpoints: cur.path,
-        segments,
-        homeCityExemptCheckpoints,
-        totalIon,
-        visitedAreas,
-        includesIntercity: originArea !== destinationArea,
-        blockedByCities,
-      };
-    }
-    for (const edge of adj.get(cur.area) || []) {
-      if (!seen.has(edge.toAreaCode)) {
-        seen.add(edge.toAreaCode);
-        queue.push({ area: edge.toAreaCode, path: [...cur.path, edge] });
-      }
-    }
+  // 2. Fallback: Cross-highway Dijkstra across all highways combined
+  const allCps = highways.flatMap((hw) => hw.checkpoints);
+  const crossPath = findShortestCheckpointPath(originArea, destinationArea, allCps);
+  if (crossPath && crossPath.length > 0) {
+    const visitedAreas = [originArea, ...crossPath.map((c) => c.toAreaCode)];
+    const selectedLane =
+      DEFAULT_HIGHWAY_LANES.find((l) => l.code === laneCode) || fallbackLane;
+    const {
+      segments,
+      homeCityExemptCheckpoints,
+      openGateCheckpointCodes,
+      totalIon,
+    } = buildHighwaySegments(
+      crossPath,
+      selectedLane,
+      destinationArea,
+      citizen,
+      territories,
+      originArea
+    );
+    const bypassedCheckpointCodes = Array.from(
+      new Set([
+        ...segments.filter((s) => s.bypassedForOrigin).map((s) => s.checkpoint.code),
+        ...computeBypassedOtherCheckpoints(allCps, crossPath, visitedAreas),
+      ])
+    );
+    const blockedByCities = citizen
+      ? visitedAreas.filter(
+          (code) => code !== originArea && citizen.bannedCityCodes.includes(code)
+        )
+      : [];
+    const allFreeConnectors = segments.every((s) => s.isFreeConnector);
+    return {
+      found: true,
+      selectedLane,
+      checkpoints: crossPath,
+      segments,
+      homeCityExemptCheckpoints,
+      openGateCheckpointCodes,
+      bypassedCheckpointCodes,
+      totalIon,
+      visitedAreas,
+      includesIntercity: !allFreeConnectors && originArea !== destinationArea,
+      blockedByCities,
+    };
   }
 
   return empty;
@@ -559,6 +698,8 @@ export interface ScopedWorkerVerdict {
     | 'CLEAR_HOME_CITIZEN'
     | 'CLEAR_MEMBERSHIP'
     | 'CLEAR_POSTPAID'
+    | 'CLEAR_FREE_OPEN'
+    | 'CLEAR_OPEN_GATE'
     | 'DECLINED_BAN'
     | 'DENIED_WRONG_LANE'
     | 'DENIED_NO_PASS';
@@ -578,6 +719,7 @@ export interface ScopedWorkerVerdict {
   activeLaneName: string;
   paymentStatus: string;
   postpaidFeeIon: number;
+  gateStatus?: CheckpointGateStatus;
   matchedPass?: TransitPass;
 }
 
@@ -637,10 +779,34 @@ function deriveAdjacentContext(
       : [checkpoint.code];
 
   const cpIdx = cpSeq.indexOf(checkpoint.code);
+  const fallbackPrevCp =
+    cpIdx === -1 && highway
+      ? (checkpoint.assumedTicketFrom
+          ? highway.checkpoints.find((c) => c.code === checkpoint.assumedTicketFrom)
+          : undefined) ||
+        highway.checkpoints.find((c) => c.toAreaCode === checkpoint.fromAreaCode)
+      : undefined;
+  const fallbackNextCp =
+    cpIdx === -1 && highway
+      ? highway.checkpoints.find(
+          (c) =>
+            c.fromAreaCode === checkpoint.toAreaCode &&
+            c.toAreaCode !== checkpoint.fromAreaCode
+        )
+      : undefined;
+
   const previousCheckpointCode =
-    cpIdx > 0 ? cpSeq[cpIdx - 1] : 'None (Route Start)';
+    cpIdx > 0
+      ? cpSeq[cpIdx - 1]
+      : fallbackPrevCp
+      ? fallbackPrevCp.code
+      : 'None (Route Start)';
   const nextCheckpointCode =
-    cpIdx >= 0 && cpIdx < cpSeq.length - 1 ? cpSeq[cpIdx + 1] : 'None (Last Checkpoint)';
+    cpIdx >= 0 && cpIdx < cpSeq.length - 1
+      ? cpSeq[cpIdx + 1]
+      : fallbackNextCp
+      ? fallbackNextCp.code
+      : 'None (Last Checkpoint)';
 
   return {
     firstStop,
@@ -683,9 +849,11 @@ export function verifyAtCheckpoint(
   highway: Highway | undefined,
   citizens: Citizen[],
   passes: TransitPass[],
-  territories?: Territory[]
+  territories?: Territory[],
+  options?: { assumeUpstreamHighwayTicket?: boolean }
 ): ScopedWorkerVerdict {
   const baseAdj = deriveAdjacentContext(checkpoint, highway, undefined);
+  const gateStatus = getCheckpointGateStatus(checkpoint);
   const q = query.trim().toLowerCase();
   if (!q) {
     return {
@@ -700,7 +868,11 @@ export function verifyAtCheckpoint(
       ticketLaneName: '—',
       activeLaneName: activeLane.name,
       paymentStatus: 'Unverified',
-      postpaidFeeIon: checkpoint.segmentPriceIon + (activeLane.citizenHomeFree ? 0 : activeLane.surchargeIon),
+      postpaidFeeIon:
+        gateStatus === 'FreeOpen'
+          ? 0
+          : checkpoint.segmentPriceIon + (activeLane.citizenHomeFree ? 0 : activeLane.surchargeIon),
+      gateStatus,
     };
   }
 
@@ -724,8 +896,10 @@ export function verifyAtCheckpoint(
     Boolean(citizen) &&
     (citizen!.homeAreaCode === checkpoint.toAreaCode || isSpecialRootHere);
   const postpaidFeeIon =
-    (isHomeCityLastStop ? 0 : checkpoint.segmentPriceIon) +
-    (activeLane.citizenHomeFree ? 0 : activeLane.surchargeIon);
+    gateStatus === 'FreeOpen'
+      ? 0
+      : (isHomeCityLastStop ? 0 : checkpoint.segmentPriceIon) +
+        (activeLane.citizenHomeFree ? 0 : activeLane.surchargeIon);
 
   // 1. Check City Entry Ban FIRST
   if (citizen && citizen.bannedCityCodes.includes(checkpoint.toAreaCode)) {
@@ -906,6 +1080,27 @@ export function verifyAtCheckpoint(
     };
   }
 
+  // 4.5 Free Open Connector (e.g. MC-02 ↔ MC-02-RC): always free & open once ban check passes
+  if (gateStatus === 'FreeOpen') {
+    const adj = deriveAdjacentContext(checkpoint, highway, directPass);
+    return {
+      status: 'CLEAR_FREE_OPEN',
+      headline: `ALLOW — Free Open Connector (${checkpoint.code})`,
+      detail: `${checkpoint.fromAreaCode} → ${checkpoint.toAreaCode} is a Free Open Gate (0 ION). Log entry anytime to record city arrival.`,
+      travelerUsername,
+      passCode: directPass?.docId || (citizen ? `${citizen.docId} (FREE-OPEN)` : 'FREE-OPEN-0ION'),
+      fromArea: checkpoint.fromAreaCode,
+      toArea: checkpoint.toAreaCode,
+      ...adj,
+      ticketLaneName: 'Free Open Connector',
+      activeLaneName: activeLane.name,
+      paymentStatus: 'Free Open Link — 0 ION',
+      postpaidFeeIon: 0,
+      gateStatus,
+      matchedPass: directPass,
+    };
+  }
+
   // 5. Active Approved Postpaid Account (travel anywhere, pay later — works on any lane & bills checkpoint + lane surcharge)
   const validPostpaid = candidatePasses.find(
     (p) =>
@@ -936,6 +1131,7 @@ export function verifyAtCheckpoint(
             ? 'Postpaid · Home Arrival (0 ION)'
             : `Postpaid (+${postpaidFeeIon} ION)`,
         postpaidFeeIon,
+        gateStatus,
         matchedPass: validPostpaid,
       };
     }
@@ -952,8 +1148,54 @@ export function verifyAtCheckpoint(
       activeLaneName: activeLane.name,
       paymentStatus: 'Limit Exceeded — Denied',
       postpaidFeeIon,
+      gateStatus,
       matchedPass: validPostpaid,
     };
+  }
+
+  // 5.5 Off / Open Gate checkpoint ("being on that highway means you had a ticket"):
+  // Allow logging if they hold any active highway pass/membership on this corridor OR if open-gate assumed highway ticket mode is used.
+  if (gateStatus === 'OffOpen') {
+    const hwCpCodes = new Set((highway?.checkpoints || []).map((c) => c.code));
+    const anyHighwayPass = candidatePasses.find(
+      (p) =>
+        (p.kind === 'prepaid' || p.kind === 'membership') &&
+        p.status === 'Active' &&
+        p.approvalStatus === 'Approved' &&
+        (p.mode === 'highway' || p.mode === 'all') &&
+        ((p.coveredCheckpointCodes || []).some((code) => hwCpCodes.has(code)) ||
+          (p.routeStops || []).includes(checkpoint.toAreaCode) ||
+          (p.routeStops || []).includes(checkpoint.fromAreaCode))
+    );
+
+    if (anyHighwayPass || options?.assumeUpstreamHighwayTicket) {
+      const adj = deriveAdjacentContext(checkpoint, highway, anyHighwayPass || directPass);
+      const upstreamRef = checkpoint.assumedTicketFrom || 'Upstream Gate';
+      return {
+        status: 'CLEAR_OPEN_GATE',
+        headline: anyHighwayPass
+          ? `ALLOW OPEN GATE — Active Corridor Pass (${anyHighwayPass.docId})`
+          : `ALLOW OPEN GATE — Highway Ticket Assumed (${upstreamRef})`,
+        detail: anyHighwayPass
+          ? `${checkpoint.code} is OFF / Gate Open. Traveler holds corridor pass ${anyHighwayPass.docId}; safe to log open-gate passage.`
+          : `${checkpoint.code} is OFF / Gate Open because being on ${highway?.code || 'this highway'} already assumes valid entry ticket clearance at ${upstreamRef}.`,
+        travelerUsername,
+        passCode:
+          anyHighwayPass?.docId ||
+          (checkpoint.assumedTicketFrom ? `ASSUMED (${checkpoint.assumedTicketFrom})` : 'HW-OPEN-GATE'),
+        fromArea: checkpoint.fromAreaCode,
+        toArea: checkpoint.toAreaCode,
+        ...adj,
+        ticketLaneName: anyHighwayPass?.laneName || 'Open Gate Corridor',
+        activeLaneName: activeLane.name,
+        paymentStatus: anyHighwayPass
+          ? `Corridor Pass (${anyHighwayPass.docId})`
+          : `Gate Off / Open (${upstreamRef} Assumed)`,
+        postpaidFeeIon: 0,
+        gateStatus,
+        matchedPass: anyHighwayPass,
+      };
+    }
   }
 
   // If directPass exists but does NOT cover this checkpoint or is Pending/Unpaid
@@ -977,14 +1219,21 @@ export function verifyAtCheckpoint(
       activeLaneName: activeLane.name,
       paymentStatus: notApproved ? 'Unpaid / Pending' : 'Checkpoint Not Covered',
       postpaidFeeIon,
+      gateStatus,
       matchedPass: directPass,
     };
   }
 
   return {
     status: 'DENIED_NO_PASS',
-    headline: 'DO NOT ALLOW — No Paid Ticket for This Checkpoint',
-    detail: `No active paid ticket, membership, or postpaid account found covering ${checkpoint.code} on ${activeLane.name}.`,
+    headline:
+      gateStatus === 'OffOpen'
+        ? `OFF / OPEN GATE — No Pass Listed (Can Log Assumed Ticket)`
+        : 'DO NOT ALLOW — No Paid Ticket for This Checkpoint',
+    detail:
+      gateStatus === 'OffOpen'
+        ? `${checkpoint.code} gate is open. No prepaid/postpaid pass matched "${query.trim()}", or use Assumed Highway Ticket log if traveler entered upstream at ${checkpoint.assumedTicketFrom || 'an active highway gate'}.`
+        : `No active paid ticket, membership, or postpaid account found covering ${checkpoint.code} on ${activeLane.name}.`,
     travelerUsername,
     passCode: 'NONE',
     fromArea: checkpoint.fromAreaCode,
@@ -992,8 +1241,9 @@ export function verifyAtCheckpoint(
     ...baseAdj,
     ticketLaneName: '—',
     activeLaneName: activeLane.name,
-    paymentStatus: 'Not Paying — Denied',
+    paymentStatus: gateStatus === 'OffOpen' ? 'Open Gate · Assumed Available' : 'Not Paying — Denied',
     postpaidFeeIon,
+    gateStatus,
   };
 }
 

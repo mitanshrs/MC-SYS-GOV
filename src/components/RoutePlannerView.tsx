@@ -639,6 +639,20 @@ export function RoutePlannerView({
                   </div>
                 )}
 
+                {highwayRoute.bypassedCheckpointCodes.length > 0 && (
+                  <div className="flex items-start gap-2.5 text-xs text-blue-900 bg-blue-50 border border-blue-200 rounded-lg p-3">
+                    <Footprints className="w-4 h-4 shrink-0 mt-0.5 text-blue-700" />
+                    <div>
+                      <strong>Trunk Bypass Applied (Origin {originArea}):</strong> Travelers starting from{' '}
+                      <span className="font-mono font-semibold">{originArea}</span> bypass gate(s){' '}
+                      <span className="font-mono font-semibold">
+                        {highwayRoute.bypassedCheckpointCodes.join(', ')}
+                      </span>
+                      .
+                    </div>
+                  </div>
+                )}
+
                 {highwayRoute.highway && (
                   <p className="text-xs font-mono text-slate-600">
                     Corridor: <strong className="text-slate-900">{highwayRoute.highway.code}</strong> ·{' '}
@@ -651,21 +665,56 @@ export function RoutePlannerView({
                     <li
                       key={seg.checkpoint.code}
                       className={`text-xs border rounded-lg p-3 flex items-center justify-between gap-3 ${
-                        seg.homeCityExempt
+                        seg.isFreeConnector || seg.homeCityExempt
                           ? 'border-emerald-200 bg-emerald-50/40'
+                          : seg.gateStatus === 'OffOpen'
+                          ? 'border-amber-200 bg-amber-50/40'
                           : 'border-slate-200'
                       }`}
                     >
                       <div>
-                        <p className="font-mono font-semibold text-slate-900">
-                          Checkpoint {seg.checkpoint.code}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-mono font-semibold text-slate-900">
+                            Checkpoint {seg.checkpoint.code}
+                          </p>
+                          {seg.gateStatus === 'OffOpen' && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                              OFF · GATES OPEN
+                            </span>
+                          )}
+                          {seg.isFreeConnector && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300">
+                              FREE OPEN (0 ION)
+                            </span>
+                          )}
+                          {seg.bypassedForOrigin && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-100 text-blue-900 border border-blue-300">
+                              BYPASSED (0 ION)
+                            </span>
+                          )}
+                        </div>
                         <p className="text-slate-500 mt-0.5 flex flex-wrap items-center gap-1 font-mono">
                           <span>{seg.checkpoint.fromAreaCode}</span>
                           <ArrowRight className="w-3 h-3" />
                           <span>{seg.checkpoint.toAreaCode}</span>
-                          <span>· {highwayRoute.selectedLane.name}</span>
+                          <span>
+                            ·{' '}
+                            {seg.isFreeConnector
+                              ? 'Free Open Connector'
+                              : highwayRoute.selectedLane.name}
+                          </span>
                         </p>
+                        {seg.gateStatus === 'OffOpen' && (
+                          <p className="text-[11px] text-amber-800 mt-0.5">
+                            Gates open — being on highway assumes ticket
+                            {seg.assumedTicketFrom ? ` (${seg.assumedTicketFrom})` : ''}; log entry in Open-Gate Check-In.
+                          </p>
+                        )}
+                        {seg.isFreeConnector && (
+                          <p className="text-[11px] font-medium text-emerald-700 mt-0.5">
+                            Free Open Entry Connector (0 ION) — optional self-log in Open-Gate Check-In
+                          </p>
+                        )}
                         {seg.homeCityExempt && (
                           <p className="text-[11px] font-medium text-emerald-700 mt-0.5">
                             {isRootCitySpecialDest
@@ -674,7 +723,7 @@ export function RoutePlannerView({
                             {seg.laneSurchargeIon > 0 && ` + ${seg.laneSurchargeIon} ION tier fee`}
                           </p>
                         )}
-                        {!seg.homeCityExempt && seg.laneSurchargeIon > 0 && (
+                        {!seg.homeCityExempt && !seg.isFreeConnector && !seg.bypassedForOrigin && seg.laneSurchargeIon > 0 && (
                           <p className="text-[11px] font-mono text-slate-500 mt-0.5">
                             {seg.basePriceIon} ION base + {seg.laneSurchargeIon} ION lane
                           </p>
