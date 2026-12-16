@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Building2,
   CheckCircle2,
   Copy,
@@ -35,6 +36,7 @@ import {
   getCardVerificationRequirement,
 } from '../lib/bankEconomics';
 import { FindBar } from './FindBar';
+import { CitizenCodeInput } from './CitizenCodeInput';
 
 const BUSINESS_CATEGORIES = [
   'Retail',
@@ -91,6 +93,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
     quickPayCodes,
     taxBills,
     operatorSession,
+    isRegistryOwner,
     upsertDoc,
     notify,
   } = useCivic();
@@ -152,6 +155,10 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
   );
   const [extraUpiSlug, setExtraUpiSlug] = useState('');
   const [extraUpiProvider, setExtraUpiProvider] = useState(BUSINESS_UPI_PROVIDERS[0]);
+
+  // Business Ownership Transfer State
+  const [showTransferBiz, setShowTransferBiz] = useState(false);
+  const [transferNewOwnerCzId, setTransferNewOwnerCzId] = useState('');
 
   // Gov Business Tax Assessment State (non-scoped mode)
   const [govTaxIon, setGovTaxIon] = useState('25');
@@ -644,6 +651,134 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to open business account.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // 2b. Transfer Entire Business (Merchant + Linked Business Bank Accounts + Cards + Unpaid Business Taxes)
+  // ---------------------------------------------------------------------------
+  const canTransferMerchant = Boolean(
+    activeMerchant &&
+      operatorSession?.type !== 'agent' &&
+      (Boolean(scopedCitizenDocId && activeMerchant.citizenDocId === scopedCitizenDocId) ||
+        Boolean(operatorSession?.canDeleteOrTransfer) ||
+        isRegistryOwner)
+  );
+
+  const handleTransferMerchantBusiness = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeMerchant || !canTransferMerchant || busy) return;
+    const newOwner = citizens.find((c) => c.docId === transferNewOwnerCzId);
+    if (!newOwner) {
+      notify('Select a valid recipient Citizen ID (CZ) to transfer this business to.', 'error');
+      return;
+    }
+    if (newOwner.docId === activeMerchant.citizenDocId) {
+      notify('That citizen already owns this business.', 'error');
+      return;
+    }
+
+    const oldOwnerId = activeMerchant.citizenDocId || 'Unknown';
+    const actorMark = operatorSession
+      ? operatorSession.officialMark
+      : `CZ:${merchantOwner?.username || oldOwnerId}`;
+
+    setBusy(true);
+    try {
+      const txId = generateBankTxId('TR', activeMerchant.areaCode || 'BIZ');
+      const timestamp = new Date().toISOString();
+
+      // 1. Transfer Merchant Record
+      await upsertDoc('finance', activeMerchant.id, {
+        citizenDocId: newOwner.docId.slice(0, 40),
+      });
+
+      // 2. Transfer all linked Business Bank Accounts & their cards
+      const targetBizBanks = bankAccounts.filter(
+        (b) =>
+          b.id === activeMerchant.bankAccountId ||
+          b.docId === activeMerchant.bankDocId ||
+          (b.accountType === 'Business' &&
+            b.citizenDocId === oldOwnerId &&
+            (b.accountLabel || '').toLowerCase().includes((activeMerchant.businessName || '').toLowerCase()))
+      );
+      const bizBankIds = new Set(targetBizBanks.map((b) => b.id));
+      for (const b of targetBizBanks) {
+        const logTx: BankTransaction = {
+          id: `tx_${Date.now()}_biztr`,
+          txId,
+          timestamp,
+          type: 'Transfer',
+          amountEmr: 0,
+          counterparty: `${newOwner.username} (${newOwner.docId})`,
+          branchCode: b.branchCode,
+          note: `Business ownership transferred ${oldOwnerId} → ${newOwner.docId} by ${actorMark}`,
+        };
+        await upsertDoc('finance', b.id, {
+          citizenDocId: newOwner.docId.slice(0, 40),
+          isDefaultUsernameReceive: false,
+          transactions: [logTx, ...(b.transactions || [])].slice(0, 100),
+        });
+      }
+
+      // 3. Transfer cards linked to those Business accounts
+      for (const card of bankCards.filter(
+        (c) => c.bankAccountId && bizBankIds.has(c.bankAccountId)
+      )) {
+        await upsertDoc('finance', card.id, {
+          citizenDocId: newOwner.docId.slice(0, 40),
+        });
+      }
+
+      // 4. Transfer unpaid Business tax bills directly tied to this merchant
+      for (const tax of unpaidBusinessTaxes.filter(
+        (t) => t.linkedPlotDocId === activeMerchant.docId
+      )) {
+        await upsertDoc('finance', tax.id, {
+          citizenDocId: newOwner.docId.slice(0, 40),
+        });
+      }
+
+      // 5. Notify new owner
+      if (merchantPrimaryBank) {
+        await upsertDoc(
+          'finance',
+          `alr_tr_${Date.now()}`,
+          {
+            kind: 'bank_alert',
+            docId: generateDocId('ALR', activeMerchant.areaCode || 'BIZ'),
+            citizenDocId: newOwner.docId.slice(0, 40),
+            bankAccountId: merchantPrimaryBank.id.slice(0, 128),
+            bankDocId: merchantPrimaryBank.docId.slice(0, 40),
+            branchCode: (activeMerchant.branchCode || 'BR-MAIN').slice(0, 32),
+            alertType: 'BranchChange',
+            severity: 'info',
+            title: `Business Transferred to You: ${activeMerchant.businessName}`.slice(0, 120),
+            message: `${activeMerchant.businessName} (${activeMerchant.docId}) and ${targetBizBanks.length} Business Bank Account(s) were transferred to ${newOwner.username}.`.slice(
+              0,
+              320
+            ),
+            read: false,
+            status: 'Active',
+            madeByMark: actorMark.slice(0, 80),
+          },
+          true
+        );
+      }
+
+      setShowTransferBiz(false);
+      setTransferNewOwnerCzId('');
+      notify(
+        `Transferred "${activeMerchant.businessName}" (${activeMerchant.docId}) & ${targetBizBanks.length} Business account(s) to ${newOwner.username} (${newOwner.docId}).`,
+        'success'
+      );
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Failed to transfer business ownership.',
+        'error'
+      );
     } finally {
       setBusy(false);
     }
@@ -1667,19 +1802,68 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                 </p>
               </div>
 
-              {activeMerchant.businessUpiId && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleCopy(activeMerchant.businessUpiId || '', 'Business UPI ID')
-                  }
-                  className="min-h-[40px] px-3.5 py-2 text-xs font-mono font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100/70 rounded-xl flex items-center gap-2 cursor-pointer"
-                >
-                  <span>{activeMerchant.businessUpiId}</span>
-                  <Copy className="w-3.5 h-3.5 text-emerald-700" />
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {activeMerchant.businessUpiId && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopy(activeMerchant.businessUpiId || '', 'Business UPI ID')
+                    }
+                    className="min-h-[40px] px-3.5 py-2 text-xs font-mono font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100/70 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    <span>{activeMerchant.businessUpiId}</span>
+                    <Copy className="w-3.5 h-3.5 text-emerald-700" />
+                  </button>
+                )}
+                {canTransferMerchant && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTransferBiz((v) => !v)}
+                    className="min-h-[40px] px-3.5 py-2 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-xl flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    <span>{showTransferBiz ? 'Close Transfer' : 'Transfer Business'}</span>
+                  </button>
+                )}
+              </div>
             </div>
+
+            {showTransferBiz && canTransferMerchant && (
+              <form
+                onSubmit={(e) => void handleTransferMerchantBusiness(e)}
+                className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-4 space-y-3"
+              >
+                <div>
+                  <p className="text-xs font-bold text-indigo-950">
+                    Transfer Business Ownership ({activeMerchant.docId})
+                  </p>
+                  <p className="text-[11px] text-indigo-900/80 mt-0.5">
+                    Transfers this business, its Business Bank Account(s), linked debit/credit cards, and unpaid business tax bills to another citizen CZ ID.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                  <div className="sm:col-span-8">
+                    <CitizenCodeInput
+                      label="New Owner Citizen CZ ID or MC Username"
+                      value={transferNewOwnerCzId}
+                      onChange={(czId) => setTransferNewOwnerCzId(czId)}
+                      requireAgentAuth={false}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={
+                      busy ||
+                      !transferNewOwnerCzId ||
+                      transferNewOwnerCzId === activeMerchant.citizenDocId
+                    }
+                    className="sm:col-span-4 min-h-[42px] px-4 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-40 rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    {busy ? 'Transferring...' : 'Confirm Transfer'}
+                  </button>
+                </div>
+              </form>
+            )}
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
               <div>

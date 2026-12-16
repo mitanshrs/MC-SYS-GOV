@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Copy,
   FileSearch,
   Search,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
@@ -32,6 +34,11 @@ export type GovTargetTab =
   | 'bank'
   | 'requests_alerts';
 
+type DeleteTarget =
+  | { mode: 'collection'; subcollection: string; id: string }
+  | { mode: 'civicRecord'; citizenId: string; recordDocId: string }
+  | { mode: 'unsupported'; reason: string };
+
 interface IndexedDocument {
   key: string;
   docId: string;
@@ -47,6 +54,7 @@ interface IndexedDocument {
   approvedByMark?: string;
   approvalStatus?: string;
   targetTab?: GovTargetTab;
+  deleteTarget?: DeleteTarget;
   searchTokens: string;
   details: { label: string; value: string; mono?: boolean; jumpDocId?: string }[];
   notes?: string[];
@@ -80,8 +88,14 @@ export function UniversalDocSearchView({
     bankCards,
     bankRequests,
     bankAlerts,
+    merchants,
+    quickPayCodes,
     taxBills,
     scanLogs,
+    operatorSession,
+    isRegistryOwner,
+    upsertDoc,
+    removeDoc,
     hasTool,
     notify,
   } = useCivic();
@@ -90,6 +104,17 @@ export function UniversalDocSearchView({
   const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState<SearchCategory>('all');
   const [selectedKey, setSelectedKey] = useState<string>('');
+  const [showManualDeleter, setShowManualDeleter] = useState(false);
+  const [manualDeleteId, setManualDeleteId] = useState('');
+  const [manualDeleteAck, setManualDeleteAck] = useState(false);
+  const [inspectorConfirmId, setInspectorConfirmId] = useState('');
+  const [deletingDoc, setDeletingDoc] = useState(false);
+
+  const canUseUniversalDeleter = Boolean(
+    operatorSession &&
+      operatorSession.type !== 'agent' &&
+      (operatorSession.canDeleteOrTransfer || isRegistryOwner)
+  );
 
   useEffect(() => {
     if (initialQuery) {
@@ -124,6 +149,7 @@ export function UniversalDocSearchView({
         approvedByMark: c.approvedByMark,
         approvalStatus: c.approvalStatus,
         targetTab: 'citizens',
+        deleteTarget: { mode: 'collection', subcollection: 'citizens', id: c.id },
         searchTokens: [
           c.docId,
           c.username,
@@ -180,6 +206,7 @@ export function UniversalDocSearchView({
           madeByMark: rec.madeByMark,
           approvedByMark: rec.approvedByMark,
           targetTab: 'citizens',
+          deleteTarget: { mode: 'civicRecord', citizenId: c.id, recordDocId: rec.docId },
           searchTokens: [
             rec.docId,
             rec.type,
@@ -228,6 +255,7 @@ export function UniversalDocSearchView({
         approvedByMark: p.approvedByMark,
         approvalStatus: p.approvalStatus,
         targetTab: 'plots',
+        deleteTarget: { mode: 'collection', subcollection: 'plots', id: p.id },
         searchTokens: [
           p.docId,
           p.name,
@@ -302,6 +330,7 @@ export function UniversalDocSearchView({
         approvedByMark: ps.approvedByMark,
         approvalStatus: ps.approvalStatus,
         targetTab: 'passes',
+        deleteTarget: { mode: 'collection', subcollection: 'passes', id: ps.id },
         searchTokens: [
           ps.docId,
           ps.kind,
@@ -385,6 +414,7 @@ export function UniversalDocSearchView({
         approvedByMark: br.approvedByMark,
         approvalStatus: br.approvalStatus,
         targetTab: 'bank',
+        deleteTarget: { mode: 'collection', subcollection: 'finance', id: br.id },
         searchTokens: [
           br.docId,
           br.branchCode || '',
@@ -424,6 +454,7 @@ export function UniversalDocSearchView({
         approvedByMark: bk.approvedByMark,
         approvalStatus: bk.approvalStatus,
         targetTab: 'bank',
+        deleteTarget: { mode: 'collection', subcollection: 'finance', id: bk.id },
         searchTokens: [
           bk.docId,
           bk.citizenDocId || '',
@@ -496,6 +527,10 @@ export function UniversalDocSearchView({
           amountIon: tx.amountIon !== undefined ? Math.abs(tx.amountIon) : undefined,
           madeByMark: tx.tellerMark,
           targetTab: 'bank',
+          deleteTarget: {
+            mode: 'unsupported',
+            reason: `Embedded receipt inside bank ledger ${bk.docId}. Delete bank account ${bk.docId} if removing the account.`,
+          },
           searchTokens: [
             tx.txId,
             tx.type,
@@ -555,6 +590,7 @@ export function UniversalDocSearchView({
         approvedByMark: cd.approvedByMark,
         approvalStatus: cd.approvalStatus,
         targetTab: 'bank',
+        deleteTarget: { mode: 'collection', subcollection: 'finance', id: cd.id },
         searchTokens: [
           cd.docId,
           cd.cardNumber || '',
@@ -606,6 +642,7 @@ export function UniversalDocSearchView({
         approvedByMark: rq.approvedByMark,
         approvalStatus: rq.approvalStatus,
         targetTab: 'requests_alerts',
+        deleteTarget: { mode: 'collection', subcollection: 'finance', id: rq.id },
         searchTokens: [
           rq.docId,
           rq.requestType || '',
@@ -648,6 +685,7 @@ export function UniversalDocSearchView({
         statusTone: al.severity === 'high' ? 'red' : al.severity === 'warning' ? 'amber' : 'slate',
         madeByMark: al.madeByMark,
         targetTab: 'requests_alerts',
+        deleteTarget: { mode: 'collection', subcollection: 'finance', id: al.id },
         searchTokens: [
           al.docId,
           al.alertType || '',
@@ -688,6 +726,7 @@ export function UniversalDocSearchView({
         approvedByMark: tx.approvedByMark,
         approvalStatus: tx.approvalStatus,
         targetTab: 'bank',
+        deleteTarget: { mode: 'collection', subcollection: 'finance', id: tx.id },
         searchTokens: [
           tx.docId,
           tx.citizenDocId || '',
@@ -737,6 +776,7 @@ export function UniversalDocSearchView({
             : 'red',
         madeByMark: sc.workerMark,
         targetTab: 'vip_lane',
+        deleteTarget: { mode: 'collection', subcollection: 'finance', id: sc.id },
         searchTokens: [
           sc.docId,
           sc.checkpointCode || '',
@@ -786,6 +826,7 @@ export function UniversalDocSearchView({
         status: b.active ? 'Active' : 'Inactive',
         statusTone: b.active ? 'emerald' : 'slate',
         targetTab: 'queue_staff',
+        deleteTarget: { mode: 'collection', subcollection: 'staff', id: b.id },
         searchTokens: [b.docId, b.officialMark, b.name, b.areaCode, b.code].join(' ').toLowerCase(),
         details: [
           { label: 'Building Doc ID', value: b.docId, mono: true },
@@ -811,6 +852,7 @@ export function UniversalDocSearchView({
         status: w.active ? 'Active' : 'Inactive',
         statusTone: w.active ? 'emerald' : 'slate',
         targetTab: 'queue_staff',
+        deleteTarget: { mode: 'collection', subcollection: 'staff', id: w.id },
         searchTokens: [
           w.docId,
           w.officialMark,
@@ -853,6 +895,7 @@ export function UniversalDocSearchView({
         statusTone: s.active ? 'emerald' : 'slate',
         amountIon: s.commissionEarnedIon ?? 0,
         targetTab: 'queue_staff',
+        deleteTarget: { mode: 'collection', subcollection: 'staff', id: s.id },
         searchTokens: [
           s.docId,
           s.officialMark,
@@ -872,7 +915,21 @@ export function UniversalDocSearchView({
             mono: true,
             jumpDocId: s.ownerCitizenDocId,
           },
-          { label: 'Commission Earned / Paid', value: `${s.commissionEarnedIon ?? 0} ION earned · ${s.commissionPaidIon ?? 0} ION paid`, mono: true },
+          {
+            label: 'Cash Collected / Remitted',
+            value: `${s.cashCollectedIon ?? 0} ION collected · ${s.cashRemittedIon ?? 0} ION remitted (${Math.max(0, (s.cashCollectedIon ?? 0) - (s.cashRemittedIon ?? 0))} ION owed)`,
+            mono: true,
+          },
+          {
+            label: 'Online Sales (Direct to Gov)',
+            value: `${s.onlineSalesIon ?? 0} ION`,
+            mono: true,
+          },
+          {
+            label: '5% Commission Earned / Paid',
+            value: `${s.commissionEarnedIon ?? 0} ION earned · ${s.commissionPaidIon ?? 0} ION paid`,
+            mono: true,
+          },
         ],
         notes: (s.sellers || []).map(
           (sl) => `${sl.officialMark} · ${sl.username}${sl.linkedCitizenDocId ? ` (CZ ${sl.linkedCitizenDocId})` : ''}`
@@ -895,6 +952,7 @@ export function UniversalDocSearchView({
         madeByMark: a.madeByMark,
         approvedByMark: a.approvedByMark || `Pending ${a.requiredRank}`,
         targetTab: 'queue_staff',
+        deleteTarget: { mode: 'collection', subcollection: 'approvals', id: a.id },
         searchTokens: [
           a.id,
           a.targetDocId,
@@ -918,6 +976,112 @@ export function UniversalDocSearchView({
       });
     }
 
+    for (const mr of merchants) {
+      const owner = citizens.find((c) => c.docId === mr.citizenDocId);
+      items.push({
+        key: `mr:${mr.id}`,
+        docId: mr.docId,
+        prefix: 'MR',
+        typeLabel: 'Merchant Business',
+        category: 'finance',
+        title: mr.businessName || mr.docId,
+        subtitle: `${mr.businessCategory || 'Retail'} · Owner ${owner ? `${owner.username} (${mr.citizenDocId})` : mr.citizenDocId || '—'} · UPI ${mr.businessUpiId || '—'}`,
+        status: mr.fraudFlagged ? 'Fraud Flagged' : mr.status || 'Active',
+        statusTone: mr.fraudFlagged ? 'red' : 'emerald',
+        madeByMark: mr.madeByMark,
+        approvedByMark: mr.approvedByMark,
+        approvalStatus: mr.approvalStatus,
+        targetTab: 'bank',
+        deleteTarget: { mode: 'collection', subcollection: 'finance', id: mr.id },
+        searchTokens: [
+          mr.docId,
+          mr.businessName || '',
+          mr.businessCategory || '',
+          mr.businessUpiId || '',
+          mr.citizenDocId || '',
+          owner?.username || '',
+          mr.bankDocId || '',
+          mr.areaCode || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Merchant Doc ID', value: mr.docId, mono: true },
+          { label: 'Business Name', value: mr.businessName || '—' },
+          {
+            label: 'Owner Citizen CZ',
+            value: owner ? `${owner.username} (${mr.citizenDocId})` : mr.citizenDocId || '—',
+            mono: true,
+            jumpDocId: mr.citizenDocId,
+          },
+          { label: 'Business Bank Account', value: mr.bankDocId || '—', mono: true, jumpDocId: mr.bankDocId },
+          { label: 'Business UPI ID', value: mr.businessUpiId || '—', mono: true },
+          {
+            label: 'Sales & Tax Ledger',
+            value: `${(mr.totalSalesEmr ?? 0).toLocaleString()} EMR sales · ${(mr.totalTaxAccruedEmr ?? 0).toLocaleString()} EMR tax`,
+            mono: true,
+          },
+        ],
+      });
+    }
+
+    for (const qp of quickPayCodes) {
+      const owner = citizens.find((c) => c.docId === qp.citizenDocId);
+      items.push({
+        key: `qp:${qp.id}`,
+        docId: qp.docId,
+        prefix: 'QP',
+        typeLabel: `Quick Pay (${qp.codeType || 'OneTime'})`,
+        category: 'finance',
+        title: `${qp.cardNetwork || 'Card'} •••• ${qp.cardLast4 || ''} — ${owner ? owner.username : qp.citizenDocId || ''}`,
+        subtitle: `Code ${qp.quickPayCode || '—'} · Max ${qp.maxAmountEmr ?? 0} EMR · ${qp.status || 'Active'}`,
+        status: qp.status || 'Active',
+        statusTone: qp.status === 'Active' ? 'emerald' : 'slate',
+        madeByMark: qp.madeByMark,
+        targetTab: 'bank',
+        deleteTarget: { mode: 'collection', subcollection: 'finance', id: qp.id },
+        searchTokens: [
+          qp.docId,
+          qp.quickPayCode || '',
+          qp.cardNetwork || '',
+          qp.cardLast4 || '',
+          qp.citizenDocId || '',
+          owner?.username || '',
+          qp.bankDocId || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Quick Pay Doc ID', value: qp.docId, mono: true },
+          { label: 'Card', value: `${qp.cardNetwork || ''} •••• ${qp.cardLast4 || ''}`, mono: true },
+          { label: 'Owner Citizen', value: owner ? `${owner.username} (${qp.citizenDocId})` : qp.citizenDocId || '—', mono: true, jumpDocId: qp.citizenDocId },
+          { label: 'Max Amount', value: `${(qp.maxAmountEmr ?? 0).toLocaleString()} EMR`, mono: true },
+          { label: 'Status', value: qp.status || 'Active' },
+        ],
+      });
+    }
+
+    for (const r of roles) {
+      items.push({
+        key: `role:${r.id}`,
+        docId: r.code,
+        prefix: 'ROLE',
+        typeLabel: 'Civic Access Role',
+        category: 'staff',
+        title: r.name,
+        subtitle: `${r.code} · ${r.allowedTools.length} tools${r.canDeleteOrTransfer ? ' · Delete/Transfer' : ''}`,
+        targetTab: 'queue_staff',
+        deleteTarget: { mode: 'collection', subcollection: 'roles', id: r.id },
+        searchTokens: [r.id, r.code, r.name, r.description || ''].join(' ').toLowerCase(),
+        details: [
+          { label: 'Role Code', value: r.code, mono: true },
+          { label: 'Role Name', value: r.name },
+          { label: 'Allowed Tools', value: r.allowedTools.join(', ') || 'None', mono: true },
+          { label: 'Delete/Transfer Permission', value: r.canDeleteOrTransfer ? 'Yes' : 'No' },
+        ],
+      });
+    }
+
     // 8. Network Infrastructure (Territories, Stations, Rail Lines, Highways)
     for (const t of territories) {
       items.push({
@@ -929,6 +1093,7 @@ export function UniversalDocSearchView({
         title: t.name,
         subtitle: `${t.fullCode}${t.parentCode ? ` · Part of ${t.parentCode}` : ''}`,
         targetTab: 'transit',
+        deleteTarget: { mode: 'collection', subcollection: 'territories', id: t.id },
         searchTokens: [t.fullCode, t.code, t.name, t.kind, t.parentCode || '', t.notes || ''].join(' ').toLowerCase(),
         details: [
           { label: 'Official Area Code', value: t.fullCode, mono: true },
@@ -950,6 +1115,7 @@ export function UniversalDocSearchView({
         title: st.name,
         subtitle: `${st.code} · Area ${st.areaCode} · ${st.tiersServed.join(', ')}`,
         targetTab: 'transit',
+        deleteTarget: { mode: 'collection', subcollection: 'stations', id: st.id },
         searchTokens: [st.code, st.name, st.areaCode, st.tiersServed.join(' ')].join(' ').toLowerCase(),
         details: [
           { label: 'Station Code', value: st.code, mono: true },
@@ -972,6 +1138,7 @@ export function UniversalDocSearchView({
         status: rl.status,
         statusTone: rl.status === 'Active' ? 'emerald' : rl.status === 'Digging' ? 'amber' : 'slate',
         targetTab: 'transit',
+        deleteTarget: { mode: 'collection', subcollection: 'railLines', id: rl.id },
         searchTokens: [rl.code, rl.name, rl.tier, rl.status, rl.governingBody].join(' ').toLowerCase(),
         details: [
           { label: 'Line Code', value: rl.code, mono: true },
@@ -998,6 +1165,7 @@ export function UniversalDocSearchView({
         title: hw.name,
         subtitle: `${hw.code} · ${hw.orderedStops.join(' → ')} · ${hw.checkpoints.length} checkpoints`,
         targetTab: 'transit',
+        deleteTarget: { mode: 'collection', subcollection: 'highways', id: hw.id },
         searchTokens: [
           hw.code,
           hw.name,
@@ -1032,6 +1200,8 @@ export function UniversalDocSearchView({
     bankCards,
     bankRequests,
     bankAlerts,
+    merchants,
+    quickPayCodes,
     taxBills,
     scanLogs,
     buildings,
@@ -1068,6 +1238,72 @@ export function UniversalDocSearchView({
   const selectedDoc =
     results.find((d) => d.key === selectedKey) || results[0] || null;
 
+  useEffect(() => {
+    setInspectorConfirmId('');
+  }, [selectedDoc?.key]);
+
+  const manualMatchedDoc = useMemo(() => {
+    const clean = manualDeleteId.trim().toLowerCase();
+    if (!clean) return null;
+    return allDocs.find((d) => d.docId.toLowerCase() === clean) || null;
+  }, [manualDeleteId, allDocs]);
+
+  const executeUniversalDelete = async (
+    docItem: IndexedDocument,
+    typedConfirmation: string
+  ) => {
+    if (!canUseUniversalDeleter) {
+      notify('Only Government Directors / Admins with Delete authority can delete documents.', 'error');
+      return;
+    }
+    if (typedConfirmation.trim().toLowerCase() !== docItem.docId.toLowerCase()) {
+      notify(`Type the exact Document ID (${docItem.docId}) manually to confirm deletion.`, 'error');
+      return;
+    }
+    const target = docItem.deleteTarget;
+    if (!target || target.mode === 'unsupported') {
+      notify(
+        target?.mode === 'unsupported'
+          ? target.reason
+          : 'This record cannot be deleted directly.',
+        'error'
+      );
+      return;
+    }
+
+    setDeletingDoc(true);
+    try {
+      if (target.mode === 'civicRecord') {
+        const cz = citizens.find((c) => c.id === target.citizenId);
+        if (!cz) {
+          notify('Parent Citizen record not found.', 'error');
+          return;
+        }
+        const nextRecords = cz.civicRecords.filter(
+          (r) => r.docId !== target.recordDocId
+        );
+        await upsertDoc(
+          'citizens',
+          cz.id,
+          { civicRecords: nextRecords },
+          false
+        );
+        notify(`Deleted Civic Record ${docItem.docId} from ${cz.docId}`, 'success');
+      } else {
+        await removeDoc(target.subcollection, target.id);
+        notify(`Permanently deleted ${docItem.docId} (${docItem.typeLabel})`, 'success');
+      }
+      setManualDeleteId('');
+      setManualDeleteAck(false);
+      setInspectorConfirmId('');
+      if (selectedKey === docItem.key) {
+        setSelectedKey('');
+      }
+    } finally {
+      setDeletingDoc(false);
+    }
+  };
+
   const canJumpTo = (tab?: GovTargetTab): boolean => {
     if (!tab || !onNavigateTab) return false;
     if (tab === 'queue_staff') {
@@ -1087,21 +1323,143 @@ export function UniversalDocSearchView({
     { id: 'citizens', label: 'CZ / CR' },
     { id: 'passes', label: 'TR / HW / IC / PP / MB' },
     { id: 'plots', label: 'Plots (PL)' },
-    { id: 'finance', label: 'BK / BR / DP / WD / UP / TX' },
+    { id: 'finance', label: 'BK / CD / MR / QP / TX' },
     { id: 'staff', label: 'GO / WK / SH / APR' },
     { id: 'network', label: 'Network' },
   ];
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-slate-900">
-          Universal Document ID Searcher
-        </h2>
-        <p className="text-sm text-slate-600 mt-0.5">
-          Admin, Management &amp; City Office lookup across every official document ID (CZ, CR, PL, TR, HW, IC, PP, MB, BK, BR, DP, WD, UP, TX, SC, GO, WK, SH), UPI ID, staff mark, or citizen username.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">
+            Universal Document ID Searcher &amp; Deleter
+          </h2>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Admin, Management &amp; City Office lookup across every official document ID (CZ, CR, PL, TR, HW, IC, PP, MB, BK, BR, CD, MR, QP, DP, WD, UP, TX, SC, GO, WK, SH, APR), UPI ID, staff mark, or citizen username.
+          </p>
+        </div>
+        {canUseUniversalDeleter && (
+          <button
+            type="button"
+            onClick={() => {
+              setShowManualDeleter((v) => !v);
+              setManualDeleteId('');
+              setManualDeleteAck(false);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
+              showManualDeleter
+                ? 'bg-red-700 text-white border-red-700'
+                : 'bg-red-50 text-red-800 border-red-200 hover:bg-red-100'
+            }`}
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>{showManualDeleter ? 'Close Manual-ID Deleter' : 'Universal Doc Deleter'}</span>
+          </button>
+        )}
       </div>
+
+      {/* Universal Manual-ID Document Deleter (Paste disabled to prevent accidental deletion) */}
+      {canUseUniversalDeleter && showManualDeleter && (
+        <div className="bg-red-50/70 border border-red-200 rounded-xl p-5 space-y-4">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+            <div>
+              <h3 className="text-sm font-bold text-red-900">
+                Universal Manual-ID Document Deleter
+              </h3>
+              <p className="text-xs text-red-800 mt-0.5">
+                Type the exact Document ID manually (pasting is disabled) to verify and permanently remove any record from Firestore.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+            <div className="md:col-span-7 space-y-2">
+              <label className="block text-xs font-semibold text-red-900">
+                Manual Document ID Confirmation (No Paste)
+              </label>
+              <input
+                type="text"
+                value={manualDeleteId}
+                onChange={(e) => {
+                  setManualDeleteId(e.target.value);
+                  setManualDeleteAck(false);
+                }}
+                onPaste={(e) => e.preventDefault()}
+                onDrop={(e) => e.preventDefault()}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="Type exact Doc ID manually, e.g. MR-MC01-1001 or PL-MC01-1002"
+                className="w-full px-3.5 py-2.5 text-sm font-mono bg-white border border-red-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-600/20 focus:border-red-700"
+              />
+              {manualDeleteId.trim() && !manualMatchedDoc && (
+                <p className="text-xs text-red-700 font-mono">
+                  No exact Document ID match found for “{manualDeleteId.trim()}”.
+                </p>
+              )}
+              {manualMatchedDoc && (
+                <div className="bg-white border border-red-200 rounded-lg p-3 text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-red-800">
+                      {manualMatchedDoc.docId}
+                    </span>
+                    <span className="text-slate-500">{manualMatchedDoc.typeLabel}</span>
+                  </div>
+                  <p className="font-semibold text-slate-900">{manualMatchedDoc.title}</p>
+                  <p className="text-slate-600">{manualMatchedDoc.subtitle}</p>
+                  {manualMatchedDoc.deleteTarget?.mode === 'unsupported' && (
+                    <p className="text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1">
+                      {manualMatchedDoc.deleteTarget.reason}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="md:col-span-5 bg-white border border-red-200 rounded-lg p-3.5 space-y-3">
+              <label className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={manualDeleteAck}
+                  onChange={(e) => setManualDeleteAck(e.target.checked)}
+                  disabled={
+                    !manualMatchedDoc ||
+                    manualMatchedDoc.deleteTarget?.mode === 'unsupported'
+                  }
+                  className="mt-0.5 rounded border-red-300"
+                />
+                <span>
+                  Confirm permanent deletion of{' '}
+                  <strong className="font-mono">
+                    {manualMatchedDoc ? manualMatchedDoc.docId : 'matched ID'}
+                  </strong>
+                  . This cannot be undone.
+                </span>
+              </label>
+              <button
+                type="button"
+                disabled={
+                  deletingDoc ||
+                  !manualMatchedDoc ||
+                  manualMatchedDoc.deleteTarget?.mode === 'unsupported' ||
+                  !manualDeleteAck ||
+                  manualDeleteId.trim().toLowerCase() !==
+                    manualMatchedDoc.docId.toLowerCase()
+                }
+                onClick={() =>
+                  manualMatchedDoc &&
+                  void executeUniversalDelete(manualMatchedDoc, manualDeleteId)
+                }
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-700 rounded-lg hover:bg-red-800 disabled:opacity-40 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deletingDoc ? 'Deleting...' : 'Permanently Delete Document'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Prominent Universal Search Bar */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -1113,7 +1471,7 @@ export function UniversalDocSearchView({
             onChange={(e) => setQuery(e.target.value)}
             autoComplete="off"
             spellCheck={false}
-            placeholder="Enter any Doc ID (e.g. CZ-MC03-1002, DP-MC01-..., WD-..., UP-..., name@mcbank, MC-01-ATS-02) or username..."
+            placeholder="Enter any Doc ID (e.g. CZ-MC03-1002, MR-..., QP-..., DP-MC01-..., UP-..., name@mcbank) or username..."
             className="w-full pl-10 pr-10 py-3 text-sm font-mono bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
           />
           {query && (
@@ -1327,6 +1685,57 @@ export function UniversalDocSearchView({
                   approvedByMark={selectedDoc.approvedByMark}
                   approvalStatus={selectedDoc.approvalStatus}
                 />
+              )}
+
+              {canUseUniversalDeleter && selectedDoc.deleteTarget && (
+                <div className="pt-4 border-t border-slate-100">
+                  {selectedDoc.deleteTarget.mode === 'unsupported' ? (
+                    <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                      {selectedDoc.deleteTarget.reason}
+                    </div>
+                  ) : (
+                    <div className="bg-red-50/70 border border-red-200 rounded-lg p-3.5 space-y-2.5">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-red-900">
+                        <Trash2 className="w-3.5 h-3.5 text-red-700" />
+                        <span>Delete Document (Manual ID Required)</span>
+                      </div>
+                      <p className="text-[11px] text-red-800">
+                        Type <span className="font-mono font-bold">{selectedDoc.docId}</span> manually below (paste blocked) to permanently delete this record.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={inspectorConfirmId}
+                          onChange={(e) => setInspectorConfirmId(e.target.value)}
+                          onPaste={(e) => e.preventDefault()}
+                          onDrop={(e) => e.preventDefault()}
+                          autoComplete="off"
+                          spellCheck={false}
+                          placeholder={`Type ${selectedDoc.docId} manually`}
+                          className="flex-1 min-w-[200px] px-3 py-1.5 text-xs font-mono bg-white border border-red-300 rounded-md"
+                        />
+                        <button
+                          type="button"
+                          disabled={
+                            deletingDoc ||
+                            inspectorConfirmId.trim().toLowerCase() !==
+                              selectedDoc.docId.toLowerCase()
+                          }
+                          onClick={() =>
+                            void executeUniversalDelete(
+                              selectedDoc,
+                              inspectorConfirmId
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-red-700 rounded-md hover:bg-red-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{deletingDoc ? 'Deleting...' : 'Confirm Delete'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           ) : (

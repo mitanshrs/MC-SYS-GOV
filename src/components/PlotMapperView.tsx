@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Grid3X3, KeyRound, MapPin, Plus, Trash2 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
-import { generateDocId } from '../lib/currency';
+import { generateDocId, ionToEmr } from '../lib/currency';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
 import { Plot, PlotBlock } from '../types/civic';
 import { CitizenCodeInput } from './CitizenCodeInput';
@@ -18,6 +18,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
     territories,
     citizens,
     plots,
+    bankAccounts,
     operatorSession,
     checkAgentCzAccess,
     upsertDoc,
@@ -80,6 +81,8 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
   const [minZ, setMinZ] = useState(20);
   const [maxZ, setMaxZ] = useState(22);
   const [defaultRateIon, setDefaultRateIon] = useState(25);
+  const [agentPaymentMethod, setAgentPaymentMethod] = useState<'Cash' | 'Online'>('Cash');
+  const [payerBankAccountId, setPayerBankAccountId] = useState('');
 
   // Add single custom block to selected plot
   const [singleX, setSingleX] = useState(0);
@@ -183,6 +186,18 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
     const id = `pl_${Date.now()}`;
 
     const isAgent = operatorSession?.type === 'agent';
+    const customerBanks = bankAccounts.filter(
+      (b) => b.citizenDocId === targetCzId && (b.status || 'Active') === 'Active'
+    );
+    const effectiveBank =
+      customerBanks.find((b) => b.id === payerBankAccountId) || customerBanks[0];
+    if (isAgent && agentPaymentMethod === 'Online' && totalIon > 0) {
+      const neededEmr = ionToEmr(totalIon, emrPerIon);
+      if (!effectiveBank || (effectiveBank.emeraldBalance ?? 0) < neededEmr) {
+        notify(`Customer Online Bank needs at least ${neededEmr} EMR for this plot claim.`, 'error');
+        return;
+      }
+    }
     const isInstant = Boolean(operatorSession?.instantApproval);
     const madeByMark = operatorSession?.officialMark || `SELF-${targetCzId}`;
     const approvalStatus = isInstant ? 'Approved' : 'Pending_Gov_Worker';
@@ -229,6 +244,13 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
           madeByMark,
           isAgentSubmission: Boolean(isAgent),
           shopId: operatorSession?.shopId,
+          ...(isAgent
+            ? {
+                paymentMethod: agentPaymentMethod,
+                payerBankAccountId:
+                  agentPaymentMethod === 'Online' ? effectiveBank?.id : undefined,
+              }
+            : {}),
           requiredRank: 'Gov Worker',
           status: 'Pending',
         },
@@ -405,6 +427,41 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
               <input type="number" min={0} value={defaultRateIon} onChange={(e) => setDefaultRateIon(Number(e.target.value))} className="w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
             </div>
           </div>
+
+          {!scopedCitizenDocId && operatorSession?.type === 'agent' && (
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-slate-700">Agent Customer Payment Mode (5% Commission)</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={agentPaymentMethod}
+                  onChange={(e) => setAgentPaymentMethod(e.target.value as 'Cash' | 'Online')}
+                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                >
+                  <option value="Cash">Cash (Collect at Shop)</option>
+                  <option value="Online">Online (Customer Bank → Gov)</option>
+                </select>
+                {agentPaymentMethod === 'Online' && (
+                  <select
+                    value={payerBankAccountId || bankAccounts.find((b) => b.citizenDocId === newCitizenDocId && (b.status || 'Active') === 'Active')?.id || ''}
+                    onChange={(e) => setPayerBankAccountId(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                  >
+                    {bankAccounts.filter((b) => b.citizenDocId === newCitizenDocId && (b.status || 'Active') === 'Active').length === 0 ? (
+                      <option value="">No active customer bank</option>
+                    ) : (
+                      bankAccounts
+                        .filter((b) => b.citizenDocId === newCitizenDocId && (b.status || 'Active') === 'Active')
+                        .map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.docId} — {(b.emeraldBalance ?? 0).toLocaleString()} EMR
+                          </option>
+                        ))
+                    )}
+                  </select>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-100">
             <div className="text-xs text-slate-600 font-mono tabular-nums">

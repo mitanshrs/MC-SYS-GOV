@@ -5,6 +5,7 @@ import {
   Download,
   Edit3,
   Lock,
+  Scale,
   Settings,
   Shield,
   Store,
@@ -29,6 +30,7 @@ import { DualCurrencyDisplay } from './ProvenanceFooter';
 import { CivicRole, StaffRank, StaffRecord, ToolPermission } from '../types/civic';
 import { CitizenCodeInput } from './CitizenCodeInput';
 import { FindBar } from './FindBar';
+import { AgentSettlementView } from './AgentSettlementView';
 
 type SubTab = 'queue' | 'roles' | 'workers' | 'shops' | 'settings';
 
@@ -65,6 +67,7 @@ export function GovStaffAndQueueView() {
 
   const emrPerIon = registry?.emrPerIon ?? 1;
   const areas = territories.filter((t) => t.kind === 'city' || t.kind === 'special');
+  const [settlingShopId, setSettlingShopId] = useState<string | null>(null);
 
   const allCheckpoints = useMemo(
     () =>
@@ -1776,6 +1779,11 @@ export function GovStaffAndQueueView() {
                 0,
                 (shop.commissionEarnedIon ?? 0) - (shop.commissionPaidIon ?? 0)
               );
+              const cashOwed = Math.max(
+                0,
+                (shop.cashCollectedIon ?? 0) - (shop.cashRemittedIon ?? 0)
+              );
+              const isSettlingOpen = settlingShopId === shop.id;
               return (
                 <div key={shop.id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-4">
@@ -1785,15 +1793,30 @@ export function GovStaffAndQueueView() {
                       </p>
                       <h3 className="text-base font-bold text-slate-900">{shop.name}</h3>
                     </div>
-                    <div className="flex items-center gap-4">
+                    <div className="flex flex-wrap items-center gap-3">
                       <div className="text-right text-xs font-mono">
                         <p className="text-slate-500">
-                          Earned: {shop.commissionEarnedIon ?? 0} ION · Paid: {shop.commissionPaidIon ?? 0} ION
+                          Cash Owed: <strong className="text-amber-700">{cashOwed} ION</strong> · Online: {shop.onlineSalesIon ?? 0} ION
+                        </p>
+                        <p className="text-slate-500">
+                          5% Comm Earned: {shop.commissionEarnedIon ?? 0} ION · Paid: {shop.commissionPaidIon ?? 0} ION
                         </p>
                         <p className="font-semibold text-emerald-700">
-                          Unpaid Payout: {unpaid} ION ({ionToEmr(unpaid, emrPerIon)} EMR)
+                          Unpaid Commission: {unpaid} ION ({ionToEmr(unpaid, emrPerIon)} EMR)
                         </p>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => setSettlingShopId(isSettlingOpen ? null : shop.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer whitespace-nowrap ${
+                          isSettlingOpen
+                            ? 'bg-blue-700 text-white border-blue-700'
+                            : 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100'
+                        }`}
+                      >
+                        <Scale className="w-3.5 h-3.5" />
+                        <span>{isSettlingOpen ? 'Hide Settlement Desk' : 'Cash & Commission Desk'}</span>
+                      </button>
                       {unpaid > 0 && (
                         <button
                           type="button"
@@ -1837,6 +1860,12 @@ export function GovStaffAndQueueView() {
                       );
                     })}
                   </div>
+
+                  {isSettlingOpen && (
+                    <div className="pt-4 border-t border-slate-200">
+                      <AgentSettlementView compactShopId={shop.id} />
+                    </div>
+                  )}
                 </div>
               );
             })

@@ -37,6 +37,7 @@ import {
 import { formatUpiId, sanitizeUpiName, UPI_PROVIDERS, verifySecret } from '../lib/security';
 import {
   CREDIT_WITHDRAWAL_MAX_PCT,
+  DEBIT_WITHDRAWAL_MAX_PCT,
   DEFAULT_BANK_UPI_PAY_LIMIT_EMR,
   DEFAULT_DEBIT_TRANSACTION_LIMIT_EMR,
   DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR,
@@ -45,12 +46,12 @@ import {
   MAX_BIG_PAYMENT_ALERT_EMR,
   MAX_CREDIT_SPENDING_LIMIT_EMR,
   MAX_DEBIT_TRANSACTION_LIMIT_EMR,
-  MAX_DEBIT_WITHDRAWAL_LIMIT_EMR,
   MAX_USERNAME_WITHDRAW_LIMIT_EMR,
   MIN_CREDIT_SPENDING_LIMIT_EMR,
   QPAY_MAX_PCT_OF_TX_LIMIT,
   getBankAccountLimits,
   getCardLimits,
+  getMaxDebitWithdrawalLimitEmr,
   isQuickPayNetworkEligible,
 } from '../lib/bankLimits';
 import {
@@ -103,6 +104,7 @@ export function CivicBankView({
     merchants,
     taxBills,
     operatorSession,
+    isRegistryOwner,
     hasTool,
     upsertDoc,
     notify,
@@ -265,6 +267,10 @@ export function CivicBankView({
 
   // Branch Change Request form (for cross-branch accounts)
   const [transferReason, setTransferReason] = useState('');
+
+  // Business Bank Account Ownership Transfer state
+  const [showBizTransfer, setShowBizTransfer] = useState(false);
+  const [bizTransferCzId, setBizTransferCzId] = useState('');
 
   // Limits & Alerts settings form
   const [showLimitsPanel, setShowLimitsPanel] = useState(false);
@@ -451,25 +457,85 @@ export function CivicBankView({
     );
   }, [visibleTaxes, taxFind]);
 
-  // Live UPI Recipient Resolver
+  // Live UPI Recipient Resolver (includes Business Name resolution for Business accounts)
   const resolvedUpiRecipient = useMemo(() => {
     const raw = upiTargetInput.trim();
     if (!raw) return null;
     const lower = raw.toLowerCase();
 
-    if (lower.includes('@')) {
-      const targetBank = bankAccounts.find((b) =>
-        (b.upiIds || []).some((u) => u.toLowerCase() === lower)
-      );
-      if (!targetBank) return { found: false as const, reason: `No account registered with UPI ID "${raw}".` };
+    const decorateTarget = (
+      targetBank: FinanceRecord,
+      via: 'upi' | 'username',
+      matchedHandle: string,
+      directMerchant?: FinanceRecord
+    ) => {
       const holder = citizens.find((c) => c.docId === targetBank.citizenDocId);
+      const linkedMerchant =
+        directMerchant ||
+        merchants.find(
+          (m) =>
+            m.bankAccountId === targetBank.id ||
+            m.bankDocId === targetBank.docId ||
+            (targetBank.upiIds || []).some(
+              (u) => u.toLowerCase() === (m.businessUpiId || '').toLowerCase()
+            ) ||
+            (targetBank.accountType === 'Business' &&
+              m.citizenDocId === targetBank.citizenDocId)
+        );
+      const isBusiness =
+        targetBank.accountType === 'Business' || Boolean(linkedMerchant);
+      const businessName =
+        linkedMerchant?.businessName ||
+        (targetBank.accountType === 'Business'
+          ? targetBank.accountLabel || 'Business Account'
+          : undefined);
       return {
         found: true as const,
-        via: 'upi' as const,
-        matchedHandle: lower,
+        via,
+        matchedHandle,
         bank: targetBank,
         holderName: holder?.username || targetBank.citizenDocId || 'Unknown',
+        merchant: linkedMerchant,
+        isBusiness,
+        businessName,
       };
+    };
+
+    if (lower.includes('@')) {
+      let targetBank = bankAccounts.find((b) =>
+        (b.upiIds || []).some((u) => u.toLowerCase() === lower)
+      );
+      const directMerchant = merchants.find(
+        (m) => (m.businessUpiId || '').toLowerCase() === lower
+      );
+      if (!targetBank && directMerchant) {
+        targetBank = bankAccounts.find(
+          (b) =>
+            b.id === directMerchant.bankAccountId ||
+            b.docId === directMerchant.bankDocId
+        );
+      }
+      if (!targetBank) {
+        return { found: false as const, reason: `No account registered with UPI ID "${raw}".` };
+      }
+      return decorateTarget(targetBank, 'upi', lower, directMerchant);
+    }
+
+    const directMerchant = merchants.find((m) => m.docId.toLowerCase() === lower);
+    if (directMerchant) {
+      const mBank = bankAccounts.find(
+        (b) =>
+          b.id === directMerchant.bankAccountId ||
+          b.docId === directMerchant.bankDocId
+      );
+      if (mBank) {
+        return decorateTarget(
+          mBank,
+          'upi',
+          directMerchant.businessUpiId || directMerchant.docId,
+          directMerchant
+        );
+      }
     }
 
     const holder = citizens.find(
@@ -478,7 +544,7 @@ export function CivicBankView({
     if (!holder) {
       return {
         found: false as const,
-        reason: `No citizen found with Minecraft username "${raw}". Enter an exact MC username or a UPI ID (name@provider).`,
+        reason: `No citizen or business found matching "${raw}". Enter an exact MC username or a UPI ID (name@provider).`,
       };
     }
     const holderAccounts = bankAccounts.filter((b) => b.citizenDocId === holder.docId);
@@ -490,14 +556,8 @@ export function CivicBankView({
     }
     const chosen =
       holderAccounts.find((b) => b.isDefaultUsernameReceive) || holderAccounts[0];
-    return {
-      found: true as const,
-      via: 'username' as const,
-      matchedHandle: holder.username,
-      bank: chosen,
-      holderName: holder.username,
-    };
-  }, [upiTargetInput, bankAccounts, citizens]);
+    return decorateTarget(chosen, 'username', holder.username);
+  }, [upiTargetInput, bankAccounts, citizens, merchants]);
 
   const nowStr = () => new Date().toISOString().slice(0, 16).replace('T', ' ');
 
@@ -760,6 +820,132 @@ export function CivicBankView({
     });
   };
 
+  // Transfer Business Bank Account (+ linked cards & directly linked merchant business) to another Citizen CZ ID
+  const canTransferBusinessAccount = Boolean(
+    !readOnly &&
+      activeBank &&
+      activeBank.accountType === 'Business' &&
+      operatorSession?.type !== 'agent' &&
+      ((scopedCitizenDocId && activeBank.citizenDocId === scopedCitizenDocId) ||
+        Boolean(operatorSession?.canDeleteOrTransfer) ||
+        isRegistryOwner)
+  );
+
+  const handleTransferBusinessAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeBank || !canTransferBusinessAccount) return;
+    const newOwner = citizens.find((c) => c.docId === bizTransferCzId);
+    if (!newOwner) {
+      notify('Select a valid recipient Citizen ID (CZ) to transfer this Business account to.', 'error');
+      return;
+    }
+    if (newOwner.docId === activeBank.citizenDocId) {
+      notify('This Business account already belongs to that citizen.', 'error');
+      return;
+    }
+
+    const executeTransfer = async () => {
+      await runSafe(async () => {
+        const txId = generateBankTxId('TR', activeBank.branchCode || 'BIZ');
+        const oldCz = activeBank.citizenDocId || 'Unknown';
+        const actorMark = operatorSession?.officialMark || `CZ:${oldCz}`;
+
+        // 1. Update Business Bank Account owner
+        await upsertDoc(
+          'finance',
+          activeBank.id,
+          {
+            citizenDocId: newOwner.docId.slice(0, 40),
+            isDefaultUsernameReceive: false,
+            transactions: [
+              {
+                id: `tx_${Date.now()}_own`,
+                txId,
+                timestamp: nowStr(),
+                type: 'Transfer',
+                amountEmr: 0,
+                counterparty: `${newOwner.username} (${newOwner.docId})`,
+                note: `Business account ownership transferred ${oldCz} → ${newOwner.docId} by ${actorMark}`,
+              },
+              ...(activeBank.transactions || []),
+            ].slice(0, 100),
+          },
+          false
+        );
+
+        // 2. Transfer any cards linked to this Business account
+        for (const card of activeBankCards) {
+          await upsertDoc(
+            'finance',
+            card.id,
+            { citizenDocId: newOwner.docId.slice(0, 40) },
+            false
+          );
+        }
+
+        // 3. Transfer Merchant registration if this bank account is its primary merchant account
+        const linkedMerchant = merchants.find(
+          (m) => m.bankAccountId === activeBank.id || m.bankDocId === activeBank.docId
+        );
+        if (linkedMerchant) {
+          await upsertDoc(
+            'finance',
+            linkedMerchant.id,
+            { citizenDocId: newOwner.docId.slice(0, 40) },
+            false
+          );
+        }
+
+        // 4. Notify new owner
+        await upsertDoc(
+          'finance',
+          `fin_alr_${Date.now()}_btr`,
+          {
+            kind: 'bank_alert',
+            docId: generateDocId('ALR', activeBank.areaCode || 'BIZ'),
+            citizenDocId: newOwner.docId.slice(0, 40),
+            bankAccountId: activeBank.id,
+            bankDocId: activeBank.docId,
+            branchCode: (activeBank.branchCode || 'BR-MC01-MAIN').slice(0, 32),
+            alertType: 'BranchChange',
+            severity: 'info',
+            title: `Business Account Transferred to You (${activeBank.docId})`.slice(0, 120),
+            message: `${activeBank.accountLabel || activeBank.docId}${
+              linkedMerchant ? ` & Merchant ${linkedMerchant.businessName}` : ''
+            } was transferred to ${newOwner.username} (${newOwner.docId}).`.slice(0, 320),
+            read: false,
+            status: 'Active',
+            madeByMark: actorMark.slice(0, 80),
+          },
+          true
+        );
+
+        setShowBizTransfer(false);
+        setBizTransferCzId('');
+        notify(
+          `Transferred Business Account ${activeBank.docId}${
+            linkedMerchant ? ` & ${linkedMerchant.businessName}` : ''
+          } to ${newOwner.username} (${newOwner.docId}).`,
+          'success'
+        );
+      });
+    };
+
+    if (scopedCitizenDocId && activeBank.upiPinSet && activeBank.upiPinHash) {
+      setPinPrompt({
+        title: 'Authorize Business Account Transfer',
+        subtitle: `Transfer ownership of ${activeBank.accountLabel || activeBank.docId} to ${newOwner.username} (${newOwner.docId}).`,
+        pinLabel: 'UPI PIN',
+        pinLengthHint: '4–6 digits',
+        expectedHash: activeBank.upiPinHash,
+        onConfirm: executeTransfer,
+      });
+      return;
+    }
+
+    await executeTransfer();
+  };
+
   // Save Account Payment, Withdrawal Limits & Big Payment Alert Threshold
   const handleSaveLimits = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -919,10 +1105,11 @@ export function CivicBankView({
         notify('Select an active Debit Card on this account for Card Verification.', 'error');
         return { ok: false, label: '' };
       }
-      const cardLim = getCardLimits(card).withdrawalLimitEmr;
+      const cardLimInfo = getCardLimits(card, activeBank.emeraldBalance ?? 0);
+      const cardLim = cardLimInfo.withdrawalLimitEmr;
       if (effectiveEmr > cardLim) {
         notify(
-          `Exceeds ${card.cardNetwork} Debit Card (•••• ${card.cardLast4}) withdrawal limit (${cardLim.toLocaleString()} EMR · fixed max ${MAX_DEBIT_WITHDRAWAL_LIMIT_EMR.toLocaleString()} EMR).`,
+          `Exceeds ${card.cardNetwork} Debit Card (•••• ${card.cardLast4}) withdrawal limit (${cardLim.toLocaleString()} EMR · max 70% of balance = ${cardLimInfo.maxWithdrawalLimitEmr.toLocaleString()} EMR).`,
           'error'
         );
         return { ok: false, label: '' };
@@ -1361,9 +1548,10 @@ export function CivicBankView({
       MAX_CREDIT_SPENDING_LIMIT_EMR,
       Math.max(MIN_CREDIT_SPENDING_LIMIT_EMR, Number(newCardCreditLimit) || 1000)
     );
+    const maxDebitWithdraw = getMaxDebitWithdrawalLimitEmr(activeBank.emeraldBalance ?? 0);
     const clampedDebitWithdraw = Math.min(
-      MAX_DEBIT_WITHDRAWAL_LIMIT_EMR,
-      Math.max(50, Number(newCardDebitLimit) || DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR)
+      maxDebitWithdraw,
+      Math.max(0, Number(newCardDebitLimit) || Math.min(maxDebitWithdraw, DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR))
     );
     const initTxLimit =
       newCardType === 'Credit'
@@ -1479,7 +1667,7 @@ export function CivicBankView({
   };
 
   const openCardLimitsEditor = (card: FinanceRecord) => {
-    const lim = getCardLimits(card);
+    const lim = getCardLimits(card, activeBank?.emeraldBalance ?? 0);
     setEditingLimitsCardId(card.id);
     setEditCardSpendingLimit(lim.bankSpendingLimitEmr || 1000);
     setEditCardTxLimit(lim.transactionLimitEmr);
@@ -1511,7 +1699,7 @@ export function CivicBankView({
 
     const maxWithdraw = isCredit
       ? Math.max(1, Math.floor(effectiveSpendingLimit * CREDIT_WITHDRAWAL_MAX_PCT))
-      : MAX_DEBIT_WITHDRAWAL_LIMIT_EMR;
+      : getMaxDebitWithdrawalLimitEmr(activeBank?.emeraldBalance ?? 0);
     const clampedWithdraw = Math.min(
       maxWithdraw,
       Math.max(0, Number(editCardWithdrawLimit) || 0)
@@ -1976,8 +2164,13 @@ export function CivicBankView({
       citizens.find((c) => c.docId === activeBank.citizenDocId)?.username ||
       activeBank.citizenDocId ||
       'Sender';
-    const receiverDisplay =
-      resolvedUpiRecipient.via === 'upi'
+    const receiverBusinessName = resolvedUpiRecipient.businessName;
+    const receiverCounterparty = receiverBusinessName
+      ? `${receiverBusinessName} (Business · ${targetBank.docId})`
+      : `${resolvedUpiRecipient.holderName} (${targetBank.docId})`;
+    const receiverDisplay = receiverBusinessName
+      ? `${receiverBusinessName} (${resolvedUpiRecipient.matchedHandle})`
+      : resolvedUpiRecipient.via === 'upi'
         ? resolvedUpiRecipient.matchedHandle
         : `${resolvedUpiRecipient.holderName} (MC Username)`;
 
@@ -2006,11 +2199,14 @@ export function CivicBankView({
                 timestamp: nowStr(),
                 type: 'CreditCardUPI',
                 amountEmr: -upiAmountEmr,
-                counterparty: `${resolvedUpiRecipient.holderName} (${targetBank.docId})`,
+                counterparty: receiverCounterparty,
                 upiId: resolvedUpiRecipient.matchedHandle,
                 cardId: ruPayCard.id,
                 cardLast4: ruPayCard.cardLast4,
                 cardNetwork: ruPayCard.cardNetwork,
+                merchantId: resolvedUpiRecipient.merchant?.id,
+                merchantDocId: resolvedUpiRecipient.merchant?.docId,
+                merchantName: receiverBusinessName,
                 paymentMethod: 'CreditSpend',
                 cardTaxEmr: 0,
                 cardTaxPaidBy: 'Free',
@@ -2043,8 +2239,11 @@ export function CivicBankView({
                 timestamp: nowStr(),
                 type: 'UPIPayment',
                 amountEmr: -upiAmountEmr,
-                counterparty: `${resolvedUpiRecipient.holderName} (${targetBank.docId})`,
+                counterparty: receiverCounterparty,
                 upiId: resolvedUpiRecipient.matchedHandle,
+                merchantId: resolvedUpiRecipient.merchant?.id,
+                merchantDocId: resolvedUpiRecipient.merchant?.docId,
+                merchantName: receiverBusinessName,
                 note: upiMemo.trim() || `UPI Pay to ${receiverDisplay}`,
               },
               ...(activeBank.transactions || []),
@@ -2076,6 +2275,9 @@ export function CivicBankView({
               amountEmr: upiAmountEmr,
               counterparty: `${senderHolder} (${usingRuPayCredit ? 'RuPay Credit UPI' : activeBank.docId})`,
               upiId: resolvedUpiRecipient.matchedHandle,
+              merchantId: resolvedUpiRecipient.merchant?.id,
+              merchantDocId: resolvedUpiRecipient.merchant?.docId,
+              merchantName: receiverBusinessName,
               note:
                 upiMemo.trim() ||
                 `UPI Received from ${senderHolder}${usingRuPayCredit ? ' (RuPay Credit)' : ''} via ${receiverDisplay}`,
@@ -2118,6 +2320,10 @@ export function CivicBankView({
       return;
     }
 
+    const recipientSummaryName = resolvedUpiRecipient.businessName
+      ? `${resolvedUpiRecipient.businessName} (Business)`
+      : resolvedUpiRecipient.holderName;
+
     if (usingRuPayCredit) {
       if (!ruPayCard) {
         notify('Selected RuPay Credit Card is not active.', 'error');
@@ -2153,7 +2359,7 @@ export function CivicBankView({
         const isCardPin = Boolean(ruPayCard.cardPinSet && ruPayCard.cardPinHash);
         setPinPrompt({
           title: 'Authorize RuPay Credit UPI',
-          subtitle: `Pay ${upiAmountEmr.toLocaleString()} EMR to ${resolvedUpiRecipient.holderName} via RuPay •••• ${ruPayCard.cardLast4}`,
+          subtitle: `Pay ${upiAmountEmr.toLocaleString()} EMR to ${recipientSummaryName} via RuPay •••• ${ruPayCard.cardLast4}`,
           pinLabel: isCardPin ? 'RuPay Card PIN' : 'UPI PIN',
           pinLengthHint: isCardPin ? '4 digits' : '4–6 digits',
           expectedHash: requiredHash,
@@ -2177,7 +2383,7 @@ export function CivicBankView({
       if (activeBank.upiPinSet && activeBank.upiPinHash) {
         setPinPrompt({
           title: 'Authorize Instant UPI Payment',
-          subtitle: `Send ${upiAmountEmr.toLocaleString()} EMR to ${resolvedUpiRecipient.holderName} (${resolvedUpiRecipient.matchedHandle})`,
+          subtitle: `Send ${upiAmountEmr.toLocaleString()} EMR to ${recipientSummaryName} (${resolvedUpiRecipient.matchedHandle})`,
           pinLabel: 'UPI PIN',
           pinLengthHint: '4–6 digits',
           expectedHash: activeBank.upiPinHash,
@@ -2299,8 +2505,8 @@ export function CivicBankView({
   const bigAlertLim = activeBankLimits.bigPaymentAlertEmr;
   const activeSelectedDebit = activeDebitCards.find((c) => c.id === selectedDebitCardId);
   const activeDebitLim = activeSelectedDebit
-    ? getCardLimits(activeSelectedDebit).withdrawalLimitEmr
-    : DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR;
+    ? getCardLimits(activeSelectedDebit, activeBank?.emeraldBalance ?? 0).withdrawalLimitEmr
+    : getMaxDebitWithdrawalLimitEmr(activeBank?.emeraldBalance ?? 0);
   const activeSelectedCredit = activeCreditCards.find((c) => c.id === selectedCreditCardId);
   const activeCreditWithdrawLim = activeSelectedCredit
     ? getCardLimits(activeSelectedCredit).withdrawalLimitEmr
@@ -2720,6 +2926,16 @@ export function CivicBankView({
                           <span>Limits &amp; Alerts</span>
                         </button>
                       )}
+                      {canTransferBusinessAccount && (
+                        <button
+                          type="button"
+                          onClick={() => setShowBizTransfer((v) => !v)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 cursor-pointer whitespace-nowrap"
+                        >
+                          <ArrowRightLeft className="w-3 h-3" />
+                          <span>Transfer Business</span>
+                        </button>
+                      )}
                       {!activeBank.isDefaultUsernameReceive ? (
                         <button
                           type="button"
@@ -2738,6 +2954,49 @@ export function CivicBankView({
                     </div>
                   </div>
                 </div>
+
+                {/* Business Account Ownership Transfer Drawer */}
+                {showBizTransfer && canTransferBusinessAccount && (
+                  <form
+                    onSubmit={(e) => void handleTransferBusinessAccount(e)}
+                    className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-4 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold text-indigo-950">
+                          Transfer Business Account Ownership ({activeBank.docId})
+                        </p>
+                        <p className="text-[11px] text-indigo-900/80 mt-0.5">
+                          Transfers this Business bank account, linked cards, and any primary Merchant registration to the recipient Citizen ID (CZ).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowBizTransfer(false)}
+                        className="text-xs text-indigo-700 hover:underline cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div className="sm:col-span-8">
+                        <CitizenCodeInput
+                          label="Recipient Citizen CZ ID or MC Username"
+                          value={bizTransferCzId}
+                          onChange={(czId) => setBizTransferCzId(czId)}
+                          requireAgentAuth={false}
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={!bizTransferCzId || bizTransferCzId === activeBank.citizenDocId}
+                        className="sm:col-span-4 px-3.5 py-2.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-40 rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        Transfer Ownership
+                      </button>
+                    </div>
+                  </form>
+                )}
 
                 {/* Balances */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -3064,14 +3323,17 @@ export function CivicBankView({
                               }}
                               className="px-2.5 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md"
                             >
-                              {activeDebitCards.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.cardNetwork} Debit •••• {c.cardLast4} (Limit{' '}
-                                  {getCardLimits(c).withdrawalLimitEmr.toLocaleString()} EMR · Max{' '}
-                                  {MAX_DEBIT_WITHDRAWAL_LIMIT_EMR.toLocaleString()})
-                                  {c.cardPinSet ? ' · PIN Req' : ''}
-                                </option>
-                              ))}
+                              {activeDebitCards.map((c) => {
+                                const cLim = getCardLimits(c, activeBank.emeraldBalance ?? 0);
+                                return (
+                                  <option key={c.id} value={c.id}>
+                                    {c.cardNetwork} Debit •••• {c.cardLast4} (Limit{' '}
+                                    {cLim.withdrawalLimitEmr.toLocaleString()} EMR · 70% max{' '}
+                                    {cLim.maxWithdrawalLimitEmr.toLocaleString()})
+                                    {c.cardPinSet ? ' · PIN Req' : ''}
+                                  </option>
+                                );
+                              })}
                             </select>
                             {activeSelectedDebit?.cardPinSet && activeSelectedDebit?.cardPinHash && (
                               <input
@@ -3297,15 +3559,15 @@ export function CivicBankView({
                       <div>
                         <label className="block text-[11px] text-slate-600 mb-1">
                           {newCardType === 'Debit'
-                            ? `Debit Withdraw Limit (Max ${MAX_DEBIT_WITHDRAWAL_LIMIT_EMR.toLocaleString()})`
+                            ? `Debit Withdraw Limit (70% Max: ${getMaxDebitWithdrawalLimitEmr(activeBank.emeraldBalance ?? 0).toLocaleString()})`
                             : `Bank Spending Limit (Max ${MAX_CREDIT_SPENDING_LIMIT_EMR.toLocaleString()})`}
                         </label>
                         <input
                           type="number"
-                          min={newCardType === 'Debit' ? 50 : MIN_CREDIT_SPENDING_LIMIT_EMR}
+                          min={newCardType === 'Debit' ? 0 : MIN_CREDIT_SPENDING_LIMIT_EMR}
                           max={
                             newCardType === 'Debit'
-                              ? MAX_DEBIT_WITHDRAWAL_LIMIT_EMR
+                              ? getMaxDebitWithdrawalLimitEmr(activeBank.emeraldBalance ?? 0)
                               : MAX_CREDIT_SPENDING_LIMIT_EMR
                           }
                           value={newCardType === 'Debit' ? newCardDebitLimit : newCardCreditLimit}
@@ -3330,7 +3592,9 @@ export function CivicBankView({
                             Math.min(MAX_CREDIT_SPENDING_LIMIT_EMR, Math.max(MIN_CREDIT_SPENDING_LIMIT_EMR, newCardCreditLimit || 1000)) *
                               CREDIT_WITHDRAWAL_MAX_PCT
                           ).toLocaleString()} EMR max).`
-                        : `Debit Transaction Limit defaults to ${DEFAULT_DEBIT_TRANSACTION_LIMIT_EMR.toLocaleString()} EMR (max ${MAX_DEBIT_TRANSACTION_LIMIT_EMR.toLocaleString()} EMR) · Fixed Debit Withdrawal max ${MAX_DEBIT_WITHDRAWAL_LIMIT_EMR.toLocaleString()} EMR.`}{' '}
+                        : `Debit Transaction Limit defaults to ${DEFAULT_DEBIT_TRANSACTION_LIMIT_EMR.toLocaleString()} EMR (max ${MAX_DEBIT_TRANSACTION_LIMIT_EMR.toLocaleString()} EMR) · Debit Withdrawal max is ${Math.round(
+                            DEBIT_WITHDRAWAL_MAX_PCT * 100
+                          )}% of account balance (${getMaxDebitWithdrawalLimitEmr(activeBank.emeraldBalance ?? 0).toLocaleString()} EMR).`}{' '}
                       {newCardNetwork === 'Visa' || newCardNetwork === 'Mastercard'
                         ? 'Quick Pay (Q Pay) is disabled by default and can be enabled up to 50% of Transaction Limit.'
                         : 'RuPay cards do not support Quick Pay (Visa & Mastercard only).'}
@@ -3348,7 +3612,7 @@ export function CivicBankView({
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     {activeBankCards.map((card) => {
-                      const lim = getCardLimits(card);
+                      const lim = getCardLimits(card, activeBank.emeraldBalance ?? 0);
                       const isCredit = lim.isCredit;
                       const isFrozen = card.status === 'Frozen';
                       const isRuPayUpi = lim.isRuPayCreditUpi;
@@ -3377,7 +3641,7 @@ export function CivicBankView({
                       );
                       const previewMaxWithdraw = isCredit
                         ? Math.max(1, Math.floor(previewSpending * CREDIT_WITHDRAWAL_MAX_PCT))
-                        : MAX_DEBIT_WITHDRAWAL_LIMIT_EMR;
+                        : getMaxDebitWithdrawalLimitEmr(activeBank.emeraldBalance ?? 0);
                       const previewMaxQPay = lim.qPayEligible
                         ? Math.max(1, Math.floor(previewTx * QPAY_MAX_PCT_OF_TX_LIMIT))
                         : 0;
@@ -3641,7 +3905,7 @@ export function CivicBankView({
                                   />
                                   <p className="text-[10px] font-mono opacity-70 mt-0.5">
                                     Max: {previewMaxWithdraw.toLocaleString()} EMR
-                                    {isCredit ? ' (30%)' : ' (Fixed)'}
+                                    {isCredit ? ' (30%)' : ' (70% of balance)'}
                                   </p>
                                 </div>
                               </div>
@@ -3931,11 +4195,27 @@ export function CivicBankView({
                     >
                       {resolvedUpiRecipient.found ? (
                         <div>
-                          <strong>Verified Recipient:</strong> {resolvedUpiRecipient.holderName} →{' '}
-                          <span className="font-mono">
-                            {resolvedUpiRecipient.bank.accountLabel || resolvedUpiRecipient.bank.docId}
-                          </span>{' '}
-                          ({resolvedUpiRecipient.bank.accountType || 'Savings'})
+                          {resolvedUpiRecipient.isBusiness && resolvedUpiRecipient.businessName ? (
+                            <>
+                              <strong>Verified Business:</strong>{' '}
+                              <span className="font-semibold text-emerald-950">
+                                {resolvedUpiRecipient.businessName}
+                              </span>{' '}
+                              · Owner: {resolvedUpiRecipient.holderName} →{' '}
+                              <span className="font-mono">
+                                {resolvedUpiRecipient.bank.docId}
+                              </span>{' '}
+                              (Business)
+                            </>
+                          ) : (
+                            <>
+                              <strong>Verified Recipient:</strong> {resolvedUpiRecipient.holderName} →{' '}
+                              <span className="font-mono">
+                                {resolvedUpiRecipient.bank.accountLabel || resolvedUpiRecipient.bank.docId}
+                              </span>{' '}
+                              ({resolvedUpiRecipient.bank.accountType || 'Savings'})
+                            </>
+                          )}
                         </div>
                       ) : (
                         <div>{resolvedUpiRecipient.reason}</div>

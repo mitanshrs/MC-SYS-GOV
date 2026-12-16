@@ -11,6 +11,7 @@ import {
   Map,
   Menu,
   Route,
+  Scale,
   ScanLine,
   Search,
   Store,
@@ -31,6 +32,7 @@ import { CivicBankView } from './CivicBankView';
 import { MerchantHubView } from './MerchantHubView';
 import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { UniversalDocSearchView } from './UniversalDocSearchView';
+import { AgentSettlementView } from './AgentSettlementView';
 import { PWAInstallButton } from './InstallAppsHub';
 
 type GovTab =
@@ -43,6 +45,7 @@ type GovTab =
   | 'transit'
   | 'passes'
   | 'queue_staff'
+  | 'agent_settlements'
   | 'bank'
   | 'merchants'
   | 'requests_alerts';
@@ -198,6 +201,15 @@ export function GovToolsPortal() {
               hasTool('staff_roles') ||
               hasTool('shops') ||
               hasTool('settings'),
+          },
+          {
+            id: 'agent_settlements',
+            label: 'Agent Settlements',
+            icon: Scale,
+            allowed:
+              operatorSession.type === 'agent' ||
+              hasTool('shops') ||
+              hasTool('bank'),
           },
           {
             id: 'bank',
@@ -544,6 +556,10 @@ export function GovToolsPortal() {
               hasTool('staff_roles') ||
               hasTool('shops') ||
               hasTool('settings')) && <GovStaffAndQueueView />}
+          {tab === 'agent_settlements' &&
+            (operatorSession.type === 'agent' || hasTool('shops') || hasTool('bank')) && (
+              <AgentSettlementView />
+            )}
           {tab === 'bank' && (hasTool('bank') || hasTool('taxes')) && (
             <CivicBankView isGovMode />
           )}

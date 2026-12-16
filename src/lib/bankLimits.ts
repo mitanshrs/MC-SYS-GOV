@@ -9,7 +9,7 @@ export const MIN_CREDIT_SPENDING_LIMIT_EMR = 100;
 export const MAX_DEBIT_TRANSACTION_LIMIT_EMR = 5000;
 export const DEFAULT_DEBIT_TRANSACTION_LIMIT_EMR = 1500;
 
-export const MAX_DEBIT_WITHDRAWAL_LIMIT_EMR = 2000; // Fixed max withdrawal limit for all Debit cards
+export const DEBIT_WITHDRAWAL_MAX_PCT = 0.7; // 70% of linked Bank Account balance for all Debit cards
 export const DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR = 800;
 
 export const CREDIT_WITHDRAWAL_MAX_PCT = 0.3; // 30% of Credit Card Bank Spending Limit
@@ -30,10 +30,18 @@ export function isQuickPayNetworkEligible(card?: Pick<FinanceRecord, 'cardNetwor
   return card.cardNetwork === 'Visa' || card.cardNetwork === 'Mastercard';
 }
 
+export function getMaxDebitWithdrawalLimitEmr(linkedBankBalanceEmr?: number | null): number {
+  if (linkedBankBalanceEmr === undefined || linkedBankBalanceEmr === null) {
+    return 0;
+  }
+  const bal = Math.max(0, Number(linkedBankBalanceEmr) || 0);
+  return Math.floor(bal * DEBIT_WITHDRAWAL_MAX_PCT);
+}
+
 /**
  * Computes all effective limits and hard maximums for a Debit or Credit Card.
  */
-export function getCardLimits(card: FinanceRecord) {
+export function getCardLimits(card: FinanceRecord, linkedBankBalanceEmr?: number | null) {
   const isCredit = card.cardType === 'Credit';
   const qPayEligible = isQuickPayNetworkEligible(card);
 
@@ -60,14 +68,21 @@ export function getCardLimits(card: FinanceRecord) {
 
   // Max Withdrawal Limit:
   // - Credit Card: 30% of Bank Spending Limit
-  // - Debit Card: Fixed max (2,000 EMR) for all Debit cards
+  // - Debit Card: 70% of linked Bank Account balance (or saved custom limit when balance isn't supplied)
+  const hasBankBalance =
+    linkedBankBalanceEmr !== undefined &&
+    linkedBankBalanceEmr !== null &&
+    Number.isFinite(Number(linkedBankBalanceEmr));
+
   const maxWithdrawalLimitEmr = isCredit
     ? Math.max(1, Math.floor(bankSpendingLimitEmr * CREDIT_WITHDRAWAL_MAX_PCT))
-    : MAX_DEBIT_WITHDRAWAL_LIMIT_EMR;
+    : hasBankBalance
+      ? getMaxDebitWithdrawalLimitEmr(linkedBankBalanceEmr)
+      : Math.max(0, Number(card.cardWithdrawalLimitEmr ?? DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR));
 
   const rawWithdrawLimit =
     card.cardWithdrawalLimitEmr ??
-    (isCredit ? maxWithdrawalLimitEmr : DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR);
+    (isCredit ? maxWithdrawalLimitEmr : Math.min(maxWithdrawalLimitEmr, DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR));
   const withdrawalLimitEmr = Math.min(
     maxWithdrawalLimitEmr,
     Math.max(0, Number(rawWithdrawLimit) || 0)

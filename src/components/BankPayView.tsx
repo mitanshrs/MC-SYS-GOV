@@ -178,45 +178,96 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     );
   }, [effectiveSourceKey, myRupayCreditCards]);
 
-  // Recipient lookup (by UPI ID, MC username, or CZ ID)
+  // Recipient lookup (by UPI ID, Merchant ID, MC username, or CZ ID)
   const resolvedRecipient = useMemo(() => {
     const raw = recipientQuery.trim().toLowerCase();
     if (!raw) return null;
 
     let targetBank: FinanceRecord | undefined;
+    let directMerchant: FinanceRecord | undefined;
     let matchedVia = '';
 
     if (raw.includes('@')) {
       targetBank = bankAccounts.find((b) =>
         (b.upiIds || []).some((u) => u.toLowerCase() === raw)
       );
+      directMerchant = merchants.find(
+        (m) => (m.businessUpiId || '').toLowerCase() === raw
+      );
+      if (!targetBank && directMerchant) {
+        targetBank = bankAccounts.find(
+          (b) =>
+            b.id === directMerchant!.bankAccountId ||
+            b.docId === directMerchant!.bankDocId
+        );
+      }
       if (targetBank) matchedVia = `UPI ID ${raw}`;
     } else {
-      const targetCz = citizens.find(
-        (c) =>
-          c.username.toLowerCase() === raw ||
-          c.docId.toLowerCase() === raw
-      );
-      if (targetCz) {
-        const targetBanks = bankAccounts.filter(
-          (b) => b.citizenDocId === targetCz.docId
+      directMerchant = merchants.find((m) => m.docId.toLowerCase() === raw);
+      if (directMerchant) {
+        targetBank = bankAccounts.find(
+          (b) =>
+            b.id === directMerchant!.bankAccountId ||
+            b.docId === directMerchant!.bankDocId
         );
-        targetBank =
-          targetBanks.find((b) => b.isDefaultUsernameReceive) || targetBanks[0];
-        if (targetBank) {
-          matchedVia = `Username @${targetCz.username}`;
+        if (targetBank) matchedVia = `Merchant ${directMerchant.docId}`;
+      }
+      if (!targetBank) {
+        const directBank = bankAccounts.find((b) => b.docId.toLowerCase() === raw);
+        if (directBank) {
+          targetBank = directBank;
+          matchedVia = `Account ${directBank.docId}`;
+        }
+      }
+      if (!targetBank) {
+        const targetCz = citizens.find(
+          (c) =>
+            c.username.toLowerCase() === raw ||
+            c.docId.toLowerCase() === raw
+        );
+        if (targetCz) {
+          const targetBanks = bankAccounts.filter(
+            (b) => b.citizenDocId === targetCz.docId
+          );
+          targetBank =
+            targetBanks.find((b) => b.isDefaultUsernameReceive) || targetBanks[0];
+          if (targetBank) {
+            matchedVia = `Username @${targetCz.username}`;
+          }
         }
       }
     }
 
     if (!targetBank) return null;
     const owner = citizens.find((c) => c.docId === targetBank?.citizenDocId);
+    const linkedMerchant =
+      directMerchant ||
+      merchants.find(
+        (m) =>
+          m.bankAccountId === targetBank!.id ||
+          m.bankDocId === targetBank!.docId ||
+          (targetBank!.upiIds || []).some(
+            (u) => u.toLowerCase() === (m.businessUpiId || '').toLowerCase()
+          ) ||
+          (targetBank!.accountType === 'Business' &&
+            m.citizenDocId === targetBank!.citizenDocId)
+      );
+    const isBusiness =
+      targetBank.accountType === 'Business' || Boolean(linkedMerchant);
+    const businessName =
+      linkedMerchant?.businessName ||
+      (targetBank.accountType === 'Business'
+        ? targetBank.accountLabel || 'Business Account'
+        : undefined);
     return {
       bank: targetBank,
       owner,
+      merchant: linkedMerchant,
+      isBusiness,
+      businessName,
       matchedVia,
     };
-  }, [recipientQuery, bankAccounts, citizens]);
+  }, [recipientQuery, bankAccounts, citizens, merchants]);
 
   // Aggregate payment transactions across citizen's accounts
   const paymentHistory = useMemo(() => {
@@ -301,7 +352,21 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       }
     }
 
-    // Supplement with other citizens who have a bank account if fewer than 4 recent payees
+    // Supplement with registered merchants & other citizens with bank accounts
+    for (const m of merchants) {
+      if (results.length >= 6) break;
+      const handle = m.businessUpiId || m.docId;
+      if (!handle) continue;
+      const key = handle.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({
+        label: `${m.businessName || m.docId} (Business)`,
+        handle,
+        sub: m.businessCategory || 'Merchant',
+      });
+    }
+
     if (results.length < 4) {
       for (const other of citizens) {
         if (other.docId === citizen.docId) continue;
@@ -321,7 +386,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     }
 
     return results;
-  }, [paymentHistory, citizens, bankAccounts, citizen.docId, citizen.username]);
+  }, [paymentHistory, citizens, bankAccounts, merchants, citizen.docId, citizen.username]);
 
   const totalEmr = myBanks.reduce((sum, b) => sum + (b.emeraldBalance ?? 0), 0);
   const totalCreditDue = myCreditCardsWithDue.reduce(
@@ -406,7 +471,11 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
 
     const receiverBank = resolvedRecipient.bank;
     const receiverOwner = resolvedRecipient.owner;
-    const receiverLabel = receiverOwner?.username || receiverBank.citizenDocId || 'Recipient';
+    const receiverMerchant = resolvedRecipient.merchant;
+    const receiverBusinessName = resolvedRecipient.businessName;
+    const receiverLabel = receiverBusinessName
+      ? `${receiverBusinessName} (Business)`
+      : receiverOwner?.username || receiverBank.citizenDocId || 'Recipient';
     const recipientInput = recipientQuery.trim();
     const memoClean = sendNote.trim().slice(0, 100);
 
@@ -447,10 +516,15 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             counterparty: receiverLabel,
             upiId: recipientInput,
             branchCode: selectedSourceBank.branchCode,
+            merchantId: receiverMerchant?.id,
+            merchantDocId: receiverMerchant?.docId,
+            merchantName: receiverBusinessName,
             paymentMethod: 'UPI',
             cardTaxEmr: 0,
             cardTaxPaidBy: 'Free',
-            note: memoClean || `UPI payment to ${recipientInput}`,
+            note:
+              memoClean ||
+              `UPI payment to ${receiverBusinessName ? `${receiverBusinessName} (${recipientInput})` : recipientInput}`,
           };
 
           const inTx: BankTransaction = {
@@ -462,6 +536,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             counterparty: citizen.username,
             upiId: senderHandle,
             branchCode: receiverBank.branchCode,
+            merchantId: receiverMerchant?.id,
+            merchantDocId: receiverMerchant?.docId,
+            merchantName: receiverBusinessName,
             paymentMethod: 'UPI',
             cardTaxEmr: 0,
             cardTaxPaidBy: 'Free',
@@ -581,12 +658,15 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
               cardId: selectedSourceCard.id,
               cardLast4: selectedSourceCard.cardLast4,
               cardNetwork: selectedSourceCard.cardNetwork,
+              merchantId: receiverMerchant?.id,
+              merchantDocId: receiverMerchant?.docId,
+              merchantName: receiverBusinessName,
               paymentMethod: 'CreditSpend',
               cardTaxEmr: 0,
               cardTaxPaidBy: 'Free',
               note:
                 memoClean ||
-                `RuPay Credit •••• ${selectedSourceCard.cardLast4} Pay Later to ${recipientInput}`,
+                `RuPay Credit •••• ${selectedSourceCard.cardLast4} Pay Later to ${receiverBusinessName ? `${receiverBusinessName} (${recipientInput})` : recipientInput}`,
             };
             await upsertDoc('finance', linkedBank.id, {
               transactions: [cardTx, ...(linkedBank.transactions || [])].slice(0, 100),
@@ -1199,9 +1279,30 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                     />
                     {resolvedRecipient ? (
                       <span className="truncate">
-                        Verified: <strong>{resolvedRecipient.owner?.username || resolvedRecipient.bank.citizenDocId}</strong>{' '}
-                        · {resolvedRecipient.bank.docId} ({resolvedRecipient.bank.accountType || 'Savings'}) ·{' '}
-                        {resolvedRecipient.matchedVia}
+                        {resolvedRecipient.isBusiness && resolvedRecipient.businessName ? (
+                          <>
+                            Verified Business:{' '}
+                            <strong className="text-emerald-900">
+                              {resolvedRecipient.businessName}
+                            </strong>{' '}
+                            · Owner:{' '}
+                            {resolvedRecipient.owner?.username ||
+                              resolvedRecipient.bank.citizenDocId}{' '}
+                            · {resolvedRecipient.bank.docId} (Business) ·{' '}
+                            {resolvedRecipient.matchedVia}
+                          </>
+                        ) : (
+                          <>
+                            Verified:{' '}
+                            <strong>
+                              {resolvedRecipient.owner?.username ||
+                                resolvedRecipient.bank.citizenDocId}
+                            </strong>{' '}
+                            · {resolvedRecipient.bank.docId} (
+                            {resolvedRecipient.bank.accountType || 'Savings'}) ·{' '}
+                            {resolvedRecipient.matchedVia}
+                          </>
+                        )}
                       </span>
                     ) : (
                       <span>

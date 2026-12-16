@@ -7,9 +7,37 @@ import {
   NetworkTier,
   RailLine,
   Station,
+  Territory,
   TierConfig,
   TransitPass,
 } from '../types/civic';
+
+export function isSpecialRootCityCitizen(
+  areaCode: string,
+  citizen?: Citizen,
+  territories?: Territory[]
+): boolean {
+  if (!citizen || !areaCode || !territories || territories.length === 0) return false;
+  const ter = territories.find((t) => t.fullCode === areaCode);
+  return Boolean(
+    ter &&
+      ter.kind === 'special' &&
+      ter.parentCode &&
+      citizen.homeAreaCode === ter.parentCode
+  );
+}
+
+export function isBasicEntryExempt(
+  areaCode: string,
+  citizen?: Citizen,
+  territories?: Territory[]
+): boolean {
+  if (!citizen || !areaCode) return false;
+  return (
+    citizen.homeAreaCode === areaCode ||
+    isSpecialRootCityCitizen(areaCode, citizen, territories)
+  );
+}
 
 export const DEFAULT_HIGHWAY_LANES: HighwayLane[] = [
   {
@@ -103,7 +131,8 @@ export function findTrainRoute(
   railLines: RailLine[],
   tierConfigs: TierConfig[],
   citizen?: Citizen,
-  allowDigging = false
+  allowDigging = false,
+  territories?: Territory[]
 ): TrainRouteResult {
   const empty: TrainRouteResult = {
     found: false,
@@ -152,6 +181,9 @@ export function findTrainRoute(
     }
   }
 
+  const basicRailPriceIon =
+    tierConfigs.find((t) => t.tier === 'Inter-District')?.basePriceIon ?? 5;
+
   for (const line of railLines) {
     if (line.status === 'Maintenance' || line.status === 'Planned') continue;
     if (line.status === 'Digging' && !allowDigging) continue;
@@ -169,12 +201,21 @@ export function findTrainRoute(
         if (i === j) continue;
         const fromId = line.stationIds[i];
         const toId = line.stationIds[j];
-        if (!stationMap.has(fromId) || !stationMap.has(toId)) continue;
+        const toStation = stationMap.get(toId);
+        if (!stationMap.has(fromId) || !toStation) continue;
+        const isRootExemptDest =
+          toStation.areaCode === destinationArea &&
+          isSpecialRootCityCitizen(toStation.areaCode, citizen, territories);
+        const hopPriceIon = isRootExemptDest
+          ? line.tier === 'Inter-District'
+            ? 0
+            : Math.max(0, entryPrice - basicRailPriceIon)
+          : entryPrice;
         adj.get(fromId)?.push({
           toId,
           type: 'ride',
           line,
-          priceIon: entryPrice,
+          priceIon: hopPriceIon,
           warning,
         });
       }
@@ -280,21 +321,22 @@ function buildHighwaySegments(
   checkpoints: HighwayCheckpoint[],
   lane: HighwayLane,
   destinationArea: string,
-  citizen?: Citizen
+  citizen?: Citizen,
+  territories?: Territory[]
 ): { segments: HighwayRouteSegment[]; homeCityExemptCheckpoints: string[]; totalIon: number } {
   const homeCityExemptCheckpoints: string[] = [];
   const segments: HighwayRouteSegment[] = checkpoints.map((cp, idx) => {
-    const isLastStopIntoHomeCity =
+    const isLastStopIntoExemptArea =
       Boolean(citizen) &&
       idx === checkpoints.length - 1 &&
       cp.toAreaCode === destinationArea &&
-      citizen!.homeAreaCode === cp.toAreaCode;
+      isBasicEntryExempt(cp.toAreaCode, citizen, territories);
 
-    if (isLastStopIntoHomeCity) {
+    if (isLastStopIntoExemptArea) {
       homeCityExemptCheckpoints.push(cp.code);
     }
 
-    const basePriceIon = isLastStopIntoHomeCity ? 0 : cp.segmentPriceIon;
+    const basePriceIon = isLastStopIntoExemptArea ? 0 : cp.segmentPriceIon;
     const laneSurchargeIon = lane.citizenHomeFree ? 0 : Math.max(0, lane.surchargeIon || 0);
     const effectivePriceIon = basePriceIon + laneSurchargeIon;
 
@@ -302,7 +344,7 @@ function buildHighwaySegments(
       checkpoint: cp,
       basePriceIon,
       laneSurchargeIon,
-      homeCityExempt: isLastStopIntoHomeCity,
+      homeCityExempt: isLastStopIntoExemptArea,
       effectivePriceIon,
     };
   });
@@ -316,7 +358,8 @@ export function findHighwayRoute(
   destinationArea: string,
   highways: Highway[],
   citizen?: Citizen,
-  laneCode?: string
+  laneCode?: string,
+  territories?: Territory[]
 ): HighwayRouteResult {
   const fallbackLane = DEFAULT_HIGHWAY_LANES[0];
   const empty: HighwayRouteResult = {
@@ -365,7 +408,8 @@ export function findHighwayRoute(
         checkpoints,
         selectedLane,
         destinationArea,
-        citizen
+        citizen,
+        territories
       );
       const blockedByCities = citizen
         ? visitedAreas.filter(
@@ -411,7 +455,8 @@ export function findHighwayRoute(
         cur.path,
         selectedLane,
         destinationArea,
-        citizen
+        citizen,
+        territories
       );
       const blockedByCities = citizen
         ? visitedAreas.filter(
@@ -637,7 +682,8 @@ export function verifyAtCheckpoint(
   activeLane: HighwayLane,
   highway: Highway | undefined,
   citizens: Citizen[],
-  passes: TransitPass[]
+  passes: TransitPass[],
+  territories?: Territory[]
 ): ScopedWorkerVerdict {
   const baseAdj = deriveAdjacentContext(checkpoint, highway, undefined);
   const q = query.trim().toLowerCase();
@@ -669,8 +715,14 @@ export function verifyAtCheckpoint(
   const travelerUsername =
     citizen?.username || directPass?.citizenUsername || query.trim();
 
+  const isSpecialRootHere = isSpecialRootCityCitizen(
+    checkpoint.toAreaCode,
+    citizen,
+    territories
+  );
   const isHomeCityLastStop =
-    Boolean(citizen) && citizen!.homeAreaCode === checkpoint.toAreaCode;
+    Boolean(citizen) &&
+    (citizen!.homeAreaCode === checkpoint.toAreaCode || isSpecialRootHere);
   const postpaidFeeIon =
     (isHomeCityLastStop ? 0 : checkpoint.segmentPriceIon) +
     (activeLane.citizenHomeFree ? 0 : activeLane.surchargeIon);
@@ -819,7 +871,7 @@ export function verifyAtCheckpoint(
     };
   }
 
-  // 4. Home-City Free Citizen Direct Arrival (only when entering their home city on Citizen Arrival Lane or 0-surcharge Standard Lane, AND no unpaid prior stops claimed)
+  // 4. Home-City or Special-Area Root-City Free Basic Arrival (higher tiers still pay lane surcharge)
   if (
     isHomeCityLastStop &&
     (activeLane.citizenHomeFree || activeLane.surchargeIon === 0) &&
@@ -827,21 +879,29 @@ export function verifyAtCheckpoint(
   ) {
     return {
       status: 'CLEAR_HOME_CITIZEN',
-      headline: `ALLOW — Home Citizen Free Entry to ${checkpoint.toAreaCode}`,
-      detail: `${citizen!.username} is a registered citizen of ${citizen!.homeAreaCode}. Final checkpoint entering home city is free on ${activeLane.name} (leaving ${citizen!.homeAreaCode} still requires payment).`,
+      headline: isSpecialRootHere
+        ? `ALLOW BASIC ENTRY — Root City (${citizen!.homeAreaCode}) Exempt for ${checkpoint.toAreaCode}`
+        : `ALLOW — Home Citizen Free Entry to ${checkpoint.toAreaCode}`,
+      detail: isSpecialRootHere
+        ? `${citizen!.username} lives in root city ${citizen!.homeAreaCode}. Basic entry into special area ${checkpoint.toAreaCode} is free (higher-tier lanes still charge only the tier surcharge).`
+        : `${citizen!.username} is a registered citizen of ${citizen!.homeAreaCode}. Final checkpoint entering home city is free on ${activeLane.name} (leaving ${citizen!.homeAreaCode} still requires payment).`,
       travelerUsername,
-      passCode: `${citizen!.docId} (HOME)`,
+      passCode: isSpecialRootHere
+        ? `${citizen!.docId} (ROOT-CITY)`
+        : `${citizen!.docId} (HOME)`,
       fromArea: checkpoint.fromAreaCode,
       toArea: checkpoint.toAreaCode,
       firstStop: checkpoint.fromAreaCode,
       lastStop: checkpoint.toAreaCode,
       previousStop: baseAdj.previousStop,
-      nextStop: `Final Stop (${checkpoint.toAreaCode} Home)`,
+      nextStop: `Final Stop (${checkpoint.toAreaCode} ${isSpecialRootHere ? 'Basic Free' : 'Home'})`,
       previousCheckpointCode: baseAdj.previousCheckpointCode,
-      nextCheckpointCode: 'None (Home Arrival)',
+      nextCheckpointCode: isSpecialRootHere ? 'Special Area Entry' : 'None (Home Arrival)',
       ticketLaneName: activeLane.name,
       activeLaneName: activeLane.name,
-      paymentStatus: 'Home City Citizen — Free (0 ION)',
+      paymentStatus: isSpecialRootHere
+        ? 'Root City Basic Entry — Free (0 ION)'
+        : 'Home City Citizen — Free (0 ION)',
       postpaidFeeIon: 0,
     };
   }
@@ -942,14 +1002,18 @@ export function verifyAtStation(
   station: Station,
   railLines: RailLine[],
   citizens: Citizen[],
-  passes: TransitPass[]
+  passes: TransitPass[],
+  territories?: Territory[],
+  tierConfigs?: TierConfig[]
 ): ScopedWorkerVerdict {
   const servingLines = railLines.filter((l) => l.stationIds.includes(station.id));
   const servingLineIds = new Set(servingLines.map((l) => l.id));
-  const lowestFare =
+  const rawLowestFare =
     servingLines
       .flatMap((l) => l.entryTierPrices.map((e) => e.priceIon))
       .sort((a, b) => a - b)[0] ?? 15;
+  const basicRailFee =
+    tierConfigs?.find((t) => t.tier === 'Inter-District')?.basePriceIon ?? 5;
 
   const q = query.trim().toLowerCase();
   const baseVerdict = {
@@ -963,7 +1027,7 @@ export function verifyAtStation(
     nextCheckpointCode: servingLines[0]?.code || 'Platform',
     ticketLaneName: 'Rail Platform',
     activeLaneName: `${station.name} (${station.code})`,
-    postpaidFeeIon: lowestFare,
+    postpaidFeeIon: rawLowestFare,
   };
 
   if (!q) {
@@ -984,6 +1048,18 @@ export function verifyAtStation(
     : citizens.find((c) => c.username.toLowerCase() === q || c.docId.toLowerCase() === q);
 
   const travelerUsername = citizen?.username || directPass?.citizenUsername || query.trim();
+
+  const isSpecialRootHere = isSpecialRootCityCitizen(
+    station.areaCode,
+    citizen,
+    territories
+  );
+  const lowestFare = isSpecialRootHere
+    ? servingLines.some((l) => l.tier === 'Inter-District')
+      ? 0
+      : Math.max(0, rawLowestFare - basicRailFee)
+    : rawLowestFare;
+  baseVerdict.postpaidFeeIon = lowestFare;
 
   if (citizen && citizen.bannedCityCodes.includes(station.areaCode)) {
     return {
@@ -1067,6 +1143,22 @@ export function verifyAtStation(
     };
   }
 
+  if (isSpecialRootHere && lowestFare === 0 && !directPass) {
+    return {
+      status: 'CLEAR_HOME_CITIZEN',
+      headline: `ALLOW BASIC ENTRY — Root City (${citizen!.homeAreaCode}) Exempt for ${station.areaCode}`,
+      detail: `${citizen!.username} lives in root city ${citizen!.homeAreaCode}. Basic rail entry at ${station.code} (${station.areaCode}) is free; higher-tier lines charge only the tier upgrade.`,
+      travelerUsername,
+      passCode: `${citizen!.docId} (ROOT-CITY)`,
+      ...baseVerdict,
+      firstStop: `Root City (${citizen!.homeAreaCode})`,
+      lastStop: station.areaCode,
+      ticketLaneName: 'Root City Basic Rail',
+      paymentStatus: 'Root City Basic Entry — Free (0 ION)',
+      postpaidFeeIon: 0,
+    };
+  }
+
   const validPostpaid = candidatePasses.find(
     (p) => p.kind === 'postpaid' && p.status === 'Active' && p.approvalStatus === 'Approved'
   );
@@ -1138,7 +1230,8 @@ export function verifyCityEntry(
   areaCode: string,
   areaName: string,
   citizens: Citizen[],
-  passes: TransitPass[]
+  passes: TransitPass[],
+  territories?: Territory[]
 ): ScopedWorkerVerdict {
   const entryFeeIon = 10;
   const q = query.trim().toLowerCase();
@@ -1189,19 +1282,26 @@ export function verifyCityEntry(
     };
   }
 
-  // 2. Registered Resident of this City
-  if (citizen && citizen.homeAreaCode === areaCode && !directPass) {
+  // 2. Registered Resident or Special-Area Root-City Citizen Free Basic Entry
+  const isSpecialRootHere = isSpecialRootCityCitizen(areaCode, citizen, territories);
+  if (citizen && (citizen.homeAreaCode === areaCode || isSpecialRootHere) && !directPass) {
     return {
       status: 'CLEAR_HOME_CITIZEN',
-      headline: `ALLOW ENTRY — Home Resident of ${areaCode}`,
-      detail: `${citizen.username} (${citizen.docId}) is a registered resident of ${areaCode} in ${citizen.standing}. Free city entry.`,
+      headline: isSpecialRootHere
+        ? `ALLOW BASIC ENTRY — Root City (${citizen.homeAreaCode}) Citizen for ${areaCode}`
+        : `ALLOW ENTRY — Home Resident of ${areaCode}`,
+      detail: isSpecialRootHere
+        ? `${citizen.username} (${citizen.docId}) lives in root city ${citizen.homeAreaCode}. Basic entry into special area ${areaCode} is free; higher-tier lanes/trains still charge extra tier fees.`
+        : `${citizen.username} (${citizen.docId}) is a registered resident of ${areaCode} in ${citizen.standing}. Free city entry.`,
       travelerUsername,
-      passCode: `${citizen.docId} (RESIDENT)`,
+      passCode: isSpecialRootHere ? `${citizen.docId} (ROOT-CITY)` : `${citizen.docId} (RESIDENT)`,
       ...baseVerdict,
-      firstStop: 'Home Return',
+      firstStop: isSpecialRootHere ? `Root City (${citizen.homeAreaCode})` : 'Home Return',
       lastStop: areaCode,
-      ticketLaneName: 'Resident Entry',
-      paymentStatus: 'City Resident — Free (0 ION)',
+      ticketLaneName: isSpecialRootHere ? 'Root City Basic Entry' : 'Resident Entry',
+      paymentStatus: isSpecialRootHere
+        ? 'Root City Basic Entry — Free (0 ION)'
+        : 'City Resident — Free (0 ION)',
       postpaidFeeIon: 0,
     };
   }

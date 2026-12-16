@@ -34,6 +34,7 @@ type CheckerMode = 'highway' | 'station' | 'city_entry';
 
 export function WorkerVipLaneView() {
   const {
+    registry,
     territories,
     stations,
     railLines,
@@ -229,11 +230,20 @@ export function WorkerVipLaneView() {
         activeLane,
         activeCheckpoint.highway,
         citizens,
-        passes
+        passes,
+        territories
       );
     }
     if (mode === 'station' && activeStation) {
-      return verifyAtStation(submittedQuery, activeStation, railLines, citizens, passes);
+      return verifyAtStation(
+        submittedQuery,
+        activeStation,
+        railLines,
+        citizens,
+        passes,
+        territories,
+        registry?.tierConfigs
+      );
     }
     if (mode === 'city_entry' && activeCity) {
       return verifyCityEntry(
@@ -241,7 +251,8 @@ export function WorkerVipLaneView() {
         activeCity.fullCode,
         activeCity.name,
         citizens,
-        passes
+        passes,
+        territories
       );
     }
     return null;
@@ -256,6 +267,8 @@ export function WorkerVipLaneView() {
     railLines,
     citizens,
     passes,
+    territories,
+    registry?.tierConfigs,
   ]);
 
   const postLogs = useMemo(

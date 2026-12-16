@@ -54,11 +54,15 @@ export function PassesPostpaidMembershipView({
   const [mbDay, setMbDay] = useState('Sunday');
   const [mbDurationMonths, setMbDurationMonths] = useState(2);
   const [mbCurrency, setMbCurrency] = useState<'EMR' | 'MAT'>('EMR');
+  const [mbPaymentMethod, setMbPaymentMethod] = useState<'Cash' | 'Online'>('Cash');
+  const [mbPayerBankId, setMbPayerBankId] = useState('');
 
   // Postpaid Enroll State
   const [ppCitizenDocId, setPpCitizenDocId] = useState(scopedCitizenDocId || '');
   const [ppAgentAuthorized, setPpAgentAuthorized] = useState(true);
   const [ppCreditLimit, setPpCreditLimit] = useState(2000);
+  const [ppPaymentMethod, setPpPaymentMethod] = useState<'Cash' | 'Online'>('Cash');
+  const [ppPayerBankId, setPpPayerBankId] = useState('');
 
   const [passFind, setPassFind] = useState('');
 
@@ -114,7 +118,7 @@ export function PassesPostpaidMembershipView({
 
   const routeSingleTrip = useMemo(() => {
     if (mbMode === 'highway') {
-      const r = findHighwayRoute(mbOrigin, mbDest, highways, mbCitizen, mbLaneCode);
+      const r = findHighwayRoute(mbOrigin, mbDest, highways, mbCitizen, mbLaneCode, territories);
       return {
         ion: r.found ? r.totalIon : 10,
         checkpoints: r.checkpoints.map((c) => c.code),
@@ -125,7 +129,16 @@ export function PassesPostpaidMembershipView({
         lines: [] as string[],
       };
     }
-    const r = findTrainRoute(mbOrigin, mbDest, stations, railLines, registry?.tierConfigs || [], mbCitizen);
+    const r = findTrainRoute(
+      mbOrigin,
+      mbDest,
+      stations,
+      railLines,
+      registry?.tierConfigs || [],
+      mbCitizen,
+      false,
+      territories
+    );
     return {
       ion: r.found ? r.totalIon : 15,
       checkpoints: [] as string[],
@@ -135,7 +148,7 @@ export function PassesPostpaidMembershipView({
       availableLanes: DEFAULT_HIGHWAY_LANES,
       lines: r.coveredLineIds,
     };
-  }, [mbMode, mbOrigin, mbDest, mbLaneCode, mbCitizen, highways, stations, railLines, registry?.tierConfigs]);
+  }, [mbMode, mbOrigin, mbDest, mbLaneCode, mbCitizen, highways, stations, railLines, registry?.tierConfigs, territories]);
 
   const mbQuote = useMemo(
     () =>
@@ -168,6 +181,18 @@ export function PassesPostpaidMembershipView({
     const docId = generateDocId('MB', mbOrigin);
     const id = `ps_${Date.now()}`;
     const isAgent = operatorSession?.type === 'agent';
+    const mbCustomerBanks = bankAccounts.filter(
+      (b) => b.citizenDocId === cz.docId && (b.status || 'Active') === 'Active'
+    );
+    const selectedMbBank =
+      mbCustomerBanks.find((b) => b.id === mbPayerBankId) || mbCustomerBanks[0];
+    if (isAgent && mbPaymentMethod === 'Online' && mbQuote.finalPriceIon > 0) {
+      const neededEmr = ionToEmr(mbQuote.finalPriceIon, emrPerIon);
+      if (!selectedMbBank || (selectedMbBank.emeraldBalance ?? 0) < neededEmr) {
+        notify(`Customer Online Bank needs at least ${neededEmr} EMR for this membership.`, 'error');
+        return;
+      }
+    }
     const isInstant = Boolean(operatorSession?.instantApproval && operatorSession.handlesIntercity);
     const madeByMark = operatorSession?.officialMark || `SELF-${cz.docId}`;
     const approvalStatus = isInstant ? 'Approved' : 'Pending_Official_Gov';
@@ -226,6 +251,13 @@ export function PassesPostpaidMembershipView({
           madeByMark,
           isAgentSubmission: Boolean(isAgent),
           shopId: operatorSession?.shopId,
+          ...(isAgent
+            ? {
+                paymentMethod: mbPaymentMethod,
+                payerBankAccountId:
+                  mbPaymentMethod === 'Online' ? selectedMbBank?.id : undefined,
+              }
+            : {}),
           requiredRank: 'Official Gov',
           status: 'Pending',
         },
@@ -256,6 +288,18 @@ export function PassesPostpaidMembershipView({
     const docId = generateDocId('PP', 'FED');
     const id = `ps_${Date.now()}`;
     const isAgent = operatorSession?.type === 'agent';
+    const ppCustomerBanks = bankAccounts.filter(
+      (b) => b.citizenDocId === cz.docId && (b.status || 'Active') === 'Active'
+    );
+    const selectedPpBank =
+      ppCustomerBanks.find((b) => b.id === ppPayerBankId) || ppCustomerBanks[0];
+    if (isAgent && ppPaymentMethod === 'Online') {
+      const neededEmr = ionToEmr(50, emrPerIon);
+      if (!selectedPpBank || (selectedPpBank.emeraldBalance ?? 0) < neededEmr) {
+        notify(`Customer Online Bank needs at least ${neededEmr} EMR for the 50 ION enrollment fee.`, 'error');
+        return;
+      }
+    }
     const isInstant = Boolean(operatorSession?.instantApproval);
     const madeByMark = operatorSession?.officialMark || `SELF-${cz.docId}`;
     const approvalStatus = isInstant ? 'Approved' : 'Pending_Gov_Worker';
@@ -303,6 +347,13 @@ export function PassesPostpaidMembershipView({
           madeByMark,
           isAgentSubmission: Boolean(isAgent),
           shopId: operatorSession?.shopId,
+          ...(isAgent
+            ? {
+                paymentMethod: ppPaymentMethod,
+                payerBankAccountId:
+                  ppPaymentMethod === 'Online' ? selectedPpBank?.id : undefined,
+              }
+            : {}),
           requiredRank: 'Gov Worker',
           status: 'Pending',
         },
@@ -533,6 +584,40 @@ export function PassesPostpaidMembershipView({
                   <span>Enroll Postpaid (PP)</span>
                 </button>
               </div>
+              {!scopedCitizenDocId && operatorSession?.type === 'agent' && (
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-slate-700">Agent Enrollment Fee Payment (50 ION)</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={ppPaymentMethod}
+                      onChange={(e) => setPpPaymentMethod(e.target.value as 'Cash' | 'Online')}
+                      className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                    >
+                      <option value="Cash">Cash (Collect at Shop)</option>
+                      <option value="Online">Online (Customer Bank → Gov)</option>
+                    </select>
+                    {ppPaymentMethod === 'Online' && (
+                      <select
+                        value={ppPayerBankId || bankAccounts.find((b) => b.citizenDocId === ppCitizenDocId && (b.status || 'Active') === 'Active')?.id || ''}
+                        onChange={(e) => setPpPayerBankId(e.target.value)}
+                        className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                      >
+                        {bankAccounts.filter((b) => b.citizenDocId === ppCitizenDocId && (b.status || 'Active') === 'Active').length === 0 ? (
+                          <option value="">No active customer bank</option>
+                        ) : (
+                          bankAccounts
+                            .filter((b) => b.citizenDocId === ppCitizenDocId && (b.status || 'Active') === 'Active')
+                            .map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.docId} — {(b.emeraldBalance ?? 0).toLocaleString()} EMR
+                              </option>
+                            ))
+                        )}
+                      </select>
+                    )}
+                  </div>
+                </div>
+              )}
             </form>
           ) : (
             <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs text-slate-600">
@@ -803,6 +888,41 @@ export function PassesPostpaidMembershipView({
                 </select>
               </div>
             </div>
+
+            {!scopedCitizenDocId && operatorSession?.type === 'agent' && (
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-slate-700">Agent Customer Payment Mode (5% Commission)</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={mbPaymentMethod}
+                    onChange={(e) => setMbPaymentMethod(e.target.value as 'Cash' | 'Online')}
+                    className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                  >
+                    <option value="Cash">Cash (Collect at Shop)</option>
+                    <option value="Online">Online (Customer Bank → Gov)</option>
+                  </select>
+                  {mbPaymentMethod === 'Online' && (
+                    <select
+                      value={mbPayerBankId || bankAccounts.find((b) => b.citizenDocId === mbCitizenDocId && (b.status || 'Active') === 'Active')?.id || ''}
+                      onChange={(e) => setMbPayerBankId(e.target.value)}
+                      className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                    >
+                      {bankAccounts.filter((b) => b.citizenDocId === mbCitizenDocId && (b.status || 'Active') === 'Active').length === 0 ? (
+                        <option value="">No active customer bank</option>
+                      ) : (
+                        bankAccounts
+                          .filter((b) => b.citizenDocId === mbCitizenDocId && (b.status || 'Active') === 'Active')
+                          .map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.docId} — {(b.emeraldBalance ?? 0).toLocaleString()} EMR
+                            </option>
+                          ))
+                      )}
+                    </select>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Live Dynamic Discount Quote */}
             <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">

@@ -50,7 +50,7 @@ import {
   DEFAULT_ROLES,
   DEFAULT_TIER_CONFIGS,
 } from '../lib/seedData';
-import { normalizeStaffIdentifier, sanitizeDocKey } from '../lib/currency';
+import { ionToEmr, normalizeStaffIdentifier, sanitizeDocKey } from '../lib/currency';
 import { hashSecret, verifySecret } from '../lib/security';
 import {
   authenticateCitizenPasskey,
@@ -1406,12 +1406,36 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const approveRequest = useCallback(
     async (req: ApprovalRequest, approverMark: string, note = 'Approved via Government Queue') => {
       try {
+        const emrPerIon = registry?.emrPerIon ?? 1;
+        const isOnlineOrder = Boolean(req.isAgentSubmission && req.paymentMethod === 'Online' && req.amountIon > 0);
+        const neededEmr = isOnlineOrder ? ionToEmr(req.amountIon, emrPerIon) : 0;
+
+        let payerBank: FinanceRecord | undefined;
+        if (isOnlineOrder) {
+          const citizenBanks = finance.filter(
+            (f) => f.kind === 'bank' && f.citizenDocId === req.citizenDocId && (f.status || 'Active') === 'Active'
+          );
+          payerBank =
+            citizenBanks.find((b) => b.id === req.payerBankAccountId) ||
+            citizenBanks.find((b) => (b.emeraldBalance ?? 0) >= neededEmr) ||
+            citizenBanks[0];
+
+          if (!payerBank || (payerBank.emeraldBalance ?? 0) < neededEmr) {
+            notify(
+              `Cannot approve ${req.targetDocId}: customer online bank account needs at least ${neededEmr} EMR.`,
+              'error'
+            );
+            return;
+          }
+        }
+
         const batch = writeBatch(db);
         const aprRef = doc(db, 'registries', REGISTRY_ID, 'approvals', req.id);
         batch.update(aprRef, {
           status: 'Approved',
           approvedByMark: approverMark,
           reviewNote: note,
+          ...(isOnlineOrder ? { paidViaOnline: true } : {}),
           updatedAt: serverTimestamp(),
         });
 
@@ -1432,17 +1456,45 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         }
         batch.update(targetRef, targetPatch);
 
-        // Credit 5% seller commission if agent-submitted
+        if (isOnlineOrder && payerBank) {
+          const nowIso = new Date().toISOString();
+          const txEntry = {
+            id: `tx_agt_${Date.now()}`,
+            txId: `AGT-${Date.now().toString().slice(-6)}`,
+            timestamp: nowIso.slice(0, 16).replace('T', ' '),
+            type: req.docType === 'PL' ? ('TaxPayment' as const) : ('PassPurchase' as const),
+            amountEmr: -neededEmr,
+            amountIon: -req.amountIon,
+            counterparty: 'Government Treasury (Online Agent Order)',
+            tellerMark: req.madeByMark,
+            paymentMethod: 'UPI' as const,
+            note: `Paid ${req.targetDocId} online (${neededEmr} EMR) via Agent ${req.madeByMark} directly to Government`,
+          };
+          batch.update(doc(db, 'registries', REGISTRY_ID, 'finance', payerBank.id), {
+            emeraldBalance: Number(((payerBank.emeraldBalance ?? 0) - neededEmr).toFixed(2)),
+            lastMovementAt: nowIso,
+            transactions: [txEntry, ...(payerBank.transactions || [])].slice(0, 80),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        // Credit 5% seller commission & track cash collected vs online direct-to-gov sales
         if (req.isAgentSubmission && req.shopId && req.amountIon > 0) {
           const shop = staff.find((s) => s.id === req.shopId);
           if (shop) {
             const rate = shop.commissionRate ?? 0.05;
             const commissionIon = Math.max(1, Math.round(req.amountIon * rate));
             const shopRef = doc(db, 'registries', REGISTRY_ID, 'staff', shop.id);
-            batch.update(shopRef, {
+            const shopPatch: Record<string, unknown> = {
               commissionEarnedIon: (shop.commissionEarnedIon ?? 0) + commissionIon,
               updatedAt: serverTimestamp(),
-            });
+            };
+            if (isOnlineOrder) {
+              shopPatch.onlineSalesIon = (shop.onlineSalesIon ?? 0) + req.amountIon;
+            } else {
+              shopPatch.cashCollectedIon = (shop.cashCollectedIon ?? 0) + req.amountIon;
+            }
+            batch.update(shopRef, shopPatch);
           }
         }
 
@@ -1452,7 +1504,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(err, OperationType.UPDATE, `registries/${REGISTRY_ID}/approvals/${req.id}`);
       }
     },
-    [staff, notify]
+    [staff, finance, registry?.emrPerIon, notify]
   );
 
   const declineRequest = useCallback(

@@ -15,8 +15,9 @@ import {
   findHighwayRoute,
   findTrainRoute,
   getHighwayLanes,
+  isSpecialRootCityCitizen,
 } from '../lib/transit';
-import { generateDocId } from '../lib/currency';
+import { generateDocId, ionToEmr } from '../lib/currency';
 import { DualCurrencyDisplay } from './ProvenanceFooter';
 import { CitizenCodeInput } from './CitizenCodeInput';
 
@@ -34,6 +35,7 @@ export function RoutePlannerView({
     stations,
     railLines,
     highways,
+    bankAccounts,
     operatorSession,
     upsertDoc,
     notify,
@@ -49,9 +51,20 @@ export function RoutePlannerView({
   const [selectedLaneCode, setSelectedLaneCode] = useState('STD');
   const [allowDigging, setAllowDigging] = useState(false);
   const [payCurrency, setPayCurrency] = useState<'EMR' | 'MAT'>('EMR');
+  const [agentPaymentMethod, setAgentPaymentMethod] = useState<'Cash' | 'Online'>('Cash');
+  const [payerBankAccountId, setPayerBankAccountId] = useState('');
 
   const activeCzId = scopedCitizenDocId || citizenDocId;
   const selectedCitizen = citizens.find((c) => c.docId === activeCzId);
+  const customerBanks = useMemo(
+    () =>
+      bankAccounts.filter(
+        (b) => b.citizenDocId === selectedCitizen?.docId && (b.status || 'Active') === 'Active'
+      ),
+    [bankAccounts, selectedCitizen?.docId]
+  );
+  const effectivePayerBank =
+    customerBanks.find((b) => b.id === payerBankAccountId) || customerBanks[0] || null;
 
   const trainRoute = useMemo(
     () =>
@@ -62,14 +75,29 @@ export function RoutePlannerView({
         railLines,
         registry?.tierConfigs || [],
         selectedCitizen,
-        allowDigging
+        allowDigging,
+        territories
       ),
-    [originArea, destArea, stations, railLines, registry?.tierConfigs, selectedCitizen, allowDigging]
+    [originArea, destArea, stations, railLines, registry?.tierConfigs, selectedCitizen, allowDigging, territories]
   );
 
   const highwayRoute = useMemo(
-    () => findHighwayRoute(originArea, destArea, highways, selectedCitizen, selectedLaneCode),
-    [originArea, destArea, highways, selectedCitizen, selectedLaneCode]
+    () =>
+      findHighwayRoute(
+        originArea,
+        destArea,
+        highways,
+        selectedCitizen,
+        selectedLaneCode,
+        territories
+      ),
+    [originArea, destArea, highways, selectedCitizen, selectedLaneCode, territories]
+  );
+
+  const isRootCitySpecialDest = isSpecialRootCityCitizen(
+    destArea,
+    selectedCitizen,
+    territories
   );
 
   const availableLanes = useMemo(
@@ -110,6 +138,17 @@ export function RoutePlannerView({
     const id = `ps_${Date.now()}`;
 
     const isAgent = operatorSession?.type === 'agent';
+    if (isAgent && agentPaymentMethod === 'Online' && totalIon > 0) {
+      const neededEmr = ionToEmr(totalIon, emrPerIon);
+      if (!effectivePayerBank || (effectivePayerBank.emeraldBalance ?? 0) < neededEmr) {
+        notify(
+          `Customer Online Bank needs at least ${neededEmr} EMR to charge this ticket online.`,
+          'error'
+        );
+        return;
+      }
+    }
+
     const isInstant = Boolean(
       operatorSession?.instantApproval &&
         (!includesIntercity || operatorSession.handlesIntercity)
@@ -172,6 +211,13 @@ export function RoutePlannerView({
           madeByMark,
           isAgentSubmission: Boolean(isAgent),
           shopId: operatorSession?.shopId,
+          ...(isAgent
+            ? {
+                paymentMethod: agentPaymentMethod,
+                payerBankAccountId:
+                  agentPaymentMethod === 'Online' ? effectivePayerBank?.id : undefined,
+              }
+            : {}),
           requiredRank,
           status: 'Pending',
         },
@@ -262,9 +308,74 @@ export function RoutePlannerView({
             onChange={(czId, _cz, authorized) => {
               setCitizenDocId(czId);
               setAgentAuthorized(authorized);
+              setPayerBankAccountId('');
             }}
             helperText="Enter the exact CZ ID or Minecraft username to check city entry bans and apply Home-City Free Final-Stop pricing."
           />
+        )}
+
+        {!readOnly && !scopedCitizenDocId && operatorSession?.type === 'agent' && (
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-900">
+                Agent Customer Payment Mode (5% Commission applies on both)
+              </span>
+              <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setAgentPaymentMethod('Cash')}
+                  className={`px-3 py-1 rounded-md font-medium cursor-pointer ${
+                    agentPaymentMethod === 'Cash'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Cash (Collect at Shop)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAgentPaymentMethod('Online')}
+                  className={`px-3 py-1 rounded-md font-medium cursor-pointer ${
+                    agentPaymentMethod === 'Online'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Online (Customer Bank → Gov)
+                </button>
+              </div>
+            </div>
+            {agentPaymentMethod === 'Cash' ? (
+              <p className="text-[11px] text-slate-600">
+                Collect cash directly from customer. Upon Gov approval, your shop owes this sale amount to Government and earns <strong>5% commission</strong> (settleable net or separately at Bank Cash or Online).
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {customerBanks.length === 0 ? (
+                  <p className="text-[11px] text-red-700">
+                    Selected customer has no active Civic Bank account. Switch to Cash or ask customer to open a Bank Account.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={effectivePayerBank?.id || ''}
+                      onChange={(e) => setPayerBankAccountId(e.target.value)}
+                      className="flex-1 min-w-[220px] px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                    >
+                      {customerBanks.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.docId} ({b.accountType || 'Savings'}) — {(b.emeraldBalance ?? 0).toLocaleString()} EMR
+                        </option>
+                      ))}
+                    </select>
+                    <span className="text-[11px] text-emerald-700 font-medium">
+                      Debited to Gov on approval · Agent earns 5% commission
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         )}
       </div>
 
@@ -313,6 +424,16 @@ export function RoutePlannerView({
                   </div>
                 )}
 
+                {isRootCitySpecialDest && (
+                  <div className="flex items-start gap-2.5 text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg p-3">
+                    <Home className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" />
+                    <div>
+                      <strong>Root-City Special Area Exemption ({selectedCitizen?.homeAreaCode} → {destArea}):</strong>{' '}
+                      Basic rail entry is <strong>0 ION</strong>. Higher-tier rail lines charge only the extra tier fee.
+                    </div>
+                  </div>
+                )}
+
                 <ol className="space-y-2.5">
                   {trainRoute.hops.map((hop, idx) => (
                     <li
@@ -337,7 +458,11 @@ export function RoutePlannerView({
                         </p>
                       </div>
                       <span className="font-mono tabular-nums text-slate-700 shrink-0">
-                        {hop.priceIon === 0 ? 'Transfer' : `${hop.priceIon} ION`}
+                        {hop.type === 'transfer'
+                          ? 'Transfer'
+                          : hop.priceIon === 0
+                            ? '0 ION (Root Free)'
+                            : `${hop.priceIon} ION`}
                       </span>
                     </li>
                   ))}
@@ -434,14 +559,21 @@ export function RoutePlannerView({
                   <div className="flex items-start gap-2.5 text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg p-3">
                     <Home className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" />
                     <div>
-                      <strong>Citizen Last-Stop Exemption Applied:</strong>{' '}
+                      <strong>
+                        {isRootCitySpecialDest
+                          ? `Root-City Basic Entry Exemption (${selectedCitizen.homeAreaCode} → ${destArea}):`
+                          : 'Citizen Last-Stop Exemption Applied:'}
+                      </strong>{' '}
                       {selectedCitizen.username} is a citizen of{' '}
                       <span className="font-mono font-semibold">{selectedCitizen.homeAreaCode}</span>.
-                      Base toll for final checkpoint{' '}
+                      Basic entry toll at{' '}
                       <span className="font-mono font-semibold">
                         {highwayRoute.homeCityExemptCheckpoints.join(', ')}
                       </span>{' '}
-                      is <strong>0 ION</strong> (prior stops &amp; leaving {selectedCitizen.homeAreaCode} still pay normally).
+                      is <strong>0 ION</strong>
+                      {isRootCitySpecialDest
+                        ? ' (higher-tier FAST/VIP lanes charge only the tier surcharge).'
+                        : ` (prior stops & leaving ${selectedCitizen.homeAreaCode} still pay normally).`}
                     </div>
                   </div>
                 )}
@@ -475,8 +607,10 @@ export function RoutePlannerView({
                         </p>
                         {seg.homeCityExempt && (
                           <p className="text-[11px] font-medium text-emerald-700 mt-0.5">
-                            Citizen Home-City Last Stop — Base Toll Free (0 ION)
-                            {seg.laneSurchargeIon > 0 && ` + ${seg.laneSurchargeIon} ION lane fee`}
+                            {isRootCitySpecialDest
+                              ? 'Root-City Special Area — Basic Entry Free (0 ION)'
+                              : 'Citizen Home-City Last Stop — Base Toll Free (0 ION)'}
+                            {seg.laneSurchargeIon > 0 && ` + ${seg.laneSurchargeIon} ION tier fee`}
                           </p>
                         )}
                         {!seg.homeCityExempt && seg.laneSurchargeIon > 0 && (

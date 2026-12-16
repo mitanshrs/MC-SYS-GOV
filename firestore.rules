@@ -265,7 +265,7 @@ service cloud.firestore {
 
     function isValidStaffRecord(data) {
       return data.keys().hasAll(['kind', 'docId', 'areaCode', 'code', 'name', 'officialMark', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['kind', 'docId', 'areaCode', 'code', 'name', 'officialMark', 'workerNumber', 'username', 'rank', 'buildingId', 'linkedCitizenDocId', 'roleId', 'assignedCheckpointCode', 'accessPin', 'pinHash', 'instantApproval', 'handlesIntercity', 'ownerCitizenDocId', 'commissionRate', 'commissionEarnedIon', 'commissionPaidIon', 'sellers', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['kind', 'docId', 'areaCode', 'code', 'name', 'officialMark', 'workerNumber', 'username', 'rank', 'buildingId', 'linkedCitizenDocId', 'roleId', 'assignedCheckpointCode', 'accessPin', 'pinHash', 'instantApproval', 'handlesIntercity', 'ownerCitizenDocId', 'commissionRate', 'commissionEarnedIon', 'commissionPaidIon', 'cashCollectedIon', 'cashRemittedIon', 'onlineSalesIon', 'settlementHistory', 'sellers', 'active', 'createdAt', 'updatedAt'])
         && data.kind in ['building', 'worker', 'shop']
         && data.docId is string && data.docId.size() >= 2 && data.docId.size() <= 40
         && data.areaCode is string && data.areaCode.size() >= 1 && data.areaCode.size() <= 40
@@ -287,6 +287,10 @@ service cloud.firestore {
         && isValidOptionalNumber(data, 'commissionRate')
         && isValidOptionalNumber(data, 'commissionEarnedIon')
         && isValidOptionalNumber(data, 'commissionPaidIon')
+        && isValidOptionalNumber(data, 'cashCollectedIon')
+        && isValidOptionalNumber(data, 'cashRemittedIon')
+        && isValidOptionalNumber(data, 'onlineSalesIon')
+        && isValidBoundedList(data, 'settlementHistory', 80)
         && isValidBoundedList(data, 'sellers', 30)
         && data.active is bool
         && data.createdAt is timestamp
@@ -295,7 +299,7 @@ service cloud.firestore {
 
     function isValidApprovalRequest(data) {
       return data.keys().hasAll(['docType', 'targetCollection', 'targetDocKey', 'targetDocId', 'summary', 'citizenDocId', 'amountIon', 'madeByMark', 'isAgentSubmission', 'requiredRank', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['docType', 'targetCollection', 'targetDocKey', 'targetDocId', 'summary', 'citizenDocId', 'amountIon', 'madeByMark', 'isAgentSubmission', 'shopId', 'requiredRank', 'status', 'approvedByMark', 'reviewNote', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['docType', 'targetCollection', 'targetDocKey', 'targetDocId', 'summary', 'citizenDocId', 'amountIon', 'madeByMark', 'isAgentSubmission', 'shopId', 'paymentMethod', 'payerBankAccountId', 'paidViaOnline', 'requiredRank', 'status', 'approvedByMark', 'reviewNote', 'createdAt', 'updatedAt'])
         && data.docType is string && data.docType.size() >= 2 && data.docType.size() <= 4
         && data.targetCollection is string && data.targetCollection.size() >= 1 && data.targetCollection.size() <= 40
         && data.targetDocKey is string && data.targetDocKey.size() >= 1 && data.targetDocKey.size() <= 128
@@ -306,6 +310,9 @@ service cloud.firestore {
         && data.madeByMark is string && data.madeByMark.size() >= 1 && data.madeByMark.size() <= 80
         && data.isAgentSubmission is bool
         && isValidOptionalString(data, 'shopId', 128)
+        && isValidOptionalString(data, 'paymentMethod', 16)
+        && isValidOptionalString(data, 'payerBankAccountId', 128)
+        && isValidOptionalBool(data, 'paidViaOnline')
         && data.requiredRank in ['Gov Worker', 'Official Gov']
         && data.status in ['Pending', 'Approved', 'Declined']
         && isValidOptionalString(data, 'approvedByMark', 80)
@@ -591,6 +598,7 @@ service cloud.firestore {
         && (
           (data.kind == 'quick_pay' && isValidQuickPayFields(data)) ||
           (data.kind == 'card'
+            && isValidOptionalString(data, 'citizenDocId', 40)
             && isValidOptionalBool(data, 'quickPayEnabled')
             && isValidOptionalNumber(data, 'quickPayLimitEmr')
             && isValidOptionalNumber(data, 'transactionLimitEmr')
@@ -607,6 +615,7 @@ service cloud.firestore {
             && isValidOptionalString(data, 'lastInterestAppliedAt', 40)
             && isValidOptionalString(data, 'status', 40)) ||
           (data.kind == 'bank'
+            && isValidOptionalString(data, 'citizenDocId', 40)
             && isValidOptionalNumber(data, 'emeraldBalance')
             && isValidOptionalNumber(data, 'matVaultIon')
             && isValidBoundedList(data, 'transactions', 120)
@@ -622,6 +631,7 @@ service cloud.firestore {
             && isValidOptionalString(data, 'lastMovementAt', 40)
             && isValidOptionalString(data, 'status', 40)) ||
           (data.kind == 'merchant'
+            && isValidOptionalString(data, 'citizenDocId', 40)
             && isValidOptionalString(data, 'businessName', 100)
             && isValidOptionalString(data, 'businessCategory', 40)
             && isValidOptionalString(data, 'businessUpiId', 80)
@@ -635,6 +645,7 @@ service cloud.firestore {
             && isValidOptionalString(data, 'fraudReason', 240)
             && isValidOptionalString(data, 'status', 40)) ||
           (data.kind in ['branch', 'bank_request', 'bank_alert', 'tax', 'scan']
+            && isValidOptionalString(data, 'citizenDocId', 40)
             && isValidOptionalString(data, 'status', 40)
             && isValidOptionalBool(data, 'read'))
         );
@@ -856,7 +867,7 @@ service cloud.firestore {
           && incoming().kind == existing().kind
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['areaCode', 'code', 'name', 'officialMark', 'workerNumber', 'username', 'rank', 'buildingId', 'linkedCitizenDocId', 'roleId', 'assignedCheckpointCode', 'accessPin', 'pinHash', 'instantApproval', 'handlesIntercity', 'ownerCitizenDocId', 'commissionRate', 'commissionEarnedIon', 'commissionPaidIon', 'sellers', 'active', 'createdAt', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['areaCode', 'code', 'name', 'officialMark', 'workerNumber', 'username', 'rank', 'buildingId', 'linkedCitizenDocId', 'roleId', 'assignedCheckpointCode', 'accessPin', 'pinHash', 'instantApproval', 'handlesIntercity', 'ownerCitizenDocId', 'commissionRate', 'commissionEarnedIon', 'commissionPaidIon', 'cashCollectedIon', 'cashRemittedIon', 'onlineSalesIon', 'settlementHistory', 'sellers', 'active', 'createdAt', 'updatedAt'])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(staffId) && (isRegistryMember(registryId) || isAdmin());
       }
@@ -878,11 +889,11 @@ service cloud.firestore {
             isAdmin() ||
             (
               existing().status == 'Pending'
-              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByMark', 'reviewNote', 'createdAt', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByMark', 'reviewNote', 'paidViaOnline', 'createdAt', 'updatedAt'])
               && isRegistryMember(registryId)
             )
           );
-        allow delete: if isRegistryOwner(registryId) && isValidId(registryId) && isValidId(approvalId);
+        allow delete: if (isRegistryOwner(registryId) || isRegistryMember(registryId) || isAdmin()) && isValidId(registryId) && isValidId(approvalId);
       }
 
       match /finance/{financeId} {
@@ -901,6 +912,7 @@ service cloud.firestore {
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
+            'citizenDocId',
             'branchCode', 'branchName', 'areaCode', 'accountType', 'accountLabel', 'upiIds',
             'upiPinHash', 'upiPinSet',
             'isDefaultUsernameReceive', 'usernameWithdrawLimitEmr', 'appCodeWithdrawLimitEmr',

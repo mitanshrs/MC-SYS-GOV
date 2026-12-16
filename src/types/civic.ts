@@ -281,6 +281,27 @@ export interface ShopSeller {
   active: boolean;
 }
 
+export type AgentPaymentMethod = 'Cash' | 'Online';
+export type AgentSettlementMode = 'NetOffset' | 'CashRemit' | 'CommissionCollect' | 'DualOnline';
+export type AgentSettlementChannel = 'BankCash' | 'OnlineBank' | 'Offset';
+
+export interface AgentSettlementLog {
+  id: string;
+  txId: string;
+  timestamp: string;
+  mode: AgentSettlementMode;
+  cashChannel: AgentSettlementChannel;
+  commissionChannel: AgentSettlementChannel;
+  cashSettledIon: number;
+  commissionSettledIon: number;
+  netDirection: 'AgentToGov' | 'GovToAgent' | 'Even';
+  netAmountIon: number;
+  bankAccountId?: string;
+  bankDocId?: string;
+  actorMark: string;
+  note: string;
+}
+
 export interface StaffRecord {
   id: string;
   kind: 'building' | 'worker' | 'shop';
@@ -307,6 +328,10 @@ export interface StaffRecord {
   commissionRate?: number; // 0.05
   commissionEarnedIon?: number;
   commissionPaidIon?: number;
+  cashCollectedIon?: number;
+  cashRemittedIon?: number;
+  onlineSalesIon?: number;
+  settlementHistory?: AgentSettlementLog[];
   sellers?: ShopSeller[];
   active: boolean;
 }
@@ -323,6 +348,9 @@ export interface ApprovalRequest {
   madeByMark: string;
   isAgentSubmission: boolean;
   shopId?: string;
+  paymentMethod?: AgentPaymentMethod;
+  payerBankAccountId?: string;
+  paidViaOnline?: boolean;
   requiredRank: 'Gov Worker' | 'Official Gov';
   status: 'Pending' | 'Approved' | 'Declined';
   approvedByMark?: string;
