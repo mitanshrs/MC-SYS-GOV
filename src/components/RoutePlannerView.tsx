@@ -45,6 +45,9 @@ export function RoutePlannerView({
     railLines,
     highways,
     bankAccounts,
+    bankCards,
+    quickPayCodes,
+    paymentRequests,
     operatorSession,
     upsertDoc,
     notify,
@@ -160,9 +163,14 @@ export function RoutePlannerView({
 
     const totalChargeIon =
       effectiveSelection.mode === 'cash' ? 0 : totalIon + priorityFee;
+    const isPosMode =
+      effectiveSelection.mode === 'quick_pay' ||
+      effectiveSelection.mode === 'charge_card' ||
+      effectiveSelection.mode === 'payment_number';
+    const shouldProcessPayment = totalChargeIon > 0 && (!isInstant || isPosMode);
 
     let planResult: ReturnType<typeof validateFlexiblePaymentPlan> | null = null;
-    if (!isInstant && totalChargeIon > 0) {
+    if (shouldProcessPayment) {
       planResult = validateFlexiblePaymentPlan({
         selection: effectiveSelection,
         subjectCitizen: selectedCitizen,
@@ -171,7 +179,12 @@ export function RoutePlannerView({
         bankAccounts,
         allowCash: Boolean(operatorSession),
         allowMatVault: true,
+        allowAgentPos: Boolean(operatorSession),
         skipLimitCheckForTaxOrBill: true,
+        citizens,
+        bankCards,
+        quickPayCodes,
+        paymentRequests,
       });
 
       if (!planResult.ok) {
@@ -181,7 +194,7 @@ export function RoutePlannerView({
 
       const ver = await verifyFlexiblePlanInline(
         planResult,
-        effectiveSelection.enteredPin || ''
+        effectiveSelection.enteredPin || effectiveSelection.cardPin || ''
       );
       if (!ver.ok) {
         notify(ver.error || 'Payment verification failed.', 'error');
@@ -192,7 +205,7 @@ export function RoutePlannerView({
     setSubmitting(true);
     try {
       let debitTxId: string | undefined;
-      if (planResult && totalChargeIon > 0 && planResult.paymentChoice !== 'Cash') {
+      if (planResult && shouldProcessPayment && planResult.paymentChoice !== 'Cash') {
         const res = await executeFlexibleDebit({
           plan: planResult,
           upsertDoc,
@@ -200,6 +213,8 @@ export function RoutePlannerView({
           txType: totalIon > 0 ? 'PassPurchase' : 'PriorityFee',
           counterparty: `Federal Transit (${docId})`,
           note: `${isTrain ? 'Train' : 'Highway'} pass ${originArea}→${destArea}${priorityFee > 0 ? ` + ${priorityFee} ION Priority` : ''}`,
+          merchantId: operatorSession?.shopId,
+          merchantName: operatorSession?.officialMark,
         });
         debitTxId = res.txId;
       }
@@ -295,7 +310,15 @@ export function RoutePlannerView({
         );
       }
 
-      setPaymentSelection((prev) => ({ ...prev, enteredPin: '' }));
+      setPaymentSelection((prev) => ({
+        ...prev,
+        enteredPin: '',
+        cardPin: '',
+        cardExp: '',
+        quickPayCode: '',
+        cardNumber: '',
+        paymentRequestDocId: '',
+      }));
       notify(
         isInstant
           ? `Issued active pass ${docId} — Instant Approval`
@@ -406,11 +429,15 @@ export function RoutePlannerView({
               bankAccounts={bankAccounts}
               allowCash={Boolean(operatorSession)}
               allowMatVault={true}
+              allowAgentPos={Boolean(operatorSession)}
               requirePinInline={true}
+              orderLabel={`Transit Pass ${originArea} -> ${destArea}`}
               title={
                 operatorSession?.type === 'agent'
-                  ? 'Agent & Customer Payment Choice (Cash, Bank Account, or MAT Vault)'
-                  : 'Payment Source (Bank Account or MAT Vault)'
+                  ? 'Agent Checkout Payment Method (Cash, Quick Pay, Charge Card, Pay # / QR, Bank, or MAT)'
+                  : operatorSession
+                    ? 'Operator Checkout Payment Method (POS, Bank Account, MAT Vault, or Cash)'
+                    : 'Payment Source (Bank Account or MAT Vault)'
               }
             />
 

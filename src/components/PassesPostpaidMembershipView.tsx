@@ -45,6 +45,10 @@ export function PassesPostpaidMembershipView({
     passes,
     scanLogs,
     bankAccounts,
+    bankCards,
+    quickPayCodes,
+    paymentRequests,
+    shops,
     operatorSession,
     upsertDoc,
     notify,
@@ -91,8 +95,9 @@ export function PassesPostpaidMembershipView({
   const [ppPriorityTier, setPpPriorityTier] = useState<PriorityTierChoice>('Standard');
   const [ppCustomPriorityIon, setPpCustomPriorityIon] = useState('100');
   const [ppSettleSelection, setPpSettleSelection] = useState<FlexibleChargeSelection>({
-    mode: 'own_bank',
+    mode: operatorSession?.type === 'agent' ? 'cash' : 'own_bank',
   });
+  const [ppSettleExpandedId, setPpSettleExpandedId] = useState<string | null>(null);
 
   const [passFind, setPassFind] = useState('');
 
@@ -407,9 +412,14 @@ export function PassesPostpaidMembershipView({
 
     const totalChargeIon =
       effectiveSelection.mode === 'cash' ? 0 : mbQuote.finalPriceIon + priorityFee;
+    const isPosMode =
+      effectiveSelection.mode === 'quick_pay' ||
+      effectiveSelection.mode === 'charge_card' ||
+      effectiveSelection.mode === 'payment_number';
+    const shouldProcessPayment = totalChargeIon > 0 && (!isInstant || isPosMode);
 
     let planResult: ReturnType<typeof validateFlexiblePaymentPlan> | null = null;
-    if (!isInstant && totalChargeIon > 0) {
+    if (shouldProcessPayment) {
       planResult = validateFlexiblePaymentPlan({
         selection: effectiveSelection,
         subjectCitizen: cz,
@@ -418,7 +428,12 @@ export function PassesPostpaidMembershipView({
         bankAccounts,
         allowCash: Boolean(operatorSession),
         allowMatVault: true,
+        allowAgentPos: Boolean(operatorSession),
         skipLimitCheckForTaxOrBill: true,
+        citizens,
+        bankCards,
+        quickPayCodes,
+        paymentRequests,
       });
       if (!planResult.ok) {
         notify(planResult.error || 'Select a valid payment method for this membership.', 'error');
@@ -426,7 +441,7 @@ export function PassesPostpaidMembershipView({
       }
       const ver = await verifyFlexiblePlanInline(
         planResult,
-        effectiveSelection.enteredPin || ''
+        effectiveSelection.enteredPin || effectiveSelection.cardPin || ''
       );
       if (!ver.ok) {
         notify(ver.error || 'Payment verification failed.', 'error');
@@ -437,7 +452,7 @@ export function PassesPostpaidMembershipView({
     setBusy(true);
     try {
       let debitTxId: string | undefined;
-      if (planResult && totalChargeIon > 0 && planResult.paymentChoice !== 'Cash') {
+      if (planResult && shouldProcessPayment && planResult.paymentChoice !== 'Cash') {
         const res = await executeFlexibleDebit({
           plan: planResult,
           upsertDoc,
@@ -445,6 +460,8 @@ export function PassesPostpaidMembershipView({
           txType: mbQuote.finalPriceIon > 0 ? 'PassPurchase' : 'PriorityFee',
           counterparty: `Federal Membership (${docId})`,
           note: `Membership ${mbOrigin}→${mbDest}${priorityFee > 0 ? ` + ${priorityFee} ION Priority` : ''}`,
+          merchantId: operatorSession?.shopId,
+          merchantName: operatorSession?.officialMark,
         });
         debitTxId = res.txId;
       }
@@ -536,7 +553,15 @@ export function PassesPostpaidMembershipView({
         );
       }
 
-      setMbSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+      setMbSelection((prev) => ({
+        ...prev,
+        enteredPin: '',
+        cardPin: '',
+        cardExp: '',
+        quickPayCode: '',
+        cardNumber: '',
+        paymentRequestDocId: '',
+      }));
       notify(
         `Membership ${docId} created (${mbQuote.totalDiscountPct}% discount applied)${priorityFee > 0 ? ` · Priority +${priorityFee} ION` : ''}`,
         'success'
@@ -571,9 +596,14 @@ export function PassesPostpaidMembershipView({
     const priorityFee = !isInstant ? ppEffectivePriorityIon : 0;
     const totalChargeIon =
       ppSelection.mode === 'cash' ? 0 : 50 + priorityFee;
+    const isPosMode =
+      ppSelection.mode === 'quick_pay' ||
+      ppSelection.mode === 'charge_card' ||
+      ppSelection.mode === 'payment_number';
+    const shouldProcessPayment = totalChargeIon > 0 && (!isInstant || isPosMode);
 
     let planResult: ReturnType<typeof validateFlexiblePaymentPlan> | null = null;
-    if (!isInstant && totalChargeIon > 0) {
+    if (shouldProcessPayment) {
       planResult = validateFlexiblePaymentPlan({
         selection: ppSelection,
         subjectCitizen: cz,
@@ -582,7 +612,12 @@ export function PassesPostpaidMembershipView({
         bankAccounts,
         allowCash: Boolean(operatorSession),
         allowMatVault: true,
+        allowAgentPos: Boolean(operatorSession),
         skipLimitCheckForTaxOrBill: true,
+        citizens,
+        bankCards,
+        quickPayCodes,
+        paymentRequests,
       });
       if (!planResult.ok) {
         notify(planResult.error || 'Select a valid payment method for the 50 ION enrollment fee.', 'error');
@@ -590,7 +625,7 @@ export function PassesPostpaidMembershipView({
       }
       const ver = await verifyFlexiblePlanInline(
         planResult,
-        ppSelection.enteredPin || ''
+        ppSelection.enteredPin || ppSelection.cardPin || ''
       );
       if (!ver.ok) {
         notify(ver.error || 'Payment verification failed.', 'error');
@@ -601,7 +636,7 @@ export function PassesPostpaidMembershipView({
     setBusy(true);
     try {
       let debitTxId: string | undefined;
-      if (planResult && totalChargeIon > 0 && planResult.paymentChoice !== 'Cash') {
+      if (planResult && shouldProcessPayment && planResult.paymentChoice !== 'Cash') {
         const res = await executeFlexibleDebit({
           plan: planResult,
           upsertDoc,
@@ -609,6 +644,8 @@ export function PassesPostpaidMembershipView({
           txType: 'PassPurchase',
           counterparty: `Federal Postpaid (${docId})`,
           note: `Postpaid enrollment fee (50 ION)${priorityFee > 0 ? ` + ${priorityFee} ION Priority` : ''}`,
+          merchantId: operatorSession?.shopId,
+          merchantName: operatorSession?.officialMark,
         });
         debitTxId = res.txId;
       }
@@ -685,7 +722,15 @@ export function PassesPostpaidMembershipView({
         );
       }
 
-      setPpSelection((prev) => ({ ...prev, enteredPin: '' }));
+      setPpSelection((prev) => ({
+        ...prev,
+        enteredPin: '',
+        cardPin: '',
+        cardExp: '',
+        quickPayCode: '',
+        cardNumber: '',
+        paymentRequestDocId: '',
+      }));
       notify(
         `Postpaid account ${docId} registered for ${cz.username}${priorityFee > 0 ? ` · Priority +${priorityFee} ION` : ''}`,
         'success'
@@ -717,9 +762,14 @@ export function PassesPostpaidMembershipView({
       amountEmr: ionToEmr(unpaidIon, emrPerIon),
       amountIon: unpaidIon,
       bankAccounts,
-      allowCash: false,
+      allowCash: Boolean(operatorSession),
       allowMatVault: true,
+      allowAgentPos: Boolean(operatorSession),
       skipLimitCheckForTaxOrBill: true,
+      citizens,
+      bankCards,
+      quickPayCodes,
+      paymentRequests,
     });
     if (!plan.ok) {
       notify(plan.error || 'Choose a valid funding source to settle postpaid.', 'error');
@@ -727,7 +777,7 @@ export function PassesPostpaidMembershipView({
     }
     const ver = await verifyFlexiblePlanInline(
       plan,
-      sel.enteredPin || ''
+      sel.enteredPin || sel.cardPin || ''
     );
     if (!ver.ok) {
       notify(ver.error || 'Verification failed.', 'error');
@@ -743,10 +793,43 @@ export function PassesPostpaidMembershipView({
         txType: 'PostpaidSettlement',
         counterparty: `Postpaid Tab ${pp.docId}`,
         note: `Settled Postpaid Tab ${pp.docId} via ${plan.methodLabel}`,
+        merchantId: operatorSession?.shopId,
+        merchantName: operatorSession?.officialMark,
       });
       const settledTrips = (pp.trips || []).map((t) => ({ ...t, settled: true }));
       await upsertDoc('passes', pp.id, { trips: settledTrips }, false);
-      setPpSettleSelection((prev) => ({ ...prev, enteredPin: '' }));
+
+      if (operatorSession?.type === 'agent' && operatorSession.shopId) {
+        const agentShop = shops.find((s) => s.id === operatorSession.shopId);
+        if (agentShop) {
+          const commIon = Math.max(
+            1,
+            Math.round(unpaidIon * (agentShop.commissionRate ?? 0.05))
+          );
+          if (plan.paymentChoice === 'Cash') {
+            await upsertDoc('staff', agentShop.id, {
+              cashCollectedIon: (agentShop.cashCollectedIon ?? 0) + unpaidIon,
+              commissionEarnedIon: (agentShop.commissionEarnedIon ?? 0) + commIon,
+            });
+          } else {
+            await upsertDoc('staff', agentShop.id, {
+              onlineSalesIon: (agentShop.onlineSalesIon ?? 0) + unpaidIon,
+              commissionEarnedIon: (agentShop.commissionEarnedIon ?? 0) + commIon,
+            });
+          }
+        }
+      }
+
+      setPpSettleSelection((prev) => ({
+        ...prev,
+        enteredPin: '',
+        cardPin: '',
+        cardExp: '',
+        quickPayCode: '',
+        cardNumber: '',
+        paymentRequestDocId: '',
+      }));
+      setPpSettleExpandedId(null);
       notify(`Settled ${unpaidIon} ION postpaid balance for ${pp.docId} (${plan.methodLabel})`, 'success');
     } finally {
       setBusy(false);
@@ -920,8 +1003,14 @@ export function PassesPostpaidMembershipView({
                     bankAccounts={bankAccounts}
                     allowCash={Boolean(operatorSession)}
                     allowMatVault={true}
+                    allowAgentPos={Boolean(operatorSession)}
                     requirePinInline={true}
-                    title="Postpaid Enrollment Payment (50 ION) — Bank Account, MAT Vault, or Cash"
+                    orderLabel="Postpaid Enrollment (50 ION)"
+                    title={
+                      operatorSession?.type === 'agent'
+                        ? 'Agent Checkout Payment Method (Cash, Quick Pay, Charge Card, Pay # / QR, Bank, or MAT)'
+                        : 'Postpaid Enrollment Payment (50 ION) — Bank Account, MAT Vault, or Cash'
+                    }
                   />
                   {!operatorSession?.instantApproval && (
                     <PriorityTierPicker
@@ -980,43 +1069,79 @@ export function PassesPostpaidMembershipView({
                       <DualCurrencyDisplay ion={unpaidIon} emrPerIon={emrPerIon} />
                     </div>
                     {!readOnly && unpaidIon > 0 && (
-                      <div className="flex flex-col items-end gap-2">
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={ppSettleSelection.mode}
-                            onChange={(e) =>
-                              setPpSettleSelection((prev) => ({
-                                ...prev,
-                                mode: e.target.value as FlexibleChargeSelection['mode'],
-                              }))
-                            }
-                            className="px-2.5 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-                          >
-                            <option value="own_bank">Bank Account</option>
-                            <option value="mat_vault">MAT Vault</option>
-                          </select>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleSettlePostpaid(pp)}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
-                          >
-                            <Wallet className="w-3.5 h-3.5" />
-                            <span>Settle Balance</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleSettlePostpaid(pp, 'MAT')}
-                            className="px-3 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg disabled:opacity-40 cursor-pointer whitespace-nowrap"
-                          >
-                            MAT
-                          </button>
-                        </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            setPpSettleExpandedId((prev) => (prev === pp.id ? null : pp.id))
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                        >
+                          <Wallet className="w-3.5 h-3.5" />
+                          <span>
+                            {ppSettleExpandedId === pp.id
+                              ? 'Hide Settlement Options'
+                              : operatorSession
+                                ? 'Settle via POS / Cash / Bank'
+                                : 'Settle Balance'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleSettlePostpaid(pp, 'MAT')}
+                          className="px-3 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                        >
+                          Quick MAT
+                        </button>
                       </div>
                     )}
                   </div>
                 </div>
+
+                {!readOnly && unpaidIon > 0 && ppSettleExpandedId === pp.id && (() => {
+                  const ppOwner = citizens.find((c) => c.docId === pp.citizenDocId) || null;
+                  return (
+                    <div className="space-y-3 bg-emerald-50/40 border border-emerald-200 rounded-xl p-4">
+                      <FlexiblePaymentSelector
+                        subjectCitizen={ppOwner}
+                        amountEmr={ionToEmr(unpaidIon, emrPerIon)}
+                        amountIon={unpaidIon}
+                        emrPerIon={emrPerIon}
+                        selection={ppSettleSelection}
+                        onChange={setPpSettleSelection}
+                        bankAccounts={bankAccounts}
+                        allowCash={Boolean(operatorSession)}
+                        allowMatVault={true}
+                        allowAgentPos={Boolean(operatorSession)}
+                        requirePinInline={true}
+                        orderLabel={`Postpaid Settlement ${pp.docId}`}
+                        compact
+                        title={
+                          operatorSession?.type === 'agent'
+                            ? `Agent POS & Cash Settlement (${pp.docId} → Gov Treasury)`
+                            : `Settle Postpaid Tab (${pp.docId})`
+                        }
+                      />
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleSettlePostpaid(pp)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-40 cursor-pointer"
+                        >
+                          <Wallet className="w-3.5 h-3.5" />
+                          <span>
+                            {busy
+                              ? 'Settling...'
+                              : `Confirm & Settle ${unpaidIon} ION (${ionToEmr(unpaidIon, emrPerIon).toLocaleString()} EMR)`}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Checkpoint-logged Postpaid Trips */}
                 <div className="border border-slate-200 rounded-lg overflow-x-auto">
@@ -1234,8 +1359,14 @@ export function PassesPostpaidMembershipView({
                   bankAccounts={bankAccounts}
                   allowCash={Boolean(operatorSession)}
                   allowMatVault={true}
+                  allowAgentPos={Boolean(operatorSession)}
                   requirePinInline={true}
-                  title="Membership Payment Source (Bank Account, MAT Vault, or Agent Cash)"
+                  orderLabel={`Membership ${mbOrigin} -> ${mbDest}`}
+                  title={
+                    operatorSession?.type === 'agent'
+                      ? 'Agent Checkout Payment Method (Cash, Quick Pay, Charge Card, Pay # / QR, Bank, or MAT)'
+                      : 'Membership Payment Source (Bank Account, MAT Vault, or Agent Cash)'
+                  }
                 />
                 {!operatorSession?.instantApproval && (
                   <PriorityTierPicker

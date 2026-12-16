@@ -95,7 +95,9 @@ export function DynamicUpiQrCard({
     request.status === 'Declined' ||
     request.status === 'Cancelled';
   const isGovTreasuryDirect =
-    request.branchCode === 'GOV-AGENT' || request.bankDocId === 'GOV-TREASURY';
+    request.branchCode === 'GOV-AGENT' ||
+    request.branchCode === 'GOV-CHECKOUT' ||
+    request.bankDocId === 'GOV-TREASURY';
 
   return (
     <div

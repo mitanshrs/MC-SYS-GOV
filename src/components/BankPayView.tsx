@@ -892,11 +892,13 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       return;
     }
 
-    const isGovAgentRequest =
+    const isGovTreasuryRequest =
       matchedPayRequest.branchCode === 'GOV-AGENT' ||
+      matchedPayRequest.branchCode === 'GOV-CHECKOUT' ||
       matchedPayRequest.bankDocId === 'GOV-TREASURY';
+    const isStandaloneAgentPos = matchedPayRequest.branchCode === 'GOV-AGENT';
 
-    const targetShop = isGovAgentRequest
+    const targetShop = isGovTreasuryRequest
       ? shops.find(
           (s) =>
             s.id === matchedPayRequest.merchantId ||
@@ -904,24 +906,24 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         ) || null
       : null;
 
-    if (isGovAgentRequest && !targetShop) {
+    if (isStandaloneAgentPos && !targetShop) {
       notify('Government Agent shop record not found for this Payment Number.', 'error');
       return;
     }
 
-    const payeeBank = isGovAgentRequest
+    const payeeBank = isGovTreasuryRequest
       ? null
       : bankAccounts.find((b) => b.id === matchedPayRequest.bankAccountId) ||
         bankAccounts.find((b) => b.docId === matchedPayRequest.bankDocId) ||
         null;
 
-    if (!isGovAgentRequest && !payeeBank) {
+    if (!isGovTreasuryRequest && !payeeBank) {
       notify('Seller receiving bank account no longer exists.', 'error');
       return;
     }
 
     const payeeMerchant =
-      !isGovAgentRequest && payeeBank
+      !isGovTreasuryRequest && payeeBank
         ? matchedPayRequest.merchantId
           ? merchants.find((m) => m.id === matchedPayRequest.merchantId) || null
           : merchants.find(
@@ -942,8 +944,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       return;
     }
 
-    const payeeLabel = isGovAgentRequest
-      ? matchedPayRequest.payeeName || `Government Treasury (${targetShop?.name || 'Agent'})`
+    const payeeLabel = isGovTreasuryRequest
+      ? matchedPayRequest.payeeName || `Government Treasury (${targetShop?.name || 'Checkout'})`
       : matchedPayRequest.payeeName ||
         matchedPayRequest.merchantName ||
         payeeBank?.accountLabel ||
@@ -1019,17 +1021,19 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           });
         }
 
-        if (isGovAgentRequest && targetShop) {
-          // Funds go directly to Government Treasury via Agent Shop onlineSalesIon (agent gets 5% commission owed by Gov)
-          const saleIon = Math.max(1, emrToIon(amt, emrPerIon));
-          const commIon = Math.max(
-            1,
-            Math.round(saleIon * (targetShop.commissionRate ?? 0.05))
-          );
-          await upsertDoc('staff', targetShop.id, {
-            onlineSalesIon: (targetShop.onlineSalesIon ?? 0) + saleIon,
-            commissionEarnedIon: (targetShop.commissionEarnedIon ?? 0) + commIon,
-          });
+        if (isGovTreasuryRequest) {
+          if (isStandaloneAgentPos && targetShop) {
+            // Standalone Agent POS credits Government Treasury via Agent Shop onlineSalesIon (5% commission owed by Gov)
+            const saleIon = Math.max(1, emrToIon(amt, emrPerIon));
+            const commIon = Math.max(
+              1,
+              Math.round(saleIon * (targetShop.commissionRate ?? 0.05))
+            );
+            await upsertDoc('staff', targetShop.id, {
+              onlineSalesIon: (targetShop.onlineSalesIon ?? 0) + saleIon,
+              commissionEarnedIon: (targetShop.commissionEarnedIon ?? 0) + commIon,
+            });
+          }
         } else if (payeeBank) {
           const inTx: BankTransaction = {
             id: `tx_${Date.now()}_pnin`,

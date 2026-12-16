@@ -28,6 +28,9 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
     citizens,
     plots,
     bankAccounts,
+    bankCards,
+    quickPayCodes,
+    paymentRequests,
     bankRequests,
     operatorSession,
     checkAgentCzAccess,
@@ -217,9 +220,14 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
     const isInstant = Boolean(operatorSession?.instantApproval);
     const priorityFee = !isInstant ? effectivePlotPriorityIon : 0;
     const totalChargeIon = plotSelection.mode === 'cash' ? 0 : totalIon + priorityFee;
+    const isPosMode =
+      plotSelection.mode === 'quick_pay' ||
+      plotSelection.mode === 'charge_card' ||
+      plotSelection.mode === 'payment_number';
+    const shouldProcessPayment = totalChargeIon > 0 && (!isInstant || isPosMode);
 
     let planResult: ReturnType<typeof validateFlexiblePaymentPlan> | null = null;
-    if (!isInstant && totalChargeIon > 0) {
+    if (shouldProcessPayment) {
       planResult = validateFlexiblePaymentPlan({
         selection: plotSelection,
         subjectCitizen: cz,
@@ -228,7 +236,12 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
         bankAccounts,
         allowCash: Boolean(operatorSession),
         allowMatVault: true,
+        allowAgentPos: Boolean(operatorSession),
         skipLimitCheckForTaxOrBill: true,
+        citizens,
+        bankCards,
+        quickPayCodes,
+        paymentRequests,
       });
       if (!planResult.ok) {
         notify(planResult.error || 'Select a valid payment method for this plot claim.', 'error');
@@ -236,7 +249,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
       }
       const ver = await verifyFlexiblePlanInline(
         planResult,
-        plotSelection.enteredPin || ''
+        plotSelection.enteredPin || plotSelection.cardPin || ''
       );
       if (!ver.ok) {
         notify(ver.error || 'Payment verification failed.', 'error');
@@ -247,7 +260,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
     setSubmitting(true);
     try {
       let debitTxId: string | undefined;
-      if (planResult && totalChargeIon > 0 && planResult.paymentChoice !== 'Cash') {
+      if (planResult && shouldProcessPayment && planResult.paymentChoice !== 'Cash') {
         const res = await executeFlexibleDebit({
           plan: planResult,
           upsertDoc,
@@ -255,6 +268,8 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
           txType: totalIon > 0 ? 'TaxPayment' : 'PriorityFee',
           counterparty: `Federal Land Registry (${docId})`,
           note: `Plot claim "${newName.trim()}" (${docId})${priorityFee > 0 ? ` + ${priorityFee} ION Priority` : ''}`,
+          merchantId: operatorSession?.shopId,
+          merchantName: operatorSession?.officialMark,
         });
         debitTxId = res.txId;
       }
@@ -330,7 +345,15 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
         );
       }
 
-      setPlotSelection((prev) => ({ ...prev, enteredPin: '' }));
+      setPlotSelection((prev) => ({
+        ...prev,
+        enteredPin: '',
+        cardPin: '',
+        cardExp: '',
+        quickPayCode: '',
+        cardNumber: '',
+        paymentRequestDocId: '',
+      }));
       setSelectedPlotId(id);
       setSelectedY(yLevel);
       setShowNew(false);
@@ -516,8 +539,14 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
                 bankAccounts={bankAccounts}
                 allowCash={Boolean(operatorSession)}
                 allowMatVault={true}
+                allowAgentPos={Boolean(operatorSession)}
                 requirePinInline={true}
-                title="Plot Claim Payment Method (Bank Account, MAT Vault, or Agent Cash)"
+                orderLabel={`Plot Claim ${newName.trim() || newAreaCode}`}
+                title={
+                  operatorSession?.type === 'agent'
+                    ? 'Agent Checkout Payment Method (Cash, Quick Pay, Charge Card, Pay # / QR, Bank, or MAT)'
+                    : 'Plot Claim Payment Method (Bank Account, MAT Vault, or Agent Cash)'
+                }
               />
               {!operatorSession?.instantApproval && (
                 <PriorityTierPicker
