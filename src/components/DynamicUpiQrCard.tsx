@@ -90,7 +90,12 @@ export function DynamicUpiQrCard({
 
   const matrix = useMemo(() => buildDeterministicMatrix(upiPayload), [upiPayload]);
   const isPaid = request.status === 'Paid';
-  const isCancelled = request.status === 'Expired' || request.status === 'Declined';
+  const isCancelled =
+    request.status === 'Expired' ||
+    request.status === 'Declined' ||
+    request.status === 'Cancelled';
+  const isGovTreasuryDirect =
+    request.branchCode === 'GOV-AGENT' || request.bankDocId === 'GOV-TREASURY';
 
   return (
     <div
@@ -165,6 +170,11 @@ export function DynamicUpiQrCard({
               {request.payeeUpiId && (
                 <p className="text-[11px] font-mono text-emerald-700 truncate">
                   {request.payeeUpiId}
+                </p>
+              )}
+              {isGovTreasuryDirect && (
+                <p className="text-[11px] font-medium text-blue-700 mt-0.5">
+                  Credited directly to Government Treasury
                 </p>
               )}
             </div>

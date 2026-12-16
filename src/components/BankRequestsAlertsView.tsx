@@ -160,6 +160,7 @@ export function BankRequestsAlertsView({
   }, [bankAlerts, scopedCitizenDocId, tellerLockedBranchCodes, findQuery, citizens]);
 
   const otpRequests = visibleRequests.filter((r) => r.requestType === 'WithdrawalCode');
+  const agentAccessRequests = visibleRequests.filter((r) => r.requestType === 'AgentAccess');
   const branchTransferRequests = visibleRequests.filter(
     (r) => r.requestType === 'BranchTransfer'
   );
@@ -167,6 +168,8 @@ export function BankRequestsAlertsView({
     (r) => r.requestType === 'FraudDispute'
   );
   const activePendingOtps = otpRequests.filter((r) => r.status === 'Pending');
+  const pendingAgentAccess = agentAccessRequests.filter((r) => r.status === 'Pending');
+  const activePendingCodesCount = activePendingOtps.length + pendingAgentAccess.length;
   const pendingTransfers = branchTransferRequests.filter((r) => r.status === 'Pending');
   const pendingDisputes = fraudDisputeRequests.filter((r) => r.status === 'Pending');
   const unreadAlerts = visibleAlerts.filter((a) => !a.read);
@@ -690,7 +693,7 @@ export function BankRequestsAlertsView({
               { id: 'all', label: 'All' },
               {
                 id: 'codes',
-                label: `App Codes${activePendingOtps.length > 0 ? ` (${activePendingOtps.length})` : ''}`,
+                label: `App Codes${activePendingCodesCount > 0 ? ` (${activePendingCodesCount})` : ''}`,
               },
               {
                 id: 'transfers',
@@ -738,14 +741,14 @@ export function BankRequestsAlertsView({
       {/* Summary Metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs text-slate-500">Active Withdrawal Codes</p>
+          <p className="text-xs text-slate-500">Active App Codes</p>
           <p className="text-2xl font-bold font-mono tabular-nums text-blue-700 mt-1">
-            {activePendingOtps.length}
+            {activePendingCodesCount}
           </p>
           <p className="text-[11px] text-slate-400 mt-0.5">
             {isGovMode
               ? 'Visible only in the citizen’s Bank App'
-              : 'Share your 6-digit code with your branch teller'}
+              : 'Share your 6-digit code with your teller or agent'}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -897,6 +900,113 @@ export function BankRequestsAlertsView({
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* SECTION 1B: AGENT PERMANENT ACCESS APP CODES */}
+      {showCodes && agentAccessRequests.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-emerald-700" />
+              <h3 className="text-sm font-semibold text-slate-900">
+                Agent Permanent Access App Codes
+              </h3>
+            </div>
+            <span className="text-xs font-mono text-slate-500">
+              {agentAccessRequests.length} record{agentAccessRequests.length === 1 ? '' : 's'}
+            </span>
+          </div>
+
+          <div className="space-y-3">
+            {agentAccessRequests.map((req) => {
+              const cz = citizens.find((c) => c.docId === req.citizenDocId);
+              const isPending = req.status === 'Pending';
+              return (
+                <div
+                  key={req.id}
+                  className={`border rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 ${
+                    isPending
+                      ? 'bg-emerald-50/70 border-emerald-200'
+                      : 'bg-slate-50/70 border-slate-200'
+                  }`}
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                      <span className="font-bold text-emerald-800">{req.docId}</span>
+                      <span className="text-slate-400">·</span>
+                      <span className="font-semibold text-slate-900">
+                        Agent {req.madeByMark}
+                      </span>
+                      <span
+                        className={`font-sans text-[11px] font-semibold ${
+                          req.status === 'Pending'
+                            ? 'text-emerald-700'
+                            : req.status === 'Approved'
+                            ? 'text-blue-700'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {req.status}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-700">
+                      Citizen:{' '}
+                      <strong className="font-mono text-slate-900">
+                        {cz ? `${cz.username} (${req.citizenDocId})` : req.citizenDocId}
+                      </strong>
+                      {req.reason ? ` · ${req.reason}` : ''}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Share this 6-digit App Code + your Fixed Agent Access Code with the agent only if you want to grant permanent CZ management access.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-3 shrink-0">
+                    {!isGovMode && isPending && req.verificationCode ? (
+                      <div className="flex items-center gap-2 bg-white border border-emerald-300 rounded-lg px-3.5 py-2">
+                        <div>
+                          <p className="text-[10px] uppercase tracking-wider text-emerald-700 font-semibold">
+                            Agent App Code
+                          </p>
+                          <p className="text-xl font-bold font-mono tracking-[0.2em] text-slate-900 tabular-nums">
+                            {req.verificationCode}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(req.verificationCode || '');
+                            notify('Copied 6-digit Agent App Code', 'info');
+                          }}
+                          className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded-md cursor-pointer"
+                          title="Copy code"
+                        >
+                          <Copy className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ) : isGovMode && isPending ? (
+                      <span className="px-3 py-1.5 text-xs font-mono text-emerald-800 bg-white border border-emerald-200 rounded-lg">
+                        •••••• (Read from Citizen App)
+                      </span>
+                    ) : null}
+
+                    {isPending && (
+                      <button
+                        type="button"
+                        disabled={busyId === req.id}
+                        onClick={() => void handleCancelOtp(req)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-50 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Cancel</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

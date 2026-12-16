@@ -45,7 +45,6 @@ export function RoutePlannerView({
     railLines,
     highways,
     bankAccounts,
-    bankCards,
     operatorSession,
     upsertDoc,
     notify,
@@ -155,10 +154,7 @@ export function RoutePlannerView({
     const priorityFee = !isInstant ? effectivePriorityIon : 0;
 
     const effectiveSelection: FlexibleChargeSelection =
-      payCurrency === 'MAT' &&
-      paymentSelection.mode !== 'cash' &&
-      paymentSelection.mode !== 'other_payer' &&
-      paymentSelection.mode !== 'own_card'
+      payCurrency === 'MAT' && paymentSelection.mode !== 'cash'
         ? { ...paymentSelection, mode: 'mat_vault' }
         : paymentSelection;
 
@@ -172,9 +168,7 @@ export function RoutePlannerView({
         subjectCitizen: selectedCitizen,
         amountEmr: ionToEmr(totalChargeIon, emrPerIon),
         amountIon: totalChargeIon,
-        citizens,
         bankAccounts,
-        bankCards,
         allowCash: Boolean(operatorSession),
         allowMatVault: true,
         skipLimitCheckForTaxOrBill: true,
@@ -187,8 +181,7 @@ export function RoutePlannerView({
 
       const ver = await verifyFlexiblePlanInline(
         planResult,
-        effectiveSelection.enteredPin || '',
-        effectiveSelection.enteredExp || ''
+        effectiveSelection.enteredPin || ''
       );
       if (!ver.ok) {
         notify(ver.error || 'Payment verification failed.', 'error');
@@ -223,13 +216,9 @@ export function RoutePlannerView({
         : `Pending ${requiredRank}`;
 
       const paidCurrencyLabel =
-        planResult?.paymentChoice === 'CreditCard' ||
-        planResult?.paymentChoice === 'DebitCard' ||
-        planResult?.paymentChoice === 'OtherPayerCard'
-          ? `CARD •••• ${planResult.payerCard?.cardLast4 || ''}`
-          : effectiveSelection.mode === 'mat_vault' || payCurrency === 'MAT'
-            ? 'MAT'
-            : 'EMR';
+        effectiveSelection.mode === 'mat_vault' || payCurrency === 'MAT'
+          ? 'MAT'
+          : 'EMR';
 
       await upsertDoc(
         'passes',
@@ -306,7 +295,7 @@ export function RoutePlannerView({
         );
       }
 
-      setPaymentSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+      setPaymentSelection((prev) => ({ ...prev, enteredPin: '' }));
       notify(
         isInstant
           ? `Issued active pass ${docId} — Instant Approval`
@@ -414,16 +403,14 @@ export function RoutePlannerView({
               emrPerIon={emrPerIon}
               selection={paymentSelection}
               onChange={setPaymentSelection}
-              citizens={citizens}
               bankAccounts={bankAccounts}
-              bankCards={bankCards}
               allowCash={Boolean(operatorSession)}
               allowMatVault={true}
               requirePinInline={true}
               title={
                 operatorSession?.type === 'agent'
-                  ? 'Agent & Customer Payment Choice (Cash, Bank, Card, or Someone Else)'
-                  : 'Payment Source (Your Bank, Your Debit/Credit Card, or Someone Else)'
+                  ? 'Agent & Customer Payment Choice (Cash, Bank Account, or MAT Vault)'
+                  : 'Payment Source (Bank Account or MAT Vault)'
               }
             />
 

@@ -61,7 +61,6 @@ export function CitizenPortal() {
     passes,
     approvals,
     bankAccounts,
-    bankCards,
     bankRequests,
     bankAlerts,
     taxBills,
@@ -69,6 +68,7 @@ export function CitizenPortal() {
     setCitizenPrivatePassword,
     registerCitizenPasskeyForAccount,
     removeCitizenPasskey,
+    revokePermanentAgentAccess,
     notify,
     signOutCitizen,
   } = useCivic();
@@ -151,9 +151,7 @@ export function CitizenPortal() {
       subjectCitizen: activeCitizen,
       amountEmr: feeEmr,
       amountIon: effectiveBoostIon,
-      citizens,
       bankAccounts,
-      bankCards,
       allowCash: false,
       allowMatVault: true,
       skipLimitCheckForTaxOrBill: true,
@@ -164,8 +162,7 @@ export function CitizenPortal() {
     }
     const ver = await verifyFlexiblePlanInline(
       plan,
-      boostSelection.enteredPin || '',
-      boostSelection.enteredExp || ''
+      boostSelection.enteredPin || ''
     );
     if (!ver.ok) {
       notify(ver.error || 'Payment verification failed.', 'error');
@@ -197,7 +194,7 @@ export function CitizenPortal() {
         },
         false
       );
-      setBoostSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+      setBoostSelection((prev) => ({ ...prev, enteredPin: '' }));
       setBoostTargetId(null);
       notify(
         `Priority boost (+${effectiveBoostIon} ION) applied to ${req.targetDocId} — now #${
@@ -298,9 +295,10 @@ export function CitizenPortal() {
   const myPendingOtps = bankRequests.filter(
     (r) =>
       r.citizenDocId === activeCitizen.docId &&
-      r.requestType === 'WithdrawalCode' &&
+      (r.requestType === 'WithdrawalCode' || r.requestType === 'AgentAccess') &&
       r.status === 'Pending'
   );
+  const myPendingAgentCodes = myPendingOtps.filter((r) => r.requestType === 'AgentAccess');
   const myPendingTransfers = bankRequests.filter(
     (r) =>
       r.citizenDocId === activeCitizen.docId &&
@@ -764,41 +762,126 @@ export function CitizenPortal() {
                   )}
                 </div>
 
-                {/* Fixed Agent Access Code Card */}
-                <div className="mt-4 bg-slate-50 border border-slate-200 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
-                      <KeyRound className="w-3.5 h-3.5 text-blue-700" />
-                      <span>Fixed Agent Access Code</span>
-                    </p>
-                    <p className="text-[11px] text-slate-600">
-                      Give this fixed code to an external Agent Seller only if you want them to create or manage tickets/plots under your name. Agents can never delete records or change ownership.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {activeCitizen.agentAccessCode ? (
-                      <>
-                        <span className="font-mono text-sm font-bold text-slate-900 bg-white border border-slate-300 rounded-md px-3 py-1.5">
-                          {activeCitizen.agentAccessCode}
+                {/* Fixed Agent Access Code & Permanent Access Card */}
+                <div className="mt-4 bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-blue-700" />
+                        <span>Fixed Agent Access Code &amp; Permanent Agent Access</span>
+                      </p>
+                      <p className="text-[11px] text-slate-600">
+                        Share this Fixed Code + a 6-digit App Code with a trusted Agent Seller to grant permanent permission to create/manage tickets &amp; plots under your CZ (agents can never delete or transfer ownership).
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {activeCitizen.agentAccessCode ? (
+                        <>
+                          <span className="font-mono text-sm font-bold text-slate-900 bg-white border border-slate-300 rounded-md px-3 py-1.5">
+                            {activeCitizen.agentAccessCode}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(activeCitizen.agentAccessCode || '');
+                              notify(`Copied Fixed Agent Access Code ${activeCitizen.agentAccessCode}`, 'info');
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copy</span>
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-xs text-slate-500">
+                          Issued at Gov Doc Office
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(activeCitizen.agentAccessCode || '');
-                            notify(`Copied Fixed Agent Access Code ${activeCitizen.agentAccessCode}`, 'info');
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer whitespace-nowrap"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>Copy</span>
-                        </button>
-                      </>
-                    ) : (
-                      <span className="text-xs text-slate-500">
-                        Issued at Gov Doc Office
-                      </span>
-                    )}
+                      )}
+                    </div>
                   </div>
+
+                  {myPendingAgentCodes.length > 0 && (
+                    <div className="space-y-2 border-t border-slate-200 pt-2.5">
+                      <p className="text-[11px] font-semibold text-amber-800">
+                        Incoming Agent App Code Request{myPendingAgentCodes.length === 1 ? '' : 's'}
+                      </p>
+                      {myPendingAgentCodes.map((req) => (
+                        <div
+                          key={req.id}
+                          className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-md px-3 py-2 text-xs"
+                        >
+                          <div>
+                            <p className="font-mono font-semibold text-slate-900">
+                              {req.madeByMark} · {req.docId}
+                            </p>
+                            <p className="text-[11px] text-slate-600">
+                              {req.reason || 'Agent requested permanent CZ access'}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-base font-bold tracking-[0.2em] text-amber-950 bg-white border border-amber-300 rounded px-2.5 py-1">
+                              {req.verificationCode}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(req.verificationCode || '');
+                                notify('Copied 6-digit Agent App Code', 'info');
+                              }}
+                              className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                            >
+                              Copy
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void upsertDoc(
+                                  'finance',
+                                  req.id,
+                                  { status: 'Expired', reason: 'Declined by citizen in Citizen Portal' },
+                                  false
+                                )
+                              }
+                              className="px-2 py-1 text-[11px] font-medium text-red-700 bg-white border border-red-200 rounded hover:bg-red-50 cursor-pointer"
+                            >
+                              Decline
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {(activeCitizen.authorizedAgentGrants || []).length > 0 && (
+                    <div className="space-y-1.5 border-t border-slate-200 pt-2.5">
+                      <p className="text-[11px] font-semibold text-emerald-800 flex items-center gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>
+                          Agents with Permanent Access ({activeCitizen.authorizedAgentGrants!.length})
+                        </span>
+                      </p>
+                      {activeCitizen.authorizedAgentGrants!.map((grant) => (
+                        <div
+                          key={grant.officialMark}
+                          className="flex flex-wrap items-center justify-between gap-2 bg-white border border-emerald-200 rounded-md px-3 py-1.5 text-xs"
+                        >
+                          <div className="font-mono text-[11px] text-slate-800">
+                            <strong>{grant.officialMark}</strong>
+                            {grant.agentUsername ? ` · ${grant.agentUsername}` : ''}
+                            {grant.shopName ? ` (${grant.shopName})` : ''}
+                            <span className="text-slate-400"> · Granted {grant.grantedAt}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void revokePermanentAgentAccess(activeCitizen, grant.officialMark)}
+                            className="text-[11px] font-medium text-red-700 hover:underline cursor-pointer"
+                          >
+                            Revoke
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {activeCitizen.bannedCityCodes.length > 0 && (
@@ -950,9 +1033,7 @@ export function CitizenPortal() {
                                 emrPerIon={emrPerIon}
                                 selection={boostSelection}
                                 onChange={setBoostSelection}
-                                citizens={citizens}
                                 bankAccounts={bankAccounts}
-                                bankCards={bankCards}
                                 allowCash={false}
                                 allowMatVault={true}
                                 requirePinInline={true}

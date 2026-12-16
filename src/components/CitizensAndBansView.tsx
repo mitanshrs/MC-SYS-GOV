@@ -30,6 +30,7 @@ export function CitizensAndBansView() {
     bankAccounts,
     operatorSession,
     upsertDoc,
+    revokePermanentAgentAccess,
     notify,
   } = useCivic();
 
@@ -56,19 +57,24 @@ export function CitizensAndBansView() {
   const [historyFind, setHistoryFind] = useState('');
 
   // Directory visible to current operator:
-  // Gov workers see all citizens; Agents only see CZs they created + any external CZ unlocked via Fixed Agent Access Code
+  // Gov workers see all citizens; Agents see CZs they created, CZs with permanent access granted, + any CZ unlocked via code
   const visibleCitizens = useMemo(() => {
     if (!isAgent || !operatorSession) return citizens;
-    const own = citizens.filter(
-      (c) => c.madeByMark.toLowerCase() === operatorSession.officialMark.toLowerCase()
+    const markLower = operatorSession.officialMark.toLowerCase();
+    const ownOrPermanent = citizens.filter(
+      (c) =>
+        c.madeByMark.toLowerCase() === markLower ||
+        (c.authorizedAgentGrants || []).some(
+          (g) => g.officialMark.toLowerCase() === markLower
+        )
     );
     if (agentLookupCzId && agentLookupAuthorized) {
       const ext = citizens.find((c) => c.docId === agentLookupCzId);
-      if (ext && !own.some((o) => o.id === ext.id)) {
-        return [ext, ...own];
+      if (ext && !ownOrPermanent.some((o) => o.id === ext.id)) {
+        return [ext, ...ownOrPermanent];
       }
     }
-    return own;
+    return ownOrPermanent;
   }, [isAgent, operatorSession, citizens, agentLookupCzId, agentLookupAuthorized]);
 
   const filteredCitizens = useMemo(() => {
@@ -553,6 +559,39 @@ export function CitizensAndBansView() {
                   >
                     Copy
                   </button>
+                </div>
+              )}
+
+              {(selectedCitizen.authorizedAgentGrants || []).length > 0 && (
+                <div className="bg-emerald-50/60 border border-emerald-200 rounded-lg p-3 space-y-2 text-xs">
+                  <p className="font-semibold text-emerald-900 flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Permanent Agent Access Grants ({selectedCitizen.authorizedAgentGrants!.length})</span>
+                  </p>
+                  <div className="space-y-1.5">
+                    {selectedCitizen.authorizedAgentGrants!.map((grant) => (
+                      <div
+                        key={grant.officialMark}
+                        className="flex flex-wrap items-center justify-between gap-2 bg-white border border-emerald-200 rounded-md px-3 py-1.5"
+                      >
+                        <div className="font-mono text-[11px] text-slate-800">
+                          <strong>{grant.officialMark}</strong>
+                          {grant.agentUsername ? ` · ${grant.agentUsername}` : ''}
+                          {grant.shopName ? ` (${grant.shopName})` : ''}
+                          <span className="text-slate-400"> · Granted {grant.grantedAt}</span>
+                        </div>
+                        {!isAgent && (
+                          <button
+                            type="button"
+                            onClick={() => void revokePermanentAgentAccess(selectedCitizen, grant.officialMark)}
+                            className="text-[11px] font-medium text-red-700 hover:underline cursor-pointer"
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 

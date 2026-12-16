@@ -139,7 +139,7 @@ service cloud.firestore {
 
     function isValidCitizen(data) {
       return data.keys().hasAll(['docId', 'username', 'setupCode', 'setupClaimed', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
         && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
         && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
         && data.setupCode is string && data.setupCode.size() >= 4 && data.setupCode.size() <= 32
@@ -151,6 +151,7 @@ service cloud.firestore {
         && isValidOptionalBool(data, 'deviceAuthEnabled')
         && isValidBoundedList(data, 'passkeys', 10)
         && isValidOptionalString(data, 'agentAccessCode', 32)
+        && isValidBoundedList(data, 'authorizedAgentGrants', 40)
         && data.homeAreaCode is string && data.homeAreaCode.size() >= 1 && data.homeAreaCode.size() <= 40
         && data.standing in ['Good Standing', 'Flagged', 'Restricted']
         && data.bannedCityCodes is list && data.bannedCityCodes.size() <= 50
@@ -819,7 +820,7 @@ service cloud.firestore {
           && incoming().docId == existing().docId
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(citizenId) && (isRegistryMember(registryId) || isAdmin());
       }

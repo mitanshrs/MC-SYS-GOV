@@ -204,7 +204,7 @@ export function GovToolsPortal() {
           },
           {
             id: 'agent_settlements',
-            label: 'Agent Settlements',
+            label: 'Agent POS & Settlements',
             icon: Scale,
             allowed:
               operatorSession.type === 'agent' ||

@@ -34,6 +34,7 @@ import {
   FinanceRecord,
   Highway,
   OperatorSession,
+  PermanentAgentGrant,
   Plot,
   RailLine,
   RegistryMeta,
@@ -50,7 +51,13 @@ import {
   DEFAULT_ROLES,
   DEFAULT_TIER_CONFIGS,
 } from '../lib/seedData';
-import { ionToEmr, normalizeStaffIdentifier, sanitizeDocKey } from '../lib/currency';
+import {
+  generateDocId,
+  generateVerificationCode,
+  ionToEmr,
+  normalizeStaffIdentifier,
+  sanitizeDocKey,
+} from '../lib/currency';
 import { hashSecret, verifySecret } from '../lib/security';
 import {
   authenticateCitizenPasskey,
@@ -205,6 +212,7 @@ function resolveRoleForAgent(
 export interface AgentCzAccessResult {
   allowed: boolean;
   needsCode: boolean;
+  permanent?: boolean;
   reason?: string;
 }
 
@@ -227,6 +235,18 @@ export interface CivicContextValue {
   operatorSession: OperatorSession | null;
   hasTool: (tool: ToolPermission) => boolean;
   checkAgentCzAccess: (citizen: Citizen | null, enteredAccessCode?: string) => AgentCzAccessResult;
+  sendAgentAppCode: (
+    citizen: Citizen
+  ) => Promise<{ ok: boolean; error?: string; docId?: string }>;
+  unlockPermanentAgentAccess: (
+    citizen: Citizen,
+    agentAccessCode: string,
+    appVerificationCode: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  revokePermanentAgentAccess: (
+    citizen: Citizen,
+    officialMark: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   signInCitizenWithSetupCode: (
     identifier: string,
     secret: string
@@ -1373,13 +1393,20 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const checkAgentCzAccess = useCallback(
     (citizen: Citizen | null, enteredAccessCode = ''): AgentCzAccessResult => {
       if (!operatorSession || operatorSession.type !== 'agent') {
-        return { allowed: true, needsCode: false };
+        return { allowed: true, needsCode: false, permanent: true };
       }
       if (!citizen) {
         return { allowed: false, needsCode: false, reason: 'Enter a valid Citizen CZ ID first.' };
       }
-      if (citizen.madeByMark.toLowerCase() === operatorSession.officialMark.toLowerCase()) {
-        return { allowed: true, needsCode: false };
+      const markLower = operatorSession.officialMark.toLowerCase();
+      if (citizen.madeByMark.toLowerCase() === markLower) {
+        return { allowed: true, needsCode: false, permanent: true };
+      }
+      const hasPermanentGrant = (citizen.authorizedAgentGrants || []).some(
+        (g) => g.officialMark.toLowerCase() === markLower
+      );
+      if (hasPermanentGrant) {
+        return { allowed: true, needsCode: false, permanent: true };
       }
       if (!citizen.agentAccessCode) {
         return {
@@ -1393,15 +1420,231 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         enteredAccessCode.trim().toUpperCase() ===
         citizen.agentAccessCode.trim().toUpperCase();
       return match
-        ? { allowed: true, needsCode: true }
+        ? { allowed: true, needsCode: true, permanent: false }
         : {
             allowed: false,
             needsCode: true,
+            permanent: false,
             reason:
               'Fixed Agent Access Code required for CZs created by someone else.',
           };
     },
     [operatorSession]
+  );
+
+  const sendAgentAppCode = useCallback(
+    async (
+      citizen: Citizen
+    ): Promise<{ ok: boolean; error?: string; docId?: string }> => {
+      if (!operatorSession || operatorSession.type !== 'agent') {
+        return { ok: false, error: 'Sign in as an Agent Seller to send an App Code.' };
+      }
+      const markLower = operatorSession.officialMark.toLowerCase();
+      const shop = staff.find(
+        (s) => s.kind === 'shop' && s.id === operatorSession.shopId
+      );
+      const shopLabel = shop ? `${shop.name} (${shop.officialMark})` : operatorSession.officialMark;
+
+      // Expire any stale pending AgentAccess code requests from this same agent for this citizen
+      const priorPending = finance.filter(
+        (f) =>
+          f.kind === 'bank_request' &&
+          f.requestType === 'AgentAccess' &&
+          f.citizenDocId === citizen.docId &&
+          f.status === 'Pending' &&
+          (f.madeByMark || '').toLowerCase() === markLower
+      );
+      for (const old of priorPending) {
+        await upsertDoc(
+          'finance',
+          old.id,
+          { status: 'Expired', reason: 'Superseded by newer Agent App Code request' },
+          false
+        );
+      }
+
+      const code = generateVerificationCode();
+      const reqDocId = generateDocId('AAC', 'APP');
+      const nowStamp = Date.now();
+
+      await upsertDoc(
+        'finance',
+        `fin_aac_${nowStamp}`,
+        {
+          kind: 'bank_request',
+          requestType: 'AgentAccess',
+          docId: reqDocId,
+          citizenDocId: citizen.docId.slice(0, 40),
+          verificationCode: code,
+          reason: `Permanent CZ access requested by ${operatorSession.displayName} · ${shopLabel}`.slice(
+            0,
+            240
+          ),
+          status: 'Pending',
+          madeByMark: operatorSession.officialMark.slice(0, 80),
+        },
+        true
+      );
+
+      await upsertDoc(
+        'finance',
+        `fin_alr_${nowStamp}_aac`,
+        {
+          kind: 'bank_alert',
+          docId: generateDocId('ALR', 'AGT'),
+          citizenDocId: citizen.docId.slice(0, 40),
+          alertType: 'AgentAccess',
+          severity: 'warning',
+          title: `Agent Permanent Access App Code (${operatorSession.officialMark})`.slice(0, 120),
+          message: `Agent ${operatorSession.displayName} (${operatorSession.officialMark}) requested permanent access to manage documents under ${citizen.docId}. Check Requests & Alerts or Citizen Portal for your 6-digit App Code.`.slice(
+            0,
+            320
+          ),
+          read: false,
+          status: 'Active',
+          madeByMark: operatorSession.officialMark.slice(0, 80),
+        },
+        true
+      );
+
+      notify(
+        `App Code (${reqDocId}) sent to ${citizen.username}'s Bank App & Citizen Portal. Enter both their Fixed Agent Code and the 6-digit App Code to unlock permanent access.`,
+        'success'
+      );
+      return { ok: true, docId: reqDocId };
+    },
+    [operatorSession, staff, finance, upsertDoc, notify]
+  );
+
+  const unlockPermanentAgentAccess = useCallback(
+    async (
+      citizen: Citizen,
+      agentAccessCode: string,
+      appVerificationCode: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!operatorSession || operatorSession.type !== 'agent') {
+        return { ok: false, error: 'Only Agent Sellers can claim permanent CZ access.' };
+      }
+      if (!citizen.agentAccessCode) {
+        return {
+          ok: false,
+          error: 'This citizen does not have a Fixed Agent Access Code issued yet.',
+        };
+      }
+      const cleanAgentCode = agentAccessCode.trim().toUpperCase();
+      if (!cleanAgentCode || cleanAgentCode !== citizen.agentAccessCode.trim().toUpperCase()) {
+        return {
+          ok: false,
+          error: 'Fixed Agent Access Code is incorrect.',
+        };
+      }
+
+      const cleanAppCode = appVerificationCode.replace(/\D/g, '').trim();
+      if (cleanAppCode.length !== 6) {
+        return {
+          ok: false,
+          error: 'Enter the 6-digit App Verification Code sent to the citizen.',
+        };
+      }
+
+      const markLower = operatorSession.officialMark.toLowerCase();
+      const matchingReq = finance.find(
+        (f) =>
+          f.kind === 'bank_request' &&
+          f.requestType === 'AgentAccess' &&
+          f.citizenDocId === citizen.docId &&
+          f.status === 'Pending' &&
+          (f.madeByMark || '').toLowerCase() === markLower &&
+          (f.verificationCode || '').trim() === cleanAppCode
+      );
+      if (!matchingReq) {
+        return {
+          ok: false,
+          error: 'Invalid or expired 6-digit App Verification Code for this citizen.',
+        };
+      }
+
+      const shop = staff.find(
+        (s) => s.kind === 'shop' && s.id === operatorSession.shopId
+      );
+      const nextGrant: PermanentAgentGrant = {
+        officialMark: operatorSession.officialMark,
+        agentUsername: operatorSession.username,
+        shopName: shop?.name,
+        grantedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      };
+      const existingGrants = (citizen.authorizedAgentGrants || []).filter(
+        (g) => g.officialMark.toLowerCase() !== markLower
+      );
+      const nextGrants = [nextGrant, ...existingGrants].slice(0, 40);
+
+      await upsertDoc(
+        'citizens',
+        citizen.id,
+        { authorizedAgentGrants: nextGrants },
+        false
+      );
+
+      await upsertDoc(
+        'finance',
+        matchingReq.id,
+        {
+          status: 'Approved',
+          approvedByMark: `CITIZEN-${citizen.docId}`,
+          approvalStatus: 'Approved',
+        },
+        false
+      );
+
+      await upsertDoc(
+        'finance',
+        `fin_alr_${Date.now()}_aac_ok`,
+        {
+          kind: 'bank_alert',
+          docId: generateDocId('ALR', 'AGT'),
+          citizenDocId: citizen.docId.slice(0, 40),
+          alertType: 'AgentAccess',
+          severity: 'info',
+          title: `Permanent Agent Access Activated (${operatorSession.officialMark})`.slice(0, 120),
+          message: `${operatorSession.displayName} (${operatorSession.officialMark}) verified your App Code + Agent Code and now has permanent access to create and manage tickets/plots under ${citizen.docId}. You can revoke this anytime in Citizen Portal.`.slice(
+            0,
+            320
+          ),
+          read: false,
+          status: 'Active',
+          madeByMark: operatorSession.officialMark.slice(0, 80),
+        },
+        true
+      );
+
+      notify(
+        `Permanent access granted for ${citizen.username} (${citizen.docId})! You no longer need to re-enter codes for this citizen.`,
+        'success'
+      );
+      return { ok: true };
+    },
+    [operatorSession, finance, staff, upsertDoc, notify]
+  );
+
+  const revokePermanentAgentAccess = useCallback(
+    async (
+      citizen: Citizen,
+      officialMark: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const targetLower = officialMark.trim().toLowerCase();
+      const nextGrants = (citizen.authorizedAgentGrants || []).filter(
+        (g) => g.officialMark.toLowerCase() !== targetLower
+      );
+      await upsertDoc(
+        'citizens',
+        citizen.id,
+        { authorizedAgentGrants: nextGrants },
+        false
+      );
+      notify(`Revoked permanent agent access for ${officialMark}.`, 'info');
+      return { ok: true };
+    },
+    [upsertDoc, notify]
   );
 
   const approveRequest = useCallback(
@@ -1814,6 +2057,9 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         operatorSession,
         hasTool,
         checkAgentCzAccess,
+        sendAgentAppCode,
+        unlockPermanentAgentAccess,
+        revokePermanentAgentAccess,
         signInCitizenWithSetupCode,
         signInCitizenWithPasskey,
         completeCitizenPasskeySignIn,

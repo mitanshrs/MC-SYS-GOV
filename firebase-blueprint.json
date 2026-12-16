@@ -84,6 +84,7 @@
         "deviceAuthEnabled": { "type": "boolean" },
         "passkeys": { "type": "array" },
         "agentAccessCode": { "type": "string", "maxLength": 32 },
+        "authorizedAgentGrants": { "type": "array" },
         "homeAreaCode": { "type": "string", "minLength": 1, "maxLength": 40 },
         "standing": { "type": "string", "enum": ["Good Standing", "Flagged", "Restricted"] },
         "bannedCityCodes": { "type": "array" },

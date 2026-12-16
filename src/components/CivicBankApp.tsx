@@ -140,7 +140,7 @@ export function CivicBankApp() {
   const myPendingOtps = bankRequests.filter(
     (r) =>
       r.citizenDocId === activeCitizen.docId &&
-      r.requestType === 'WithdrawalCode' &&
+      (r.requestType === 'WithdrawalCode' || r.requestType === 'AgentAccess') &&
       r.status === 'Pending'
   );
   const myPendingTransfers = bankRequests.filter(

@@ -1,21 +1,40 @@
 import React, { useMemo, useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
   Banknote,
   Building2,
   CheckCircle2,
   Coins,
+  Copy,
   CreditCard,
   Landmark,
+  Lock,
+  Nfc,
+  QrCode,
   Receipt,
   Scale,
   Store,
 } from 'lucide-react';
 import { db } from '../lib/firebase';
 import { useCivic } from '../context/CivicContext';
-import { ionToEmr } from '../lib/currency';
+import {
+  emrToIon,
+  generateBankTxId,
+  generateDocId,
+  generatePaymentNumber,
+  ionToEmr,
+} from '../lib/currency';
+import { verifySecret } from '../lib/security';
+import { getCardLimits, isQuickPayNetworkEligible } from '../lib/bankLimits';
+import {
+  CARD_PAYMENT_TAX_PCT,
+  CARD_PIN_REQUIRED_THRESHOLD_PCT,
+  calculateCardPaymentTax,
+  getCardVerificationRequirement,
+} from '../lib/bankEconomics';
 import {
   AgentSettlementChannel,
   AgentSettlementLog,
@@ -26,8 +45,30 @@ import {
 } from '../types/civic';
 import { DualCurrencyDisplay } from './ProvenanceFooter';
 import { FindBar } from './FindBar';
+import { DynamicUpiQrCard, formatPaymentNumberDisplay } from './DynamicUpiQrCard';
 
 const REGISTRY_ID = 'main';
+const QUICK_POS_AMOUNTS = [10, 25, 50, 100, 250];
+
+interface AgentPosReceipt {
+  txId: string;
+  shopName: string;
+  amountEmr: number;
+  customerTotalEmr: number;
+  govCreditEmr: number;
+  govCreditIon: number;
+  commissionIon: number;
+  cardTaxEmr: number;
+  cardTaxPaidBy: 'Free' | 'Customer' | 'Merchant';
+  customerLabel: string;
+  methodLabel: string;
+  note?: string;
+  timestamp: string;
+}
+
+function normalizeCardDigits(raw: string): string {
+  return raw.replace(/\D/g, '');
+}
 
 export function AgentSettlementView({
   compactShopId,
@@ -40,7 +81,11 @@ export function AgentSettlementView({
     shops,
     approvals,
     bankAccounts,
+    bankCards,
+    quickPayCodes,
+    paymentRequests,
     operatorSession,
+    upsertDoc,
     notify,
   } = useCivic();
 
@@ -61,6 +106,32 @@ export function AgentSettlementView({
   const activeShop: StaffRecord | undefined =
     visibleShops.find((s) => s.id === selectedShopId) || visibleShops[0];
 
+  const [viewTab, setViewTab] = useState<'pos' | 'settle'>(
+    compactShopId ? 'settle' : 'pos'
+  );
+  const [posMode, setPosMode] = useState<'quickpay' | 'card' | 'paynum'>('quickpay');
+
+  // Agent POS State (all collected revenue credits Government Treasury directly)
+  const [qpAmount, setQpAmount] = useState('');
+  const [qpCodeInput, setQpCodeInput] = useState('');
+  const [qpNote, setQpNote] = useState('');
+
+  const [cardAmount, setCardAmount] = useState('');
+  const [cardNumberInput, setCardNumberInput] = useState('');
+  const [cardExpInput, setCardExpInput] = useState('');
+  const [cardPinInput, setCardPinInput] = useState('');
+  const [cardNote, setCardNote] = useState('');
+
+  const [chargeCardPaymentTax, setChargeCardPaymentTax] = useState(false);
+
+  const [pnAmount, setPnAmount] = useState('');
+  const [pnNote, setPnNote] = useState('');
+  const [pnTargetUpi, setPnTargetUpi] = useState('');
+
+  const [posBusy, setPosBusy] = useState(false);
+  const [posReceipt, setPosReceipt] = useState<AgentPosReceipt | null>(null);
+
+  // Settlement State
   const [selectedBankId, setSelectedBankId] = useState<string>('');
   const [remitIonInput, setRemitIonInput] = useState<string>('');
   const [collectIonInput, setCollectIonInput] = useState<string>('');
@@ -107,7 +178,6 @@ export function AgentSettlementView({
     const commissionEarned = activeShop.commissionEarnedIon ?? 0;
     const commissionPaid = activeShop.commissionPaidIon ?? 0;
     const commissionDue = Math.max(0, commissionEarned - commissionPaid);
-    // Positive = Government owes Agent net payout; Negative = Agent owes Government net remittance
     const netBalanceIon = commissionDue - cashOwed;
     return {
       cashCollected,
@@ -120,6 +190,191 @@ export function AgentSettlementView({
       netBalanceIon,
     };
   }, [activeShop]);
+
+  // Live Quick Pay Code Resolution (Visa & Mastercard Q Pay Enabled Only)
+  const matchedQuickPay = useMemo(() => {
+    const clean = qpCodeInput.replace(/\D/g, '');
+    if (clean.length < 6) return null;
+    const exact = quickPayCodes.find((q) => q.quickPayCode === clean);
+    if (!exact) return null;
+    const customer = citizens.find((c) => c.docId === exact.citizenDocId) || null;
+    const card = exact.cardId
+      ? bankCards.find((c) => c.id === exact.cardId) || null
+      : null;
+    const bank =
+      bankAccounts.find((b) => b.id === exact.bankAccountId) ||
+      (card ? bankAccounts.find((b) => b.id === card.bankAccountId) : null) ||
+      null;
+    const cardLimits = card ? getCardLimits(card) : null;
+    const cardEligible = Boolean(
+      card && card.status === 'Active' && isQuickPayNetworkEligible(card)
+    );
+    const qPayEnabled = Boolean(cardEligible && cardLimits?.quickPayEnabled);
+    const effectiveQPayCapEmr = cardLimits
+      ? exact.maxAmountEmr && exact.maxAmountEmr > 0
+        ? Math.min(exact.maxAmountEmr, cardLimits.quickPayLimitEmr)
+        : cardLimits.quickPayLimitEmr
+      : 0;
+    return {
+      record: exact,
+      customer,
+      card,
+      bank,
+      cardLimits,
+      cardEligible,
+      qPayEnabled,
+      effectiveQPayCapEmr,
+    };
+  }, [qpCodeInput, quickPayCodes, citizens, bankCards, bankAccounts]);
+
+  // Live Card Resolution by Card Number
+  const matchedCard = useMemo(() => {
+    const digits = normalizeCardDigits(cardNumberInput);
+    if (digits.length < 12) return null;
+
+    const card = bankCards.find(
+      (c) => normalizeCardDigits(c.cardNumber || '') === digits
+    );
+    if (!card) return null;
+
+    const customer = citizens.find((c) => c.docId === card.citizenDocId) || null;
+    const linkedBank =
+      bankAccounts.find((b) => b.id === card.bankAccountId) ||
+      bankAccounts.find((b) => b.docId === card.bankDocId) ||
+      null;
+    const cardLimits = getCardLimits(card);
+
+    let remainingLimitEmr = 0;
+    if (card.cardType === 'Credit') {
+      remainingLimitEmr = Math.max(
+        0,
+        cardLimits.bankSpendingLimitEmr - (card.creditUsedEmr ?? 0)
+      );
+    } else {
+      const bankBal = Math.max(0, linkedBank?.emeraldBalance ?? 0);
+      remainingLimitEmr = Math.min(bankBal, cardLimits.transactionLimitEmr);
+    }
+
+    const expMatches =
+      cardExpInput.trim().length >= 4 &&
+      (card.cardExpiry || '').trim().toLowerCase() ===
+        cardExpInput.trim().toLowerCase();
+
+    return {
+      card,
+      customer,
+      linkedBank,
+      cardLimits,
+      transactionLimitEmr: cardLimits.transactionLimitEmr,
+      remainingLimitEmr,
+      expMatches,
+    };
+  }, [cardNumberInput, cardExpInput, bankCards, citizens, bankAccounts]);
+
+  const parsedQpAmount = Number(qpAmount) || 0;
+  const qpCardTaxPreview = useMemo(
+    () =>
+      calculateCardPaymentTax(
+        parsedQpAmount,
+        matchedQuickPay?.card?.cardNetwork,
+        chargeCardPaymentTax
+      ),
+    [parsedQpAmount, matchedQuickPay?.card?.cardNetwork, chargeCardPaymentTax]
+  );
+
+  const parsedCardAmount = Number(cardAmount) || 0;
+  const posCardTaxPreview = useMemo(
+    () =>
+      calculateCardPaymentTax(
+        parsedCardAmount,
+        matchedCard?.card.cardNetwork,
+        chargeCardPaymentTax
+      ),
+    [parsedCardAmount, matchedCard?.card.cardNetwork, chargeCardPaymentTax]
+  );
+
+  const cardAuthCheck = useMemo(() => {
+    if (!matchedCard) return null;
+    return getCardVerificationRequirement(
+      matchedCard.card,
+      posCardTaxPreview.customerTotalEmr
+    );
+  }, [matchedCard, posCardTaxPreview.customerTotalEmr]);
+
+  const cardExceedsTxLimit = Boolean(
+    matchedCard &&
+      posCardTaxPreview.customerTotalEmr > matchedCard.transactionLimitEmr
+  );
+  const cardExceedsFullLimit = Boolean(
+    matchedCard &&
+      (posCardTaxPreview.customerTotalEmr > matchedCard.remainingLimitEmr ||
+        posCardTaxPreview.customerTotalEmr > matchedCard.transactionLimitEmr)
+  );
+  const cardRequiresExp = Boolean(
+    matchedCard &&
+      cardAuthCheck?.requiresExp &&
+      parsedCardAmount > 0 &&
+      !cardExceedsFullLimit
+  );
+  const cardRequiresPin = Boolean(
+    matchedCard &&
+      cardAuthCheck?.requiresPin &&
+      parsedCardAmount > 0 &&
+      !cardExceedsFullLimit
+  );
+
+  // Payment Number Target Resolution
+  const resolvedPnTarget = useMemo(() => {
+    const raw = pnTargetUpi.trim().toLowerCase();
+    if (!raw) return null;
+
+    const bankByUpi = bankAccounts.find(
+      (b) =>
+        (b.status || 'Active') === 'Active' &&
+        (b.upiIds || []).some((u) => u.toLowerCase() === raw)
+    );
+    if (bankByUpi) {
+      const cz = citizens.find((c) => c.docId === bankByUpi.citizenDocId) || null;
+      return {
+        citizen: cz,
+        bank: bankByUpi,
+        upiId: (bankByUpi.upiIds || []).find((u) => u.toLowerCase() === raw) || raw,
+      };
+    }
+
+    const cz = citizens.find(
+      (c) => c.docId.toLowerCase() === raw || c.username.toLowerCase() === raw
+    );
+    if (cz) {
+      const defBank =
+        bankAccounts.find(
+          (b) =>
+            b.citizenDocId === cz.docId &&
+            (b.status || 'Active') === 'Active' &&
+            b.isDefaultUsernameReceive
+        ) ||
+        bankAccounts.find(
+          (b) => b.citizenDocId === cz.docId && (b.status || 'Active') === 'Active'
+        ) ||
+        null;
+      return {
+        citizen: cz,
+        bank: defBank,
+        upiId: defBank?.upiIds?.[0] || `${cz.username.toLowerCase()}@civicpay`,
+      };
+    }
+
+    return null;
+  }, [pnTargetUpi, bankAccounts, citizens]);
+
+  const shopPaymentRequests = useMemo(() => {
+    if (!activeShop) return [];
+    return paymentRequests.filter(
+      (r) =>
+        (r.branchCode === 'GOV-AGENT' || r.bankDocId === 'GOV-TREASURY') &&
+        (r.merchantId === activeShop.id || r.merchantDocId === activeShop.docId)
+    );
+  }, [paymentRequests, activeShop]);
 
   const shopApprovals = useMemo(() => {
     if (!activeShop) return [];
@@ -140,6 +395,634 @@ export function AgentSettlementView({
     );
   }, [activeShop?.settlementHistory, historyFind]);
 
+  const agentShopUpiHandle = useMemo(() => {
+    if (!activeShop) return 'treasury@gov.agent';
+    const slug = (activeShop.code || activeShop.docId)
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    return `gov@${slug || 'agent'}.treasury`;
+  }, [activeShop]);
+
+  const handleCopy = (value: string, label: string) => {
+    navigator.clipboard?.writeText(value);
+    notify(`${label} copied: ${value}`, 'success');
+  };
+
+  const maybeEmitBigPaymentAlert = async (
+    targetBank: FinanceRecord,
+    amountEmr: number,
+    title: string,
+    message: string,
+    actorMark: string
+  ) => {
+    const threshold = targetBank.bigPaymentAlertEmr ?? 500;
+    if (threshold <= 0 || amountEmr < threshold) return;
+    const alrDocId = generateDocId('ALR', targetBank.branchCode || 'BNK');
+    await upsertDoc(
+      'finance',
+      `alr_${alrDocId.toLowerCase()}`,
+      {
+        kind: 'bank_alert',
+        docId: alrDocId.slice(0, 40),
+        citizenDocId: (targetBank.citizenDocId || '').slice(0, 40),
+        bankAccountId: targetBank.id.slice(0, 128),
+        bankDocId: targetBank.docId.slice(0, 40),
+        branchCode: (targetBank.branchCode || 'BR-MAIN').slice(0, 32),
+        alertType: 'BigPayment',
+        severity: 'high',
+        title: title.slice(0, 120),
+        message: message.slice(0, 320),
+        amountEmr,
+        read: false,
+        status: 'Active',
+        madeByMark: actorMark.slice(0, 80),
+      },
+      true
+    );
+  };
+
+  // ---------------------------------------------------------------------------
+  // A1. Agent POS Quick Pay (Direct to Government Treasury — No Agent Bank Credit)
+  // ---------------------------------------------------------------------------
+  const handleAgentQuickPay = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeShop || posBusy) return;
+
+    const amt = Number(qpAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      notify('Enter a valid EMR charge amount.', 'error');
+      return;
+    }
+
+    if (!matchedQuickPay) {
+      notify('No matching Quick Pay code found. Check the 6–8 digit code.', 'error');
+      return;
+    }
+
+    const {
+      record: qp,
+      customer,
+      card,
+      bank: customerBank,
+      cardLimits,
+      cardEligible,
+      qPayEnabled,
+      effectiveQPayCapEmr,
+    } = matchedQuickPay;
+
+    if (qp.status !== 'Active') {
+      notify(`This Quick Pay code is ${qp.status} and cannot be charged.`, 'error');
+      return;
+    }
+    if (!card || !cardEligible || !cardLimits) {
+      notify(
+        'Declined — Quick Pay (Q Pay) is strictly available on active Visa and Mastercard cards only.',
+        'error'
+      );
+      return;
+    }
+    if (!qPayEnabled) {
+      notify(
+        `Declined — Quick Pay is disabled on customer's ${card.cardNetwork} •••• ${card.cardLast4}. Customer must enable Q Pay in their Bank App.`,
+        'error'
+      );
+      return;
+    }
+
+    const cardTaxCalc = calculateCardPaymentTax(
+      amt,
+      card.cardNetwork,
+      chargeCardPaymentTax
+    );
+    const customerChargeEmr = cardTaxCalc.customerTotalEmr;
+    const govNetEmr = cardTaxCalc.merchantNetEmr;
+
+    if (customerChargeEmr > effectiveQPayCapEmr) {
+      notify(
+        `Total charge (${customerChargeEmr.toLocaleString()} EMR) exceeds card Quick Pay limit of ${effectiveQPayCapEmr.toLocaleString()} EMR.`,
+        'error'
+      );
+      return;
+    }
+    if (customerChargeEmr > cardLimits.transactionLimitEmr) {
+      notify(
+        `Total charge exceeds card Transaction Limit (${cardLimits.transactionLimitEmr.toLocaleString()} EMR).`,
+        'error'
+      );
+      return;
+    }
+
+    if (card.cardType === 'Credit') {
+      const avail = Math.max(0, cardLimits.bankSpendingLimitEmr - (card.creditUsedEmr ?? 0));
+      if (customerChargeEmr > avail) {
+        notify(
+          `Declined — exceeds customer's available card credit (${avail.toLocaleString()} EMR).`,
+          'error'
+        );
+        return;
+      }
+    } else {
+      if (!customerBank) {
+        notify('Linked customer bank account not found.', 'error');
+        return;
+      }
+      if ((customerBank.emeraldBalance ?? 0) < customerChargeEmr) {
+        notify('Declined — insufficient customer bank balance.', 'error');
+        return;
+      }
+    }
+
+    const memoClean = qpNote.trim().slice(0, 100);
+    const customerLabel = customer?.username || qp.citizenDocId || 'Customer';
+    const actorMark = operatorSession?.officialMark || activeShop.officialMark;
+    const govCounterparty = `Government Treasury (${activeShop.name} · ${activeShop.docId})`;
+    const taxSuffix =
+      cardTaxCalc.cardTaxEmr > 0
+        ? ` · Card Tax ${cardTaxCalc.cardTaxEmr} EMR (${cardTaxCalc.paidBy})`
+        : ' · 0% Card Tax (Free)';
+
+    setPosBusy(true);
+    try {
+      const txId = generateBankTxId('QP', activeShop.code || 'GOV');
+      const timestamp = new Date().toISOString();
+
+      // 1. Debit Customer Card / Bank Account
+      if (card.cardType === 'Credit') {
+        await upsertDoc('finance', card.id, {
+          creditUsedEmr: Number(((card.creditUsedEmr ?? 0) + customerChargeEmr).toFixed(2)),
+        });
+        if (customerBank) {
+          const custTx: BankTransaction = {
+            id: `tx_${Date.now()}_agqpc`,
+            txId,
+            timestamp,
+            type: 'QuickPay',
+            amountEmr: -customerChargeEmr,
+            counterparty: govCounterparty,
+            branchCode: customerBank.branchCode,
+            cardId: card.id,
+            cardLast4: card.cardLast4,
+            cardNetwork: card.cardNetwork,
+            merchantId: activeShop.id,
+            merchantDocId: activeShop.docId,
+            merchantName: `${activeShop.name} (Gov Agent)`,
+            paymentMethod: 'QuickPay',
+            cardTaxEmr: cardTaxCalc.cardTaxEmr,
+            cardTaxPaidBy: cardTaxCalc.paidBy,
+            note: `${
+              memoClean ||
+              `Gov POS Quick Pay (${qp.codeType}) via ${card.cardNetwork} •••• ${card.cardLast4} at ${activeShop.name}`
+            }${taxSuffix}`,
+          };
+          await upsertDoc('finance', customerBank.id, {
+            lastMovementAt: timestamp,
+            transactions: [custTx, ...(customerBank.transactions || [])].slice(0, 100),
+          });
+        }
+      } else if (customerBank) {
+        const custTx: BankTransaction = {
+          id: `tx_${Date.now()}_agqpb`,
+          txId,
+          timestamp,
+          type: 'QuickPay',
+          amountEmr: -customerChargeEmr,
+          counterparty: govCounterparty,
+          branchCode: customerBank.branchCode,
+          cardId: card.id,
+          cardLast4: card.cardLast4,
+          cardNetwork: card.cardNetwork,
+          merchantId: activeShop.id,
+          merchantDocId: activeShop.docId,
+          merchantName: `${activeShop.name} (Gov Agent)`,
+          paymentMethod: 'QuickPay',
+          cardTaxEmr: cardTaxCalc.cardTaxEmr,
+          cardTaxPaidBy: cardTaxCalc.paidBy,
+          note: `${
+            memoClean ||
+            `Gov POS Quick Pay (${qp.codeType}) via ${card.cardNetwork} •••• ${card.cardLast4} at ${activeShop.name}`
+          }${taxSuffix}`,
+        };
+        await upsertDoc('finance', customerBank.id, {
+          emeraldBalance: Number(
+            Math.max(0, (customerBank.emeraldBalance ?? 0) - customerChargeEmr).toFixed(2)
+          ),
+          lastMovementAt: timestamp,
+          transactions: [custTx, ...(customerBank.transactions || [])].slice(0, 100),
+        });
+      }
+
+      // 2. Credit Government Treasury directly via Agent Shop onlineSalesIon (NO private/agent bank account credited!)
+      const govCreditIon = Math.max(1, emrToIon(govNetEmr, emrPerIon));
+      const commIon = Math.max(
+        1,
+        Math.round(govCreditIon * (activeShop.commissionRate ?? 0.05))
+      );
+      await upsertDoc('staff', activeShop.id, {
+        onlineSalesIon: stats.onlineSales + govCreditIon,
+        commissionEarnedIon: stats.commissionEarned + commIon,
+      });
+
+      // 3. Mark OneTime code Used or increment Fixed code usage counter
+      await upsertDoc('finance', qp.id, {
+        status: qp.codeType === 'OneTime' ? 'Used' : 'Active',
+        usesCount: (qp.usesCount ?? 0) + 1,
+        lastUsedAt: timestamp.slice(0, 40),
+        lastMerchantName: `${activeShop.name} (Gov Agent)`.slice(0, 100),
+      });
+
+      if (customerBank) {
+        try {
+          await maybeEmitBigPaymentAlert(
+            customerBank,
+            customerChargeEmr,
+            `Big Gov Agent Quick Pay (${customerChargeEmr.toLocaleString()} EMR)`,
+            `${customerChargeEmr.toLocaleString()} EMR paid to Government Treasury via Agent ${activeShop.name}. Receipt ${txId}.`,
+            actorMark
+          );
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      setPosReceipt({
+        txId,
+        shopName: `${activeShop.name} (${activeShop.docId})`,
+        amountEmr: amt,
+        customerTotalEmr: customerChargeEmr,
+        govCreditEmr: govNetEmr,
+        govCreditIon,
+        commissionIon: commIon,
+        cardTaxEmr: cardTaxCalc.cardTaxEmr,
+        cardTaxPaidBy: cardTaxCalc.paidBy,
+        customerLabel,
+        methodLabel: `Quick Pay (${qp.codeType}) → Government Treasury`,
+        note: memoClean || undefined,
+        timestamp,
+      });
+      setQpAmount('');
+      setQpCodeInput('');
+      setQpNote('');
+      notify(
+        `Received ${customerChargeEmr.toLocaleString()} EMR directly to Government (${govCreditIon} ION · +${commIon} ION 5% comm)`,
+        'success'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Quick Pay charge failed.', 'error');
+    } finally {
+      setPosBusy(false);
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // A2. Agent POS Charge Card (Direct to Government Treasury)
+  // ---------------------------------------------------------------------------
+  const handleAgentChargeCard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeShop || posBusy) return;
+
+    const amt = Number(cardAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      notify('Enter a valid EMR charge amount.', 'error');
+      return;
+    }
+    if (!matchedCard) {
+      notify('No card matched that Card Number. Check the 16-digit card number.', 'error');
+      return;
+    }
+
+    const {
+      card,
+      customer,
+      linkedBank,
+      transactionLimitEmr,
+      remainingLimitEmr,
+      expMatches,
+    } = matchedCard;
+
+    if (card.status !== 'Active') {
+      notify(`Card is ${card.status} and cannot be charged.`, 'error');
+      return;
+    }
+
+    const cardTaxCalc = calculateCardPaymentTax(
+      amt,
+      card.cardNetwork,
+      chargeCardPaymentTax
+    );
+    const customerChargeEmr = cardTaxCalc.customerTotalEmr;
+    const govNetEmr = cardTaxCalc.merchantNetEmr;
+
+    if (customerChargeEmr > transactionLimitEmr) {
+      notify(
+        `Declined — total (${customerChargeEmr.toLocaleString()} EMR) exceeds card Transaction Limit (${transactionLimitEmr.toLocaleString()} EMR).`,
+        'error'
+      );
+      return;
+    }
+    if (customerChargeEmr > remainingLimitEmr) {
+      notify(
+        `Declined — total (${customerChargeEmr.toLocaleString()} EMR) exceeds remaining card limit (${remainingLimitEmr.toLocaleString()} EMR).`,
+        'error'
+      );
+      return;
+    }
+
+    const authCheck = getCardVerificationRequirement(card, customerChargeEmr);
+    let authMethodLabel = `Card Number (< ${authCheck.expThresholdPct}% of limit)`;
+
+    if (authCheck.requiresExp) {
+      if (!expMatches) {
+        notify(
+          `Charge is ${authCheck.pctOfLimit}% of total limit (≥ ${authCheck.expThresholdPct}%). Enter valid EXP (MM/YY) to authorize.`,
+          'error'
+        );
+        return;
+      }
+      authMethodLabel = `Card Number + EXP (≥ ${authCheck.expThresholdPct}% limit)`;
+    }
+
+    if (authCheck.requiresPin) {
+      if (!card.cardPinSet || !card.cardPinHash) {
+        notify(
+          `Charge is ${authCheck.pctOfLimit}% of limit (≥ ${CARD_PIN_REQUIRED_THRESHOLD_PCT}%). Customer Card PIN is required, but none is set.`,
+          'error'
+        );
+        return;
+      }
+      const cleanPin = cardPinInput.trim();
+      if (!/^\d{4,6}$/.test(cleanPin)) {
+        notify(
+          `Charge is ≥ ${CARD_PIN_REQUIRED_THRESHOLD_PCT}% (${authCheck.pinThresholdEmr.toLocaleString()} EMR). Enter the customer's 4–6 digit Card PIN.`,
+          'error'
+        );
+        return;
+      }
+      const pinOk = await verifySecret(cleanPin, card.cardPinHash);
+      if (!pinOk) {
+        notify('Incorrect Customer Card PIN. Transaction declined.', 'error');
+        return;
+      }
+      authMethodLabel = `Card Number + EXP + Card PIN (≥ ${CARD_PIN_REQUIRED_THRESHOLD_PCT}% limit)`;
+    }
+
+    const memoClean = cardNote.trim().slice(0, 100);
+    const customerLabel = customer?.username || card.citizenDocId || 'Cardholder';
+    const actorMark = operatorSession?.officialMark || activeShop.officialMark;
+    const govCounterparty = `Government Treasury (${activeShop.name} · ${activeShop.docId})`;
+    const cardTaxSuffix =
+      cardTaxCalc.cardTaxEmr > 0
+        ? ` · Card Tax ${cardTaxCalc.cardTaxEmr} EMR (${cardTaxCalc.paidBy})`
+        : ' · RuPay 0% Card Tax (Free)';
+
+    setPosBusy(true);
+    try {
+      const txId = generateBankTxId('CC', activeShop.code || 'GOV');
+      const timestamp = new Date().toISOString();
+
+      if (card.cardType === 'Credit') {
+        await upsertDoc('finance', card.id, {
+          creditUsedEmr: Number(((card.creditUsedEmr ?? 0) + customerChargeEmr).toFixed(2)),
+        });
+        if (linkedBank) {
+          const custTx: BankTransaction = {
+            id: `tx_${Date.now()}_agcc`,
+            txId,
+            timestamp,
+            type: 'CreditCardSpend',
+            amountEmr: -customerChargeEmr,
+            counterparty: govCounterparty,
+            branchCode: linkedBank.branchCode,
+            cardId: card.id,
+            cardLast4: card.cardLast4,
+            cardNetwork: card.cardNetwork,
+            merchantId: activeShop.id,
+            merchantDocId: activeShop.docId,
+            merchantName: `${activeShop.name} (Gov Agent)`,
+            paymentMethod: 'CardPOS',
+            cardTaxEmr: cardTaxCalc.cardTaxEmr,
+            cardTaxPaidBy: cardTaxCalc.paidBy,
+            note: `${
+              memoClean ||
+              `Gov POS ${card.cardNetwork} Credit •••• ${card.cardLast4} at ${activeShop.name}`
+            }${cardTaxSuffix}`,
+          };
+          await upsertDoc('finance', linkedBank.id, {
+            lastMovementAt: timestamp,
+            transactions: [custTx, ...(linkedBank.transactions || [])].slice(0, 100),
+          });
+        }
+      } else {
+        if (!linkedBank) {
+          notify('Card linked bank account not found.', 'error');
+          return;
+        }
+        const custTx: BankTransaction = {
+          id: `tx_${Date.now()}_agcd`,
+          txId,
+          timestamp,
+          type: 'CreditCardSpend',
+          amountEmr: -customerChargeEmr,
+          counterparty: govCounterparty,
+          branchCode: linkedBank.branchCode,
+          cardId: card.id,
+          cardLast4: card.cardLast4,
+          cardNetwork: card.cardNetwork,
+          merchantId: activeShop.id,
+          merchantDocId: activeShop.docId,
+          merchantName: `${activeShop.name} (Gov Agent)`,
+          paymentMethod: 'CardPOS',
+          cardTaxEmr: cardTaxCalc.cardTaxEmr,
+          cardTaxPaidBy: cardTaxCalc.paidBy,
+          note: `${
+            memoClean ||
+            `Gov POS ${card.cardNetwork} Debit •••• ${card.cardLast4} at ${activeShop.name}`
+          }${cardTaxSuffix}`,
+        };
+        await upsertDoc('finance', linkedBank.id, {
+          emeraldBalance: Number(
+            Math.max(0, (linkedBank.emeraldBalance ?? 0) - customerChargeEmr).toFixed(2)
+          ),
+          lastMovementAt: timestamp,
+          transactions: [custTx, ...(linkedBank.transactions || [])].slice(0, 100),
+        });
+      }
+
+      // Credit Government Treasury directly (NO agent/merchant bank credit)
+      const govCreditIon = Math.max(1, emrToIon(govNetEmr, emrPerIon));
+      const commIon = Math.max(
+        1,
+        Math.round(govCreditIon * (activeShop.commissionRate ?? 0.05))
+      );
+      await upsertDoc('staff', activeShop.id, {
+        onlineSalesIon: stats.onlineSales + govCreditIon,
+        commissionEarnedIon: stats.commissionEarned + commIon,
+      });
+
+      if (linkedBank) {
+        try {
+          await maybeEmitBigPaymentAlert(
+            linkedBank,
+            customerChargeEmr,
+            `Big Gov Card Charge (${customerChargeEmr.toLocaleString()} EMR)`,
+            `${customerChargeEmr.toLocaleString()} EMR paid on ${card.cardNetwork} •••• ${card.cardLast4} to Government Treasury via Agent ${activeShop.name}. Receipt ${txId}.`,
+            actorMark
+          );
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      setPosReceipt({
+        txId,
+        shopName: `${activeShop.name} (${activeShop.docId})`,
+        amountEmr: amt,
+        customerTotalEmr: customerChargeEmr,
+        govCreditEmr: govNetEmr,
+        govCreditIon,
+        commissionIon: commIon,
+        cardTaxEmr: cardTaxCalc.cardTaxEmr,
+        cardTaxPaidBy: cardTaxCalc.paidBy,
+        customerLabel: `${customerLabel} · ${card.cardNetwork} ${card.cardType} •••• ${card.cardLast4}`,
+        methodLabel: `${authMethodLabel} → Government Treasury`,
+        note: memoClean || undefined,
+        timestamp,
+      });
+      setCardAmount('');
+      setCardNumberInput('');
+      setCardExpInput('');
+      setCardPinInput('');
+      setCardNote('');
+      notify(
+        `Charged ${customerChargeEmr.toLocaleString()} EMR → Government Treasury (${govCreditIon} ION · +${commIon} ION 5% comm)`,
+        'success'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Card charge failed.', 'error');
+    } finally {
+      setPosBusy(false);
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // A3. Generate Agent Government Payment Number & Dynamic UPI Request
+  // ---------------------------------------------------------------------------
+  const handleAgentCreatePaymentNumber = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeShop || posBusy) return;
+
+    const amt = Number(Number(pnAmount).toFixed(2));
+    if (!Number.isFinite(amt) || amt <= 0) {
+      notify('Enter a valid EMR amount greater than 0.', 'error');
+      return;
+    }
+
+    const noteClean = pnNote.trim();
+    const targetInput = pnTargetUpi.trim();
+    const requestedFromUpiId = resolvedPnTarget
+      ? resolvedPnTarget.upiId
+      : targetInput || undefined;
+    const requestedFromCitizenDocId = resolvedPnTarget?.citizen?.docId;
+
+    const paymentNumber = generatePaymentNumber();
+    const docId = `PN-${paymentNumber}`;
+    const recordId = `pn_${paymentNumber}_${Date.now()}`;
+    const actorMark = operatorSession?.officialMark || activeShop.officialMark;
+
+    setPosBusy(true);
+    try {
+      await upsertDoc(
+        'finance',
+        recordId,
+        {
+          kind: 'payment_request',
+          docId: docId.slice(0, 40),
+          paymentNumber,
+          citizenDocId: (activeShop.ownerCitizenDocId || '').slice(0, 40),
+          bankDocId: 'GOV-TREASURY',
+          branchCode: 'GOV-AGENT',
+          merchantId: activeShop.id.slice(0, 128),
+          merchantDocId: activeShop.docId.slice(0, 40),
+          merchantName: `${activeShop.name} (Gov Agent)`.slice(0, 100),
+          payeeName: `Government Treasury (${activeShop.name})`.slice(0, 100),
+          payeeUpiId: agentShopUpiHandle.slice(0, 80),
+          amountEmr: amt,
+          paymentNote: noteClean.slice(0, 200),
+          ...(requestedFromUpiId
+            ? { requestedFromUpiId: requestedFromUpiId.slice(0, 80) }
+            : {}),
+          ...(requestedFromCitizenDocId
+            ? { requestedFromCitizenDocId: requestedFromCitizenDocId.slice(0, 40) }
+            : {}),
+          status: 'Pending',
+          madeByMark: actorMark.slice(0, 80),
+        },
+        true
+      );
+
+      if (resolvedPnTarget?.bank && resolvedPnTarget.citizen) {
+        try {
+          const alrDocId = generateDocId('ALR', resolvedPnTarget.bank.branchCode || 'BNK');
+          await upsertDoc(
+            'finance',
+            `alr_${alrDocId.toLowerCase()}`,
+            {
+              kind: 'bank_alert',
+              docId: alrDocId.slice(0, 40),
+              citizenDocId: resolvedPnTarget.citizen.docId.slice(0, 40),
+              bankAccountId: resolvedPnTarget.bank.id.slice(0, 128),
+              bankDocId: resolvedPnTarget.bank.docId.slice(0, 40),
+              branchCode: (resolvedPnTarget.bank.branchCode || 'BR-MAIN').slice(0, 32),
+              alertType: 'PaymentRequest',
+              severity: 'warning',
+              title: `Gov Payment Request ${formatPaymentNumberDisplay(paymentNumber)} (${amt.toLocaleString()} EMR)`,
+              message: `Government Treasury (via Agent ${activeShop.name}) requested ${amt.toLocaleString()} EMR${noteClean ? ` for "${noteClean}"` : ''}. Pay with Payment # ${paymentNumber} in Civic Bank Pay.`,
+              amountEmr: amt,
+              read: false,
+              status: 'Active',
+              madeByMark: actorMark.slice(0, 80),
+            },
+            true
+          );
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      setPnAmount('');
+      setPnNote('');
+      setPnTargetUpi('');
+      notify(
+        requestedFromUpiId
+          ? `Gov Payment # ${formatPaymentNumberDisplay(paymentNumber)} (${amt} EMR) sent to ${requestedFromUpiId}!`
+          : `Gov Payment # ${formatPaymentNumberDisplay(paymentNumber)} (${amt} EMR) created!`,
+        'success'
+      );
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Failed to create Payment Number.',
+        'error'
+      );
+    } finally {
+      setPosBusy(false);
+    }
+  };
+
+  const handleCancelPaymentNumber = async (req: FinanceRecord) => {
+    if (posBusy || req.status !== 'Pending') return;
+    setPosBusy(true);
+    try {
+      await upsertDoc('finance', req.id, { status: 'Cancelled' });
+      notify(`Cancelled Payment # ${formatPaymentNumberDisplay(req.paymentNumber || req.docId)}.`, 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not cancel Payment Number.', 'error');
+    } finally {
+      setPosBusy(false);
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // B. Cash & 5% Commission Settlement Engine
+  // ---------------------------------------------------------------------------
   const runSettlement = async (params: {
     mode: AgentSettlementMode;
     cashIon: number;
@@ -176,7 +1059,6 @@ export function AgentSettlementView({
       return;
     }
 
-    // Balance checks when debiting the agent/owner bank account online
     if (params.mode === 'DualOnline' && activeBank) {
       const cashNeedEmr = ionToEmr(params.cashIon, emrPerIon);
       if ((activeBank.emeraldBalance ?? 0) < cashNeedEmr) {
@@ -315,7 +1197,7 @@ export function AgentSettlementView({
   if (visibleShops.length === 0 || !activeShop) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
-        No Agent Shops registered yet. Register an Agent Shop first to track cash collected, online sales, and 5% commissions.
+        No Agent Shops registered yet. Register an Agent Shop first to receive POS payments for the Government and track 5% commissions.
       </div>
     );
   }
@@ -332,18 +1214,21 @@ export function AgentSettlementView({
 
   return (
     <div className="space-y-6">
-      {/* Header & Shop Selector */}
-      {!compactShopId && (
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      {/* Header, Shop Selector & View Mode Toggle */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        {!compactShopId && (
           <div>
             <h2 className="text-xl font-bold text-slate-900">
-              Agent Payment Receive &amp; 5% Commission Settlements
+              Agent Gov POS &amp; 5% Commission Settlements
             </h2>
             <p className="text-sm text-slate-600 mt-0.5">
-              Settle cash collected from customers against Government 5% commissions — keep cash and settle only the net difference, remit &amp; collect separately at the Bank, or complete everything Online.
+              Collect customer payments directly to the Government Treasury via Quick Pay, Card POS, or Payment Numbers — and settle cash or collect your 5% commissions.
             </p>
           </div>
-          {visibleShops.length > 1 && (
+        )}
+
+        <div className="flex flex-wrap items-center gap-2 ml-auto">
+          {visibleShops.length > 1 && !compactShopId && (
             <select
               value={activeShop.id}
               onChange={(e) => {
@@ -359,10 +1244,37 @@ export function AgentSettlementView({
               ))}
             </select>
           )}
-        </div>
-      )}
 
-      {/* Shop Identity & Online Settlement Bank Account Picker */}
+          <div className="inline-grid grid-cols-2 bg-slate-100 border border-slate-200 rounded-xl p-1 gap-1">
+            <button
+              type="button"
+              onClick={() => setViewTab('pos')}
+              className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                viewTab === 'pos'
+                  ? 'bg-blue-700 text-white shadow-2xs'
+                  : 'text-slate-700 hover:text-slate-900'
+              }`}
+            >
+              <Nfc className="w-3.5 h-3.5" />
+              <span>Receive Money (POS → Gov)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewTab('settle')}
+              className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                viewTab === 'settle'
+                  ? 'bg-blue-700 text-white shadow-2xs'
+                  : 'text-slate-700 hover:text-slate-900'
+              }`}
+            >
+              <Scale className="w-3.5 h-3.5" />
+              <span>Cash &amp; 5% Settlements</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Shop Identity & Settlement Bank Account Strip */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-lg bg-blue-50 border border-blue-200 flex items-center justify-center shrink-0">
@@ -370,18 +1282,18 @@ export function AgentSettlementView({
           </div>
           <div>
             <p className="text-xs font-mono font-semibold text-blue-700">
-              {activeShop.docId} · {activeShop.officialMark}
+              {activeShop.docId} · {activeShop.officialMark} · Treasury UPI {agentShopUpiHandle}
             </p>
             <h3 className="text-base font-bold text-slate-900">{activeShop.name}</h3>
             <p className="text-xs text-slate-500">
-              Owner: {ownerCitizen ? `${ownerCitizen.username} (${ownerCitizen.docId})` : activeShop.ownerCitizenDocId || '—'} · Rate 5%
+              Owner: {ownerCitizen ? `${ownerCitizen.username} (${ownerCitizen.docId})` : activeShop.ownerCitizenDocId || '—'} · Rate 5% · POS money credits Government directly
             </p>
           </div>
         </div>
 
         <div className="flex-1 max-w-md space-y-1">
           <label className="block text-[11px] font-medium text-slate-600">
-            Bank Account for Online Settlements (No Branch Visit Needed)
+            Bank Account for Online Commission / Remittance Settlements
           </label>
           {eligibleBanks.length === 0 ? (
             <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
@@ -418,8 +1330,8 @@ export function AgentSettlementView({
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1">
           <p className="text-xs text-slate-500 flex items-center gap-1.5">
-            <CreditCard className="w-3.5 h-3.5 text-blue-700" />
-            <span>Online Sales (Direct to Gov)</span>
+            <Landmark className="w-3.5 h-3.5 text-blue-700" />
+            <span>Online &amp; POS → Gov Direct</span>
           </p>
           <DualCurrencyDisplay ion={stats.onlineSales} emrPerIon={emrPerIon} />
           <p className="text-[11px] font-mono text-slate-500">
@@ -468,394 +1380,1049 @@ export function AgentSettlementView({
         </div>
       </div>
 
-      {/* Settlement Actions */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* 1. Net Settlement (Keep cash & deduct what you owe) */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 flex flex-col justify-between">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-              <Scale className="w-4 h-4 text-blue-700" />
-              <span>Net Settlement (Keep Cash &amp; Offset)</span>
-            </div>
-            <p className="text-xs text-slate-600">
-              {stats.netBalanceIon < 0 ? (
-                <>
-                  Keep customer cash, deduct <strong>{stats.commissionDue} ION</strong> commission, and pay Gov only the remaining{' '}
-                  <strong className="font-mono text-amber-800">
-                    {Math.abs(stats.netBalanceIon)} ION ({ionToEmr(Math.abs(stats.netBalanceIon), emrPerIon)} EMR)
-                  </strong>.
-                </>
-              ) : stats.netBalanceIon > 0 ? (
-                <>
-                  Keep <strong>{stats.cashOwed} ION</strong> cash you hold toward your commission, and collect only{' '}
-                  <strong className="font-mono text-emerald-800">
-                    {stats.netBalanceIon} ION ({ionToEmr(stats.netBalanceIon, emrPerIon)} EMR)
-                  </strong> from Gov.
-                </>
-              ) : (
-                <>Cash owed and commission match ({stats.cashOwed} ION). Offset both cleanly.</>
-              )}
-            </p>
-          </div>
-
-          <div className="space-y-2 pt-2">
-            <input
-              type="text"
-              value={noteInput}
-              onChange={(e) => setNoteInput(e.target.value)}
-              placeholder="Optional branch / settlement note..."
-              className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
-            />
-            {stats.netBalanceIon === 0 ? (
-              <button
-                type="button"
-                disabled={busySettle || (stats.cashOwed === 0 && stats.commissionDue === 0)}
-                onClick={() =>
-                  void runSettlement({
-                    mode: 'NetOffset',
-                    cashIon: stats.cashOwed,
-                    commissionIon: stats.commissionDue,
-                    cashChannel: 'Offset',
-                    commissionChannel: 'Offset',
-                    useBank: false,
-                  })
-                }
-                className="w-full py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-              >
-                Zero Out Even Offset
-              </button>
-            ) : (
-              <div className="grid grid-cols-2 gap-2">
+      {/* ===================================================================== */}
+      {/* TAB 1: AGENT GOV POS TERMINAL (Money goes straight to Gov Treasury)   */}
+      {/* ===================================================================== */}
+      {viewTab === 'pos' && (
+        <div className="space-y-5">
+          {posReceipt && (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-700 text-white flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-bold text-emerald-950">
+                      Government Treasury Receipt
+                    </p>
+                    <span className="text-xs font-mono font-semibold text-emerald-800">
+                      {posReceipt.txId}
+                    </span>
+                  </div>
+                  <p className="text-base font-bold font-mono tabular-nums text-emerald-900">
+                    Gov Credited: {posReceipt.govCreditEmr.toLocaleString()} EMR ({posReceipt.govCreditIon} ION) · +5% Agent Comm ({posReceipt.commissionIon} ION)
+                  </p>
+                  <p className="text-xs text-emerald-900/80">
+                    Customer: {posReceipt.customerLabel} · Charged {posReceipt.customerTotalEmr.toLocaleString()} EMR · {posReceipt.methodLabel}
+                    {posReceipt.cardTaxEmr > 0
+                      ? ` · Card Tax ${posReceipt.cardTaxEmr} EMR (${posReceipt.cardTaxPaidBy})`
+                      : ' · 0% Card Tax'}
+                  </p>
+                  {posReceipt.note && (
+                    <p className="text-xs text-emerald-800/80">Note: {posReceipt.note}</p>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  disabled={busySettle || (stats.cashOwed === 0 && stats.commissionDue === 0)}
+                  onClick={() => handleCopy(posReceipt.txId, 'Receipt ID')}
+                  className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-white border border-emerald-200 rounded-xl flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy ID</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPosReceipt(null)}
+                  className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-emerald-800 hover:text-emerald-950 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* POS Charge Terminal (7 cols) */}
+            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Agent Government POS Terminal
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Works like a Merchant POS, except customer money goes straight to the Government Treasury (not an agent bank account) and you earn 5% commission.
+                  </p>
+                </div>
+
+                <div className="inline-grid grid-cols-3 bg-slate-100 rounded-xl p-1 gap-1 self-start sm:self-auto w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => setPosMode('quickpay')}
+                    className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                      posMode === 'quickpay'
+                        ? 'bg-blue-700 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Nfc className="w-3.5 h-3.5" />
+                    <span>Quick Pay</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPosMode('card')}
+                    className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                      posMode === 'card'
+                        ? 'bg-blue-700 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    <span>Charge Card</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPosMode('paynum')}
+                    className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                      posMode === 'paynum'
+                        ? 'bg-blue-700 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>Pay # / QR</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* POS Mode 1: Quick Pay */}
+              {posMode === 'quickpay' && (
+                <form onSubmit={(e) => void handleAgentQuickPay(e)} className="space-y-4">
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Amount to Collect for Gov (EMR)
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="any"
+                        required
+                        inputMode="decimal"
+                        value={qpAmount}
+                        onChange={(e) => setQpAmount(e.target.value)}
+                        placeholder="0"
+                        className="w-full min-h-[54px] pl-4 pr-16 py-2.5 text-2xl font-bold font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-blue-700"
+                      />
+                      <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-mono font-bold text-slate-500">
+                        EMR
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {QUICK_POS_AMOUNTS.map((inc) => (
+                        <button
+                          key={inc}
+                          type="button"
+                          onClick={() =>
+                            setQpAmount(
+                              String(Number(((Number(qpAmount) || 0) + inc).toFixed(2)))
+                            )
+                          }
+                          className="min-h-[36px] px-3 py-1 text-xs font-mono font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                        >
+                          +{inc}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Customer Quick Pay Code (6–8 digits — Visa / Mastercard)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      required
+                      maxLength={10}
+                      value={qpCodeInput}
+                      onChange={(e) =>
+                        setQpCodeInput(e.target.value.replace(/[^\d\s]/g, '').slice(0, 10))
+                      }
+                      placeholder="Enter 6–8 digit tap code..."
+                      autoComplete="off"
+                      className="w-full min-h-[48px] px-4 py-2.5 text-lg font-mono tracking-[0.2em] bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-blue-700"
+                    />
+
+                    {qpCodeInput.replace(/\D/g, '').length >= 6 && (
+                      <div
+                        className={`rounded-xl px-3.5 py-2.5 text-xs border flex items-center gap-2 ${
+                          matchedQuickPay?.record.status === 'Active' &&
+                          matchedQuickPay.qPayEnabled &&
+                          qpCardTaxPreview.customerTotalEmr <= matchedQuickPay.effectiveQPayCapEmr
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                            : 'bg-amber-50 border-amber-200 text-amber-950'
+                        }`}
+                      >
+                        <Nfc className="w-4 h-4 shrink-0" />
+                        {matchedQuickPay ? (
+                          matchedQuickPay.record.status !== 'Active' ? (
+                            <span>
+                              Code found, but status is{' '}
+                              <strong>{matchedQuickPay.record.status}</strong>.
+                            </span>
+                          ) : !matchedQuickPay.cardEligible ? (
+                            <span>
+                              Quick Pay is only supported on active{' '}
+                              <strong>Visa</strong> and <strong>Mastercard</strong> cards.
+                            </span>
+                          ) : !matchedQuickPay.qPayEnabled ? (
+                            <span>
+                              Customer&apos;s {matchedQuickPay.card?.cardNetwork} ••••{' '}
+                              {matchedQuickPay.card?.cardLast4} has <strong>Q Pay Disabled</strong>.
+                            </span>
+                          ) : qpCardTaxPreview.customerTotalEmr > matchedQuickPay.effectiveQPayCapEmr ? (
+                            <span>
+                              Exceeds Q Pay cap of{' '}
+                              <strong>
+                                {matchedQuickPay.effectiveQPayCapEmr.toLocaleString()} EMR
+                              </strong>.
+                            </span>
+                          ) : (
+                            <span>
+                              Ready ·{' '}
+                              <strong>
+                                {matchedQuickPay.customer?.username ||
+                                  matchedQuickPay.record.citizenDocId}
+                              </strong>{' '}
+                              · {matchedQuickPay.record.codeType} ·{' '}
+                              {matchedQuickPay.card?.cardNetwork} ••••{' '}
+                              {matchedQuickPay.card?.cardLast4}
+                            </span>
+                          )
+                        ) : (
+                          <span>No Quick Pay code matched those digits.</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Card Payment Tax Tick-Box */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <div>
+                        <span className="text-xs font-semibold text-slate-900">
+                          Charge card payment tax
+                        </span>
+                        <p className="text-[11px] text-slate-500">
+                          Visa {CARD_PAYMENT_TAX_PCT.Visa}% · Mastercard {CARD_PAYMENT_TAX_PCT.Mastercard}% · RuPay &amp; UPI 0% Free.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={chargeCardPaymentTax}
+                        onChange={(e) => setChargeCardPaymentTax(e.target.checked)}
+                        className="w-4 h-4 accent-blue-700 cursor-pointer shrink-0"
+                      />
+                    </label>
+                    {matchedQuickPay?.card && parsedQpAmount > 0 && (
+                      <p className="text-[11px] font-mono tabular-nums text-slate-700 pt-1.5 border-t border-slate-200/80">
+                        {qpCardTaxPreview.isFreeNetwork ? (
+                          <span className="text-emerald-700 font-semibold">
+                            0% Card Tax · Customer pays {parsedQpAmount.toLocaleString()} EMR → Gov receives {emrToIon(parsedQpAmount, emrPerIon)} ION
+                          </span>
+                        ) : (
+                          <>
+                            Card Tax ({qpCardTaxPreview.taxRatePct}%):{' '}
+                            <strong>{qpCardTaxPreview.cardTaxEmr.toLocaleString()} EMR</strong> · Customer pays{' '}
+                            <strong>{qpCardTaxPreview.customerTotalEmr.toLocaleString()} EMR</strong> · Gov receives{' '}
+                            <strong className="text-blue-700">
+                              {qpCardTaxPreview.merchantNetEmr.toLocaleString()} EMR
+                            </strong>
+                          </>
+                        )}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Order / Ticket Reference <span className="font-normal text-slate-400">(optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={qpNote}
+                      onChange={(e) => setQpNote(e.target.value)}
+                      placeholder="e.g. City Pass, Plot registration, Transit ticket..."
+                      className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-slate-50 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={
+                      posBusy ||
+                      !matchedQuickPay ||
+                      matchedQuickPay.record.status !== 'Active' ||
+                      !matchedQuickPay.qPayEnabled ||
+                      parsedQpAmount <= 0 ||
+                      qpCardTaxPreview.customerTotalEmr > matchedQuickPay.effectiveQPayCapEmr
+                    }
+                    className="w-full min-h-[48px] px-5 py-3 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Nfc className="w-4 h-4" />
+                    <span>
+                      {posBusy
+                        ? 'Processing...'
+                        : parsedQpAmount > 0
+                          ? `Receive ${qpCardTaxPreview.customerTotalEmr.toLocaleString()} EMR → Government Treasury`
+                          : 'Receive Quick Pay → Gov'}
+                    </span>
+                  </button>
+                </form>
+              )}
+
+              {/* POS Mode 2: Charge Card */}
+              {posMode === 'card' && (
+                <form onSubmit={(e) => void handleAgentChargeCard(e)} className="space-y-4">
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Amount to Collect for Gov (EMR)
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="any"
+                        required
+                        inputMode="decimal"
+                        value={cardAmount}
+                        onChange={(e) => setCardAmount(e.target.value)}
+                        placeholder="0"
+                        className="w-full min-h-[54px] pl-4 pr-16 py-2.5 text-2xl font-bold font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-blue-700"
+                      />
+                      <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-mono font-bold text-slate-500">
+                        EMR
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {QUICK_POS_AMOUNTS.map((inc) => (
+                        <button
+                          key={inc}
+                          type="button"
+                          onClick={() =>
+                            setCardAmount(
+                              String(Number(((Number(cardAmount) || 0) + inc).toFixed(2)))
+                            )
+                          }
+                          className="min-h-[36px] px-3 py-1 text-xs font-mono font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                        >
+                          +{inc}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                    <div className="sm:col-span-8 space-y-1.5">
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Customer Card Number (16 digits)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        required
+                        maxLength={23}
+                        value={cardNumberInput}
+                        onChange={(e) => setCardNumberInput(e.target.value)}
+                        placeholder="6070 1234 5678 9012"
+                        autoComplete="off"
+                        className="w-full min-h-[44px] px-3.5 py-2 text-sm font-mono bg-slate-50 border border-slate-300 rounded-xl"
+                      />
+                    </div>
+                    <div className="sm:col-span-4 space-y-1.5">
+                      <label className="block text-xs font-semibold text-slate-700">
+                        EXP (MM/YY){' '}
+                        <span className="font-normal text-slate-400">
+                          {cardRequiresExp ? '(Required)' : '(Optional < EXP%)'}
+                        </span>
+                      </label>
+                      <input
+                        type="text"
+                        required={cardRequiresExp}
+                        maxLength={7}
+                        value={cardExpInput}
+                        onChange={(e) => setCardExpInput(e.target.value)}
+                        placeholder="12/30"
+                        autoComplete="off"
+                        className={`w-full min-h-[44px] px-3.5 py-2 text-sm font-mono bg-slate-50 border rounded-xl ${
+                          cardRequiresExp && !matchedCard?.expMatches
+                            ? 'border-amber-400'
+                            : 'border-slate-300'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {normalizeCardDigits(cardNumberInput).length >= 12 && (
+                    <div
+                      className={`rounded-xl p-3.5 text-xs border space-y-1 ${
+                        !matchedCard || matchedCard.card.status !== 'Active' || cardExceedsFullLimit
+                          ? 'bg-red-50 border-red-200 text-red-900'
+                          : cardRequiresPin || (cardRequiresExp && !matchedCard.expMatches)
+                            ? 'bg-amber-50 border-amber-200 text-amber-950'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                      }`}
+                    >
+                      {matchedCard && cardAuthCheck ? (
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                            <span>
+                              {matchedCard.card.cardNetwork} {matchedCard.card.cardType} ••••{' '}
+                              {matchedCard.card.cardLast4} ·{' '}
+                              {matchedCard.customer?.username || matchedCard.card.citizenDocId}
+                            </span>
+                            <span className="font-mono tabular-nums">
+                              Tx Limit: {matchedCard.transactionLimitEmr.toLocaleString()} · Avail:{' '}
+                              {matchedCard.remainingLimitEmr.toLocaleString()} EMR
+                            </span>
+                          </div>
+                          <p className="text-[11px] font-medium">
+                            {cardExceedsTxLimit
+                              ? `Declined: Exceeds Card Transaction Limit (${matchedCard.transactionLimitEmr.toLocaleString()} EMR).`
+                              : cardExceedsFullLimit
+                                ? 'Declined: Exceeds available card balance / credit limit.'
+                                : cardRequiresPin
+                                  ? `≥ ${CARD_PIN_REQUIRED_THRESHOLD_PCT}% of total limit — Valid EXP + Customer Card PIN required.`
+                                  : cardRequiresExp
+                                    ? matchedCard.expMatches
+                                      ? `EXP verified (${cardAuthCheck.pctOfLimit}% of limit) — Ready to charge.`
+                                      : `≥ ${cardAuthCheck.expThresholdPct}% of limit — Enter valid EXP (MM/YY).`
+                                    : parsedCardAmount > 0
+                                      ? `Below ${cardAuthCheck.expThresholdPct}% threshold — Ready without EXP/PIN.`
+                                      : 'Enter amount to verify tier.'}
+                          </p>
+                        </>
+                      ) : (
+                        <p className="flex items-center gap-1.5">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          <span>No active card matched that Card Number.</span>
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {cardRequiresPin && (
+                    <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-amber-950">
+                        <Lock className="w-4 h-4 text-amber-700" />
+                        <span>
+                          Customer Card PIN Required (≥ {CARD_PIN_REQUIRED_THRESHOLD_PCT}% of Card Limit)
+                        </span>
+                      </div>
+                      {matchedCard?.card.cardPinSet ? (
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={6}
+                          required
+                          value={cardPinInput}
+                          onChange={(e) =>
+                            setCardPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))
+                          }
+                          placeholder="Customer 4–6 digit Card PIN"
+                          autoComplete="off"
+                          className="w-full min-h-[44px] px-3.5 py-2 text-center font-mono tracking-[0.4em] bg-white border border-amber-300 rounded-xl"
+                        />
+                      ) : (
+                        <p className="text-xs text-amber-900">
+                          This card has no Card PIN configured in the customer&apos;s Bank App.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Card Payment Tax Tick-Box */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <div>
+                        <span className="text-xs font-semibold text-slate-900">
+                          Charge card payment tax
+                        </span>
+                        <p className="text-[11px] text-slate-500">
+                          RuPay &amp; UPI: 0% Free · Visa: {CARD_PAYMENT_TAX_PCT.Visa}% · Mastercard: {CARD_PAYMENT_TAX_PCT.Mastercard}%.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={chargeCardPaymentTax}
+                        onChange={(e) => setChargeCardPaymentTax(e.target.checked)}
+                        className="w-4 h-4 accent-blue-700 cursor-pointer shrink-0"
+                      />
+                    </label>
+                    {matchedCard && parsedCardAmount > 0 && (
+                      <p className="text-[11px] font-mono tabular-nums text-slate-700 pt-1.5 border-t border-slate-200/80">
+                        {posCardTaxPreview.isFreeNetwork ? (
+                          <span className="text-emerald-700 font-semibold">
+                            {matchedCard.card.cardNetwork} — 0% Card Tax · Customer pays {parsedCardAmount.toLocaleString()} EMR
+                          </span>
+                        ) : (
+                          <>
+                            Card Tax ({posCardTaxPreview.taxRatePct}%):{' '}
+                            <strong>{posCardTaxPreview.cardTaxEmr.toLocaleString()} EMR</strong> · Customer pays{' '}
+                            <strong>{posCardTaxPreview.customerTotalEmr.toLocaleString()} EMR</strong> · Gov receives{' '}
+                            <strong className="text-blue-700">
+                              {posCardTaxPreview.merchantNetEmr.toLocaleString()} EMR
+                            </strong>
+                          </>
+                        )}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Order / Ticket Reference <span className="font-normal text-slate-400">(optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={cardNote}
+                      onChange={(e) => setCardNote(e.target.value)}
+                      placeholder="Ticket, Plot, or Permit reference..."
+                      className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-slate-50 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={
+                      posBusy ||
+                      !matchedCard ||
+                      matchedCard.card.status !== 'Active' ||
+                      parsedCardAmount <= 0 ||
+                      cardExceedsFullLimit
+                    }
+                    className="w-full min-h-[48px] px-5 py-3 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <CreditCard className="w-4 h-4" />
+                    <span>
+                      {posBusy
+                        ? 'Charging Card...'
+                        : parsedCardAmount > 0
+                          ? `Charge ${posCardTaxPreview.customerTotalEmr.toLocaleString()} EMR → Government Treasury`
+                          : 'Charge Card → Gov'}
+                    </span>
+                  </button>
+                </form>
+              )}
+
+              {/* POS Mode 3: Payment Number / Dynamic UPI Request */}
+              {posMode === 'paynum' && (
+                <form
+                  onSubmit={(e) => void handleAgentCreatePaymentNumber(e)}
+                  className="space-y-4"
+                >
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Payment Request Amount (EMR → Government Treasury)
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="any"
+                        required
+                        inputMode="decimal"
+                        value={pnAmount}
+                        onChange={(e) => setPnAmount(e.target.value)}
+                        placeholder="0"
+                        className="w-full min-h-[54px] pl-4 pr-16 py-2.5 text-2xl font-bold font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded-xl"
+                      />
+                      <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-mono font-bold text-slate-500">
+                        EMR
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Note / Description for Citizen
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={160}
+                      value={pnNote}
+                      onChange={(e) => setPnNote(e.target.value)}
+                      placeholder="e.g. City Entry Ticket TR-..., Plot Permit, Passport..."
+                      className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-slate-50 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Push Directly to Citizen UPI ID / CZ ID / MC Username{' '}
+                      <span className="font-normal text-slate-400">(optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={pnTargetUpi}
+                      onChange={(e) => setPnTargetUpi(e.target.value)}
+                      placeholder="citizen@civicpay, SteveMC, or CZ-..."
+                      className="w-full min-h-[44px] px-3.5 py-2 text-sm font-mono bg-slate-50 border border-slate-300 rounded-xl"
+                    />
+                    {pnTargetUpi.trim().length >= 2 && (
+                      <p className="text-[11px] font-mono text-slate-600">
+                        {resolvedPnTarget
+                          ? `Matched: ${resolvedPnTarget.citizen?.username || resolvedPnTarget.upiId} (${resolvedPnTarget.upiId})`
+                          : 'Citizen will still be able to pay by typing the 8-digit Payment Number.'}
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={posBusy || !(Number(pnAmount) > 0)}
+                    className="w-full min-h-[48px] px-5 py-3 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    <span>
+                      {posBusy
+                        ? 'Creating Payment Number...'
+                        : 'Generate Gov Payment Number & Dynamic UPI QR'}
+                    </span>
+                  </button>
+                </form>
+              )}
+            </div>
+
+            {/* Active Government Payment Numbers List (5 cols) */}
+            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Gov Payment Numbers ({shopPaymentRequests.length})
+                </h3>
+                <span className="text-[11px] font-mono text-blue-700">
+                  Credited to Gov Treasury
+                </span>
+              </div>
+              {shopPaymentRequests.length === 0 ? (
+                <p className="text-xs text-slate-500 py-6 text-center">
+                  No Government Payment Numbers generated at {activeShop.name} yet. Use &ldquo;Pay # / QR&rdquo; to create one.
+                </p>
+              ) : (
+                <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
+                  {shopPaymentRequests.slice(0, 8).map((pr) => (
+                    <DynamicUpiQrCard
+                      key={pr.id}
+                      request={pr}
+                      compact
+                      onCopy={(val, label) => handleCopy(val, label)}
+                      onCancel={
+                        pr.status === 'Pending'
+                          ? () => void handleCancelPaymentNumber(pr)
+                          : undefined
+                      }
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* TAB 2: CASH & 5% COMMISSION SETTLEMENTS + LEDGER                      */}
+      {/* ===================================================================== */}
+      {viewTab === 'settle' && (
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* 1. Net Settlement (Keep cash & deduct what you owe) */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 flex flex-col justify-between">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <Scale className="w-4 h-4 text-blue-700" />
+                  <span>Net Settlement (Keep Cash &amp; Offset)</span>
+                </div>
+                <p className="text-xs text-slate-600">
+                  {stats.netBalanceIon < 0 ? (
+                    <>
+                      Keep customer cash, deduct <strong>{stats.commissionDue} ION</strong> commission, and pay Gov only the remaining{' '}
+                      <strong className="font-mono text-amber-800">
+                        {Math.abs(stats.netBalanceIon)} ION ({ionToEmr(Math.abs(stats.netBalanceIon), emrPerIon)} EMR)
+                      </strong>.
+                    </>
+                  ) : stats.netBalanceIon > 0 ? (
+                    <>
+                      Keep <strong>{stats.cashOwed} ION</strong> cash you hold toward your commission, and collect only{' '}
+                      <strong className="font-mono text-emerald-800">
+                        {stats.netBalanceIon} ION ({ionToEmr(stats.netBalanceIon, emrPerIon)} EMR)
+                      </strong> from Gov.
+                    </>
+                  ) : (
+                    <>Cash owed and commission match ({stats.cashOwed} ION). Offset both cleanly.</>
+                  )}
+                </p>
+              </div>
+
+              <div className="space-y-2 pt-2">
+                <input
+                  type="text"
+                  value={noteInput}
+                  onChange={(e) => setNoteInput(e.target.value)}
+                  placeholder="Optional branch / settlement note..."
+                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                />
+                {stats.netBalanceIon === 0 ? (
+                  <button
+                    type="button"
+                    disabled={busySettle || (stats.cashOwed === 0 && stats.commissionDue === 0)}
+                    onClick={() =>
+                      void runSettlement({
+                        mode: 'NetOffset',
+                        cashIon: stats.cashOwed,
+                        commissionIon: stats.commissionDue,
+                        cashChannel: 'Offset',
+                        commissionChannel: 'Offset',
+                        useBank: false,
+                      })
+                    }
+                    className="w-full py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                  >
+                    Zero Out Even Offset
+                  </button>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={busySettle || (stats.cashOwed === 0 && stats.commissionDue === 0)}
+                      onClick={() =>
+                        void runSettlement({
+                          mode: 'NetOffset',
+                          cashIon: stats.cashOwed,
+                          commissionIon: stats.commissionDue,
+                          cashChannel: stats.netBalanceIon < 0 ? 'BankCash' : 'Offset',
+                          commissionChannel: stats.netBalanceIon > 0 ? 'BankCash' : 'Offset',
+                          useBank: false,
+                        })
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 text-xs font-semibold text-slate-900 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Building2 className="w-3.5 h-3.5" />
+                      <span>Bank Cash Counter</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busySettle || !activeBank || (stats.cashOwed === 0 && stats.commissionDue === 0)}
+                      onClick={() =>
+                        void runSettlement({
+                          mode: 'NetOffset',
+                          cashIon: stats.cashOwed,
+                          commissionIon: stats.commissionDue,
+                          cashChannel: stats.netBalanceIon < 0 ? 'OnlineBank' : 'Offset',
+                          commissionChannel: stats.netBalanceIon > 0 ? 'OnlineBank' : 'Offset',
+                          useBank: true,
+                        })
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Landmark className="w-3.5 h-3.5" />
+                      <span>Online Bank</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 2. Give Cash Owed to Gov */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 flex flex-col justify-between">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <ArrowUpRight className="w-4 h-4 text-amber-700" />
+                  <span>Remit Cash Owed to Gov</span>
+                </div>
+                <p className="text-xs text-slate-600">
+                  Hand in cash collected at the Bank Counter, or remit Online from your Civic Bank account without visiting a branch.
+                </p>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Amount to Remit (Max {stats.cashOwed} ION)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={Math.max(1, stats.cashOwed)}
+                    value={remitIonInput}
+                    onChange={(e) => setRemitIonInput(e.target.value)}
+                    placeholder={String(stats.cashOwed)}
+                    disabled={stats.cashOwed === 0}
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={busySettle || stats.cashOwed === 0}
                   onClick={() =>
                     void runSettlement({
-                      mode: 'NetOffset',
-                      cashIon: stats.cashOwed,
-                      commissionIon: stats.commissionDue,
-                      cashChannel: stats.netBalanceIon < 0 ? 'BankCash' : 'Offset',
-                      commissionChannel: stats.netBalanceIon > 0 ? 'BankCash' : 'Offset',
+                      mode: 'CashRemit',
+                      cashIon: remitAmountIon,
+                      commissionIon: 0,
+                      cashChannel: 'BankCash',
+                      commissionChannel: 'Offset',
                       useBank: false,
                     })
                   }
                   className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 text-xs font-semibold text-slate-900 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-40 cursor-pointer"
                 >
-                  <Building2 className="w-3.5 h-3.5" />
-                  <span>Bank Cash Counter</span>
+                  <Banknote className="w-3.5 h-3.5" />
+                  <span>Cash at Bank</span>
                 </button>
                 <button
                   type="button"
-                  disabled={busySettle || !activeBank || (stats.cashOwed === 0 && stats.commissionDue === 0)}
+                  disabled={busySettle || stats.cashOwed === 0 || !activeBank}
                   onClick={() =>
                     void runSettlement({
-                      mode: 'NetOffset',
-                      cashIon: stats.cashOwed,
-                      commissionIon: stats.commissionDue,
-                      cashChannel: stats.netBalanceIon < 0 ? 'OnlineBank' : 'Offset',
-                      commissionChannel: stats.netBalanceIon > 0 ? 'OnlineBank' : 'Offset',
+                      mode: 'CashRemit',
+                      cashIon: remitAmountIon,
+                      commissionIon: 0,
+                      cashChannel: 'OnlineBank',
+                      commissionChannel: 'Offset',
                       useBank: true,
                     })
                   }
-                  className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-40 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 text-xs font-semibold text-white bg-amber-700 rounded-lg hover:bg-amber-800 disabled:opacity-40 cursor-pointer"
                 >
                   <Landmark className="w-3.5 h-3.5" />
-                  <span>Online Bank</span>
+                  <span>Pay Online</span>
                 </button>
               </div>
-            )}
-          </div>
-        </div>
-
-        {/* 2. Give Cash Owed to Gov */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 flex flex-col justify-between">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-              <ArrowUpRight className="w-4 h-4 text-amber-700" />
-              <span>Remit Cash Owed to Gov</span>
-            </div>
-            <p className="text-xs text-slate-600">
-              Hand in cash collected at the Bank Counter, or remit Online from your Civic Bank account without visiting a branch.
-            </p>
-            <div>
-              <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                Amount to Remit (Max {stats.cashOwed} ION)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={Math.max(1, stats.cashOwed)}
-                value={remitIonInput}
-                onChange={(e) => setRemitIonInput(e.target.value)}
-                placeholder={String(stats.cashOwed)}
-                disabled={stats.cashOwed === 0}
-                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 pt-2">
-            <button
-              type="button"
-              disabled={busySettle || stats.cashOwed === 0}
-              onClick={() =>
-                void runSettlement({
-                  mode: 'CashRemit',
-                  cashIon: remitAmountIon,
-                  commissionIon: 0,
-                  cashChannel: 'BankCash',
-                  commissionChannel: 'Offset',
-                  useBank: false,
-                })
-              }
-              className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 text-xs font-semibold text-slate-900 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-40 cursor-pointer"
-            >
-              <Banknote className="w-3.5 h-3.5" />
-              <span>Cash at Bank</span>
-            </button>
-            <button
-              type="button"
-              disabled={busySettle || stats.cashOwed === 0 || !activeBank}
-              onClick={() =>
-                void runSettlement({
-                  mode: 'CashRemit',
-                  cashIon: remitAmountIon,
-                  commissionIon: 0,
-                  cashChannel: 'OnlineBank',
-                  commissionChannel: 'Offset',
-                  useBank: true,
-                })
-              }
-              className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 text-xs font-semibold text-white bg-amber-700 rounded-lg hover:bg-amber-800 disabled:opacity-40 cursor-pointer"
-            >
-              <Landmark className="w-3.5 h-3.5" />
-              <span>Pay Online</span>
-            </button>
-          </div>
-        </div>
-
-        {/* 3. Collect 5% Commission */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 flex flex-col justify-between">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-              <ArrowDownLeft className="w-4 h-4 text-emerald-700" />
-              <span>Collect 5% Commission from Gov</span>
-            </div>
-            <p className="text-xs text-slate-600">
-              Receive your 5% earnings in cash at a Bank branch OR deposit directly into your Civic Bank account online.
-            </p>
-            <div>
-              <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                Commission to Collect (Max {stats.commissionDue} ION)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={Math.max(1, stats.commissionDue)}
-                value={collectIonInput}
-                onChange={(e) => setCollectIonInput(e.target.value)}
-                placeholder={String(stats.commissionDue)}
-                disabled={stats.commissionDue === 0}
-                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-2 pt-2">
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={busySettle || stats.commissionDue === 0}
-                onClick={() =>
-                  void runSettlement({
-                    mode: 'CommissionCollect',
-                    cashIon: 0,
-                    commissionIon: collectAmountIon,
-                    cashChannel: 'Offset',
-                    commissionChannel: 'BankCash',
-                    useBank: false,
-                  })
-                }
-                className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 text-xs font-semibold text-slate-900 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-40 cursor-pointer"
-              >
-                <Banknote className="w-3.5 h-3.5" />
-                <span>Cash at Bank</span>
-              </button>
-              <button
-                type="button"
-                disabled={busySettle || stats.commissionDue === 0 || !activeBank}
-                onClick={() =>
-                  void runSettlement({
-                    mode: 'CommissionCollect',
-                    cashIon: 0,
-                    commissionIon: collectAmountIon,
-                    cashChannel: 'Offset',
-                    commissionChannel: 'OnlineBank',
-                    useBank: true,
-                  })
-                }
-                className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-40 cursor-pointer"
-              >
-                <Landmark className="w-3.5 h-3.5" />
-                <span>Receive Online</span>
-              </button>
             </div>
 
-            {activeBank && stats.cashOwed > 0 && stats.commissionDue > 0 && (
-              <button
-                type="button"
-                disabled={busySettle}
-                onClick={() =>
-                  void runSettlement({
-                    mode: 'DualOnline',
-                    cashIon: stats.cashOwed,
-                    commissionIon: stats.commissionDue,
-                    cashChannel: 'OnlineBank',
-                    commissionChannel: 'OnlineBank',
-                    useBank: true,
-                  })
-                }
-                className="w-full py-1.5 px-2.5 text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-40 cursor-pointer"
-              >
-                Pay Cash &amp; Receive 5% Commission Both Online ({activeBank.docId})
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Approved Shop Sales Breakdown (Cash vs Online) */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Receipt className="w-4 h-4 text-blue-700" />
-            <h3 className="text-sm font-semibold text-slate-900">
-              Recent Approved Agent Orders (Cash vs Online)
-            </h3>
-          </div>
-          <span className="text-xs font-mono text-slate-500">{shopApprovals.length} recent</span>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
-              <tr>
-                <th className="py-2 px-4">Doc ID</th>
-                <th className="py-2 px-4">Order Summary</th>
-                <th className="py-2 px-4">Payment Channel</th>
-                <th className="py-2 px-4 text-right">Sale Amount</th>
-                <th className="py-2 px-4 text-right">5% Commission</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {shopApprovals.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="py-6 px-4 text-center text-slate-400">
-                    No approved Agent orders logged for this shop yet.
-                  </td>
-                </tr>
-              ) : (
-                shopApprovals.map((a) => {
-                  const isOnline = a.paymentMethod === 'Online' || a.paidViaOnline;
-                  const commIon = a.amountIon > 0 ? Math.max(1, Math.round(a.amountIon * (activeShop.commissionRate ?? 0.05))) : 0;
-                  return (
-                    <tr key={a.id}>
-                      <td className="py-2 px-4 font-mono font-semibold text-slate-900">
-                        {a.targetDocId}
-                      </td>
-                      <td className="py-2 px-4 text-slate-700">{a.summary}</td>
-                      <td className="py-2 px-4">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium ${
-                            isOnline
-                              ? 'bg-blue-50 text-blue-800 border border-blue-200'
-                              : 'bg-amber-50 text-amber-800 border border-amber-200'
-                          }`}
-                        >
-                          {isOnline ? 'Online → Gov Direct' : 'Cash Collected (Agent Owes)'}
-                        </span>
-                      </td>
-                      <td className="py-2 px-4 text-right font-mono tabular-nums">
-                        {a.amountIon} ION
-                      </td>
-                      <td className="py-2 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums">
-                        +{commIon} ION
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Settlement Ledger History */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-            <h3 className="text-sm font-semibold text-slate-900">
-              Settlement Ledger History ({(activeShop.settlementHistory || []).length})
-            </h3>
-          </div>
-        </div>
-        <FindBar
-          value={historyFind}
-          onChange={setHistoryFind}
-          placeholder="Search settlements by STL ID, mode, Bank ID, or note..."
-          matchCount={filteredHistory.length}
-          totalCount={(activeShop.settlementHistory || []).length}
-          compact
-        />
-        <div className="space-y-2 max-h-64 overflow-y-auto">
-          {filteredHistory.length === 0 ? (
-            <p className="text-xs text-slate-400 text-center py-4">
-              No settlements recorded yet.
-            </p>
-          ) : (
-            filteredHistory.map((l) => (
-              <div
-                key={l.id}
-                className="border border-slate-200 rounded-lg p-3 text-xs flex flex-wrap items-center justify-between gap-3"
-              >
-                <div className="space-y-0.5 min-w-0">
-                  <div className="flex items-center gap-2 font-mono">
-                    <span className="font-bold text-blue-700">{l.txId}</span>
-                    <span className="text-slate-400">·</span>
-                    <span className="text-slate-600">{l.timestamp}</span>
-                    <span className="text-slate-400">·</span>
-                    <span className="font-semibold text-slate-800">{l.mode}</span>
-                    {l.bankDocId && (
-                      <span className="text-emerald-700">({l.bankDocId})</span>
-                    )}
-                  </div>
-                  <p className="text-slate-700">{l.note}</p>
-                  <p className="text-[11px] font-mono text-slate-500">
-                    Cash Settled: {l.cashSettledIon} ION ({l.cashChannel}) · Commission Settled: {l.commissionSettledIon} ION ({l.commissionChannel}) · Actor {l.actorMark}
-                  </p>
+            {/* 3. Collect 5% Commission */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 flex flex-col justify-between">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <ArrowDownLeft className="w-4 h-4 text-emerald-700" />
+                  <span>Collect 5% Commission from Gov</span>
                 </div>
-                <div className="text-right font-mono shrink-0">
-                  <span
-                    className={`font-bold ${
-                      l.netDirection === 'GovToAgent'
-                        ? 'text-emerald-700'
-                        : l.netDirection === 'AgentToGov'
-                        ? 'text-amber-700'
-                        : 'text-slate-700'
-                    }`}
-                  >
-                    {l.netDirection === 'GovToAgent'
-                      ? `+${l.netAmountIon} ION to Agent`
-                      : l.netDirection === 'AgentToGov'
-                      ? `-${l.netAmountIon} ION to Gov`
-                      : 'Even Offset'}
-                  </span>
+                <p className="text-xs text-slate-600">
+                  Receive your 5% earnings in cash at a Bank branch OR deposit directly into your Civic Bank account online.
+                </p>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Commission to Collect (Max {stats.commissionDue} ION)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={Math.max(1, stats.commissionDue)}
+                    value={collectIonInput}
+                    onChange={(e) => setCollectIonInput(e.target.value)}
+                    placeholder={String(stats.commissionDue)}
+                    disabled={stats.commissionDue === 0}
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
                 </div>
               </div>
-            ))
-          )}
-        </div>
-      </div>
+
+              <div className="space-y-2 pt-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={busySettle || stats.commissionDue === 0}
+                    onClick={() =>
+                      void runSettlement({
+                        mode: 'CommissionCollect',
+                        cashIon: 0,
+                        commissionIon: collectAmountIon,
+                        cashChannel: 'Offset',
+                        commissionChannel: 'BankCash',
+                        useBank: false,
+                      })
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 text-xs font-semibold text-slate-900 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Banknote className="w-3.5 h-3.5" />
+                    <span>Cash at Bank</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busySettle || stats.commissionDue === 0 || !activeBank}
+                    onClick={() =>
+                      void runSettlement({
+                        mode: 'CommissionCollect',
+                        cashIon: 0,
+                        commissionIon: collectAmountIon,
+                        cashChannel: 'Offset',
+                        commissionChannel: 'OnlineBank',
+                        useBank: true,
+                      })
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Landmark className="w-3.5 h-3.5" />
+                    <span>Receive Online</span>
+                  </button>
+                </div>
+
+                {activeBank && stats.cashOwed > 0 && stats.commissionDue > 0 && (
+                  <button
+                    type="button"
+                    disabled={busySettle}
+                    onClick={() =>
+                      void runSettlement({
+                        mode: 'DualOnline',
+                        cashIon: stats.cashOwed,
+                        commissionIon: stats.commissionDue,
+                        cashChannel: 'OnlineBank',
+                        commissionChannel: 'OnlineBank',
+                        useBank: true,
+                      })
+                    }
+                    className="w-full py-1.5 px-2.5 text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    Pay Cash &amp; Receive 5% Commission Both Online ({activeBank.docId})
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Approved Shop Sales Breakdown (Cash vs Online) */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Receipt className="w-4 h-4 text-blue-700" />
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Recent Approved Agent Orders (Cash vs Online)
+                </h3>
+              </div>
+              <span className="text-xs font-mono text-slate-500">{shopApprovals.length} recent</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                  <tr>
+                    <th className="py-2 px-4">Doc ID</th>
+                    <th className="py-2 px-4">Order Summary</th>
+                    <th className="py-2 px-4">Payment Channel</th>
+                    <th className="py-2 px-4 text-right">Sale Amount</th>
+                    <th className="py-2 px-4 text-right">5% Commission</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {shopApprovals.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-6 px-4 text-center text-slate-400">
+                        No approved Agent orders logged for this shop yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    shopApprovals.map((a) => {
+                      const isOnline = a.paymentMethod === 'Online' || a.paidViaOnline;
+                      const commIon =
+                        a.amountIon > 0
+                          ? Math.max(1, Math.round(a.amountIon * (activeShop.commissionRate ?? 0.05)))
+                          : 0;
+                      return (
+                        <tr key={a.id}>
+                          <td className="py-2 px-4 font-mono font-semibold text-slate-900">
+                            {a.targetDocId}
+                          </td>
+                          <td className="py-2 px-4 text-slate-700">{a.summary}</td>
+                          <td className="py-2 px-4">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium ${
+                                isOnline
+                                  ? 'bg-blue-50 text-blue-800 border border-blue-200'
+                                  : 'bg-amber-50 text-amber-800 border border-amber-200'
+                              }`}
+                            >
+                              {isOnline ? 'Online → Gov Direct' : 'Cash Collected (Agent Owes)'}
+                            </span>
+                          </td>
+                          <td className="py-2 px-4 text-right font-mono tabular-nums">
+                            {a.amountIon} ION
+                          </td>
+                          <td className="py-2 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums">
+                            +{commIon} ION
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Settlement Ledger History */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Settlement Ledger History ({(activeShop.settlementHistory || []).length})
+                </h3>
+              </div>
+            </div>
+            <FindBar
+              value={historyFind}
+              onChange={setHistoryFind}
+              placeholder="Search settlements by STL ID, mode, Bank ID, or note..."
+              matchCount={filteredHistory.length}
+              totalCount={(activeShop.settlementHistory || []).length}
+              compact
+            />
+            <div className="space-y-2 max-h-64 overflow-y-auto">
+              {filteredHistory.length === 0 ? (
+                <p className="text-xs text-slate-400 text-center py-4">
+                  No settlements recorded yet.
+                </p>
+              ) : (
+                filteredHistory.map((l) => (
+                  <div
+                    key={l.id}
+                    className="border border-slate-200 rounded-lg p-3 text-xs flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex items-center gap-2 font-mono">
+                        <span className="font-bold text-blue-700">{l.txId}</span>
+                        <span className="text-slate-400">·</span>
+                        <span className="text-slate-600">{l.timestamp}</span>
+                        <span className="text-slate-400">·</span>
+                        <span className="font-semibold text-slate-800">{l.mode}</span>
+                        {l.bankDocId && (
+                          <span className="text-emerald-700">({l.bankDocId})</span>
+                        )}
+                      </div>
+                      <p className="text-slate-700">{l.note}</p>
+                      <p className="text-[11px] font-mono text-slate-500">
+                        Cash Settled: {l.cashSettledIon} ION ({l.cashChannel}) · Commission Settled: {l.commissionSettledIon} ION ({l.commissionChannel}) · Actor {l.actorMark}
+                      </p>
+                    </div>
+                    <div className="text-right font-mono shrink-0">
+                      <span
+                        className={`font-bold ${
+                          l.netDirection === 'GovToAgent'
+                            ? 'text-emerald-700'
+                            : l.netDirection === 'AgentToGov'
+                            ? 'text-amber-700'
+                            : 'text-slate-700'
+                        }`}
+                      >
+                        {l.netDirection === 'GovToAgent'
+                          ? `+${l.netAmountIon} ION to Agent`
+                          : l.netDirection === 'AgentToGov'
+                          ? `-${l.netAmountIon} ION to Gov`
+                          : 'Even Offset'}
+                      </span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

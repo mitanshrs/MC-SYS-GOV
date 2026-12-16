@@ -45,7 +45,6 @@ export function PassesPostpaidMembershipView({
     passes,
     scanLogs,
     bankAccounts,
-    bankCards,
     operatorSession,
     upsertDoc,
     notify,
@@ -402,10 +401,7 @@ export function PassesPostpaidMembershipView({
     const priorityFee = !isInstant ? mbEffectivePriorityIon : 0;
 
     const effectiveSelection: FlexibleChargeSelection =
-      mbCurrency === 'MAT' &&
-      mbSelection.mode !== 'cash' &&
-      mbSelection.mode !== 'other_payer' &&
-      mbSelection.mode !== 'own_card'
+      mbCurrency === 'MAT' && mbSelection.mode !== 'cash'
         ? { ...mbSelection, mode: 'mat_vault' }
         : mbSelection;
 
@@ -419,9 +415,7 @@ export function PassesPostpaidMembershipView({
         subjectCitizen: cz,
         amountEmr: ionToEmr(totalChargeIon, emrPerIon),
         amountIon: totalChargeIon,
-        citizens,
         bankAccounts,
-        bankCards,
         allowCash: Boolean(operatorSession),
         allowMatVault: true,
         skipLimitCheckForTaxOrBill: true,
@@ -432,8 +426,7 @@ export function PassesPostpaidMembershipView({
       }
       const ver = await verifyFlexiblePlanInline(
         planResult,
-        effectiveSelection.enteredPin || '',
-        effectiveSelection.enteredExp || ''
+        effectiveSelection.enteredPin || ''
       );
       if (!ver.ok) {
         notify(ver.error || 'Payment verification failed.', 'error');
@@ -460,13 +453,9 @@ export function PassesPostpaidMembershipView({
       const approvalStatus = isInstant ? 'Approved' : 'Pending_Official_Gov';
       const approvedByMark = isInstant ? operatorSession!.officialMark : 'Pending Official Gov';
       const paidCurrencyLabel =
-        planResult?.paymentChoice === 'CreditCard' ||
-        planResult?.paymentChoice === 'DebitCard' ||
-        planResult?.paymentChoice === 'OtherPayerCard'
-          ? `CARD •••• ${planResult.payerCard?.cardLast4 || ''}`
-          : effectiveSelection.mode === 'mat_vault' || mbCurrency === 'MAT'
-            ? 'MAT'
-            : 'EMR';
+        effectiveSelection.mode === 'mat_vault' || mbCurrency === 'MAT'
+          ? 'MAT'
+          : 'EMR';
 
       await upsertDoc(
         'passes',
@@ -590,9 +579,7 @@ export function PassesPostpaidMembershipView({
         subjectCitizen: cz,
         amountEmr: ionToEmr(totalChargeIon, emrPerIon),
         amountIon: totalChargeIon,
-        citizens,
         bankAccounts,
-        bankCards,
         allowCash: Boolean(operatorSession),
         allowMatVault: true,
         skipLimitCheckForTaxOrBill: true,
@@ -603,8 +590,7 @@ export function PassesPostpaidMembershipView({
       }
       const ver = await verifyFlexiblePlanInline(
         planResult,
-        ppSelection.enteredPin || '',
-        ppSelection.enteredExp || ''
+        ppSelection.enteredPin || ''
       );
       if (!ver.ok) {
         notify(ver.error || 'Payment verification failed.', 'error');
@@ -699,7 +685,7 @@ export function PassesPostpaidMembershipView({
         );
       }
 
-      setPpSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+      setPpSelection((prev) => ({ ...prev, enteredPin: '' }));
       notify(
         `Postpaid account ${docId} registered for ${cz.username}${priorityFee > 0 ? ` · Priority +${priorityFee} ION` : ''}`,
         'success'
@@ -730,9 +716,7 @@ export function PassesPostpaidMembershipView({
       subjectCitizen: cz,
       amountEmr: ionToEmr(unpaidIon, emrPerIon),
       amountIon: unpaidIon,
-      citizens,
       bankAccounts,
-      bankCards,
       allowCash: false,
       allowMatVault: true,
       skipLimitCheckForTaxOrBill: true,
@@ -743,8 +727,7 @@ export function PassesPostpaidMembershipView({
     }
     const ver = await verifyFlexiblePlanInline(
       plan,
-      sel.enteredPin || '',
-      sel.enteredExp || ''
+      sel.enteredPin || ''
     );
     if (!ver.ok) {
       notify(ver.error || 'Verification failed.', 'error');
@@ -763,7 +746,7 @@ export function PassesPostpaidMembershipView({
       });
       const settledTrips = (pp.trips || []).map((t) => ({ ...t, settled: true }));
       await upsertDoc('passes', pp.id, { trips: settledTrips }, false);
-      setPpSettleSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+      setPpSettleSelection((prev) => ({ ...prev, enteredPin: '' }));
       notify(`Settled ${unpaidIon} ION postpaid balance for ${pp.docId} (${plan.methodLabel})`, 'success');
     } finally {
       setBusy(false);
@@ -934,13 +917,11 @@ export function PassesPostpaidMembershipView({
                     emrPerIon={emrPerIon}
                     selection={ppSelection}
                     onChange={setPpSelection}
-                    citizens={citizens}
                     bankAccounts={bankAccounts}
-                    bankCards={bankCards}
                     allowCash={Boolean(operatorSession)}
                     allowMatVault={true}
                     requirePinInline={true}
-                    title="Postpaid Enrollment Payment (50 ION) — Bank, Card, Someone Else, or Cash"
+                    title="Postpaid Enrollment Payment (50 ION) — Bank Account, MAT Vault, or Cash"
                   />
                   {!operatorSession?.instantApproval && (
                     <PriorityTierPicker
@@ -1012,8 +993,6 @@ export function PassesPostpaidMembershipView({
                             className="px-2.5 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
                           >
                             <option value="own_bank">Bank Account</option>
-                            <option value="own_card">Debit / Credit Card</option>
-                            <option value="other_payer">Someone Else</option>
                             <option value="mat_vault">MAT Vault</option>
                           </select>
                           <button
@@ -1034,26 +1013,6 @@ export function PassesPostpaidMembershipView({
                             MAT
                           </button>
                         </div>
-                        {ppSettleSelection.mode === 'other_payer' && (
-                          <div className="w-full max-w-md">
-                            <FlexiblePaymentSelector
-                              subjectCitizen={citizens.find((c) => c.docId === pp.citizenDocId) || null}
-                              amountEmr={ionToEmr(unpaidIon, emrPerIon)}
-                              amountIon={unpaidIon}
-                              emrPerIon={emrPerIon}
-                              selection={ppSettleSelection}
-                              onChange={setPpSettleSelection}
-                              citizens={citizens}
-                              bankAccounts={bankAccounts}
-                              bankCards={bankCards}
-                              allowCash={false}
-                              allowMatVault={true}
-                              requirePinInline={true}
-                              compact={true}
-                              title="Sponsor / Other Payer Details"
-                            />
-                          </div>
-                        )}
                       </div>
                     )}
                   </div>
@@ -1272,13 +1231,11 @@ export function PassesPostpaidMembershipView({
                   emrPerIon={emrPerIon}
                   selection={mbSelection}
                   onChange={setMbSelection}
-                  citizens={citizens}
                   bankAccounts={bankAccounts}
-                  bankCards={bankCards}
                   allowCash={Boolean(operatorSession)}
                   allowMatVault={true}
                   requirePinInline={true}
-                  title="Membership Payment Source (Bank, Card, Someone Else, MAT, or Agent Cash)"
+                  title="Membership Payment Source (Bank Account, MAT Vault, or Agent Cash)"
                 />
                 {!operatorSession?.instantApproval && (
                   <PriorityTierPicker

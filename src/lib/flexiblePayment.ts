@@ -5,11 +5,11 @@ import {
   FinanceRecord,
   FlexiblePaymentMethod,
 } from '../types/civic';
-import { getBankAccountLimits, getCardLimits } from './bankLimits';
+import { getBankAccountLimits } from './bankLimits';
 import { verifySecret } from './security';
 import { generateBankTxId, ionToEmr } from './currency';
 
-export type PaymentSourceMode = 'own_bank' | 'own_card' | 'other_payer' | 'cash' | 'mat_vault';
+export type PaymentSourceMode = 'own_bank' | 'cash' | 'mat_vault';
 
 export type PriorityTierChoice = 'Standard' | 'Express' | 'Urgent' | 'Custom';
 
@@ -43,102 +43,10 @@ export function sortApprovalsByPriority<T extends ApprovalRequest>(list: T[]): T
   });
 }
 
-export interface ResolvedSponsorResult {
-  citizen: Citizen | null;
-  banks: FinanceRecord[];
-  cards: FinanceRecord[];
-  matchedCard?: FinanceRecord;
-  matchedBank?: FinanceRecord;
-}
-
-export function resolveSponsorPayer(
-  query: string,
-  citizens: Citizen[],
-  bankAccounts: FinanceRecord[],
-  bankCards: FinanceRecord[]
-): ResolvedSponsorResult {
-  const raw = query.trim().toLowerCase();
-  if (!raw) return { citizen: null, banks: [], cards: [] };
-
-  const cleanDigits = raw.replace(/\D/g, '');
-  if (cleanDigits.length >= 12) {
-    const matchedCard = bankCards.find(
-      (c) => (c.cardNumber || '').replace(/\D/g, '') === cleanDigits && c.status === 'Active'
-    );
-    if (matchedCard) {
-      const owner = citizens.find((c) => c.docId === matchedCard.citizenDocId) || null;
-      const banks = bankAccounts.filter(
-        (b) => b.citizenDocId === matchedCard.citizenDocId && (b.status || 'Active') === 'Active'
-      );
-      const cards = bankCards.filter(
-        (c) => c.citizenDocId === matchedCard.citizenDocId && c.status === 'Active'
-      );
-      return { citizen: owner, banks, cards, matchedCard };
-    }
-  }
-
-  let matchedBank: FinanceRecord | undefined;
-  let owner: Citizen | undefined;
-
-  if (raw.includes('@')) {
-    matchedBank = bankAccounts.find(
-      (b) =>
-        (b.status || 'Active') === 'Active' &&
-        (b.upiIds || []).some((u) => u.toLowerCase() === raw)
-    );
-    if (matchedBank) {
-      owner = citizens.find((c) => c.docId === matchedBank!.citizenDocId);
-    }
-  }
-
-  if (!matchedBank) {
-    const byDoc = bankAccounts.find(
-      (b) => (b.status || 'Active') === 'Active' && b.docId.toLowerCase() === raw
-    );
-    if (byDoc) {
-      matchedBank = byDoc;
-      owner = citizens.find((c) => c.docId === byDoc.citizenDocId);
-    }
-  }
-
-  if (!owner) {
-    owner = citizens.find(
-      (c) => c.docId.toLowerCase() === raw || c.username.toLowerCase() === raw
-    );
-  }
-
-  if (!owner) return { citizen: null, banks: [], cards: [] };
-
-  const banks = bankAccounts.filter(
-    (b) => b.citizenDocId === owner!.docId && (b.status || 'Active') === 'Active'
-  );
-  const cards = bankCards.filter(
-    (c) => c.citizenDocId === owner!.docId && c.status === 'Active'
-  );
-
-  return {
-    citizen: owner,
-    banks,
-    cards,
-    matchedBank:
-      matchedBank ||
-      banks.find((b) => b.isDefaultUsernameReceive) ||
-      banks[0],
-  };
-}
-
 export interface FlexibleChargeSelection {
   mode: PaymentSourceMode;
-  // For own_bank or other_payer bank
   bankId?: string;
-  // For own_card or other_payer card
-  cardId?: string;
-  // For other_payer
-  sponsorQuery?: string;
-  sponsorMethod?: 'bank' | 'card';
-  // Optional verification inputs when paying by card or sponsor
   enteredPin?: string;
-  enteredExp?: string;
 }
 
 export interface PreparedPaymentPlan {
@@ -153,10 +61,8 @@ export interface PreparedPaymentPlan {
   payerLabel: string;
   methodLabel: string;
   needsVerification: boolean;
-  verificationMode: 'none' | 'bank_pin' | 'card_pin' | 'card_exp' | 'sponsor_secret';
+  verificationMode: 'none' | 'bank_pin';
   expectedPinHash?: string;
-  expectedExp?: string;
-  sponsorMustVerify: boolean;
 }
 
 export function validateFlexiblePaymentPlan(params: {
@@ -164,9 +70,7 @@ export function validateFlexiblePaymentPlan(params: {
   subjectCitizen: Citizen;
   amountEmr: number;
   amountIon: number;
-  citizens: Citizen[];
   bankAccounts: FinanceRecord[];
-  bankCards: FinanceRecord[];
   allowCash?: boolean;
   allowMatVault?: boolean;
   skipLimitCheckForTaxOrBill?: boolean;
@@ -176,9 +80,7 @@ export function validateFlexiblePaymentPlan(params: {
     subjectCitizen,
     amountEmr,
     amountIon,
-    citizens,
     bankAccounts,
-    bankCards,
     allowCash = false,
     allowMatVault = false,
     skipLimitCheckForTaxOrBill = false,
@@ -186,9 +88,6 @@ export function validateFlexiblePaymentPlan(params: {
 
   const myBanks = bankAccounts.filter(
     (b) => b.citizenDocId === subjectCitizen.docId && (b.status || 'Active') === 'Active'
-  );
-  const myCards = bankCards.filter(
-    (c) => c.citizenDocId === subjectCitizen.docId && c.status === 'Active'
   );
 
   if (selection.mode === 'cash') {
@@ -204,7 +103,6 @@ export function validateFlexiblePaymentPlan(params: {
         methodLabel: 'Cash at Counter',
         needsVerification: false,
         verificationMode: 'none',
-        sponsorMustVerify: false,
       };
     }
     return {
@@ -217,7 +115,6 @@ export function validateFlexiblePaymentPlan(params: {
       methodLabel: 'Cash (Agent / Counter)',
       needsVerification: false,
       verificationMode: 'none',
-      sponsorMustVerify: false,
     };
   }
 
@@ -235,7 +132,6 @@ export function validateFlexiblePaymentPlan(params: {
         methodLabel: 'MAT Vault',
         needsVerification: false,
         verificationMode: 'none',
-        sponsorMustVerify: false,
       };
     }
     if (bank && amountIon > 0 && (bank.matVaultIon ?? 0) < amountIon) {
@@ -251,7 +147,6 @@ export function validateFlexiblePaymentPlan(params: {
         methodLabel: 'MAT Vault',
         needsVerification: false,
         verificationMode: 'none',
-        sponsorMustVerify: false,
       };
     }
     return {
@@ -266,233 +161,23 @@ export function validateFlexiblePaymentPlan(params: {
       needsVerification: Boolean(bank?.upiPinSet && bank?.upiPinHash),
       verificationMode: bank?.upiPinSet && bank?.upiPinHash ? 'bank_pin' : 'none',
       expectedPinHash: bank?.upiPinSet ? bank.upiPinHash : undefined,
-      sponsorMustVerify: false,
     };
   }
 
-  let targetCitizen: Citizen | null = subjectCitizen;
-  let targetBank: FinanceRecord | undefined;
-  let targetCard: FinanceRecord | undefined;
-  let isSponsor = false;
-
-  if (selection.mode === 'own_bank') {
-    targetBank = myBanks.find((b) => b.id === selection.bankId) || myBanks[0];
-    if (!targetBank) {
-      return {
-        ok: false,
-        error: 'No active Civic Bank account found for this citizen.',
-        paymentChoice: 'BankAccount',
-        amountEmr,
-        amountIon,
-        payerCitizen: subjectCitizen,
-        payerLabel: subjectCitizen.username,
-        methodLabel: 'Bank Account',
-        needsVerification: false,
-        verificationMode: 'none',
-        sponsorMustVerify: false,
-      };
-    }
-  } else if (selection.mode === 'own_card') {
-    targetCard = myCards.find((c) => c.id === selection.cardId) || myCards[0];
-    if (!targetCard) {
-      return {
-        ok: false,
-        error: 'No active Debit or Credit card found for this citizen.',
-        paymentChoice: 'DebitCard',
-        amountEmr,
-        amountIon,
-        payerCitizen: subjectCitizen,
-        payerLabel: subjectCitizen.username,
-        methodLabel: 'Card',
-        needsVerification: false,
-        verificationMode: 'none',
-        sponsorMustVerify: false,
-      };
-    }
-    targetBank =
-      bankAccounts.find((b) => b.id === targetCard!.bankAccountId) ||
-      bankAccounts.find((b) => b.docId === targetCard!.bankDocId);
-  } else if (selection.mode === 'other_payer') {
-    isSponsor = true;
-    const resolved = resolveSponsorPayer(
-      selection.sponsorQuery || '',
-      citizens,
-      bankAccounts,
-      bankCards
-    );
-    if (!resolved.citizen) {
-      return {
-        ok: false,
-        error: 'Enter the paying citizen’s valid CZ ID, MC username, UPI ID, or Card Number.',
-        paymentChoice: 'OtherPayerBank',
-        amountEmr,
-        amountIon,
-        payerLabel: 'Another Payer',
-        methodLabel: 'Paid by Another CZ',
-        needsVerification: false,
-        verificationMode: 'none',
-        sponsorMustVerify: true,
-      };
-    }
-    targetCitizen = resolved.citizen;
-    const useCard =
-      selection.sponsorMethod === 'card' ||
-      (!selection.sponsorMethod && Boolean(resolved.matchedCard));
-
-    if (useCard) {
-      targetCard =
-        resolved.cards.find((c) => c.id === selection.cardId) ||
-        resolved.matchedCard ||
-        resolved.cards[0];
-      if (!targetCard) {
-        return {
-          ok: false,
-          error: `${resolved.citizen.username} has no active Debit/Credit card.`,
-          paymentChoice: 'OtherPayerCard',
-          amountEmr,
-          amountIon,
-          payerCitizen: resolved.citizen,
-          payerLabel: resolved.citizen.username,
-          methodLabel: 'Paid by Another Card',
-          needsVerification: false,
-          verificationMode: 'none',
-          sponsorMustVerify: true,
-        };
-      }
-      targetBank =
-        bankAccounts.find((b) => b.id === targetCard!.bankAccountId) ||
-        bankAccounts.find((b) => b.docId === targetCard!.bankDocId);
-    } else {
-      targetBank =
-        resolved.banks.find((b) => b.id === selection.bankId) ||
-        resolved.matchedBank ||
-        resolved.banks[0];
-      if (!targetBank) {
-        return {
-          ok: false,
-          error: `${resolved.citizen.username} has no active Civic Bank account.`,
-          paymentChoice: 'OtherPayerBank',
-          amountEmr,
-          amountIon,
-          payerCitizen: resolved.citizen,
-          payerLabel: resolved.citizen.username,
-          methodLabel: 'Paid by Another Bank',
-          needsVerification: false,
-          verificationMode: 'none',
-          sponsorMustVerify: true,
-        };
-      }
-    }
-  }
-
-  // Validate balances & limits
-  if (targetCard) {
-    const limits = getCardLimits(targetCard);
-    if (amountEmr > limits.transactionLimitEmr) {
-      return {
-        ok: false,
-        error: `Exceeds ${targetCard.cardNetwork} •••• ${targetCard.cardLast4} transaction limit (${limits.transactionLimitEmr.toLocaleString()} EMR).`,
-        paymentChoice: isSponsor
-          ? 'OtherPayerCard'
-          : targetCard.cardType === 'Credit'
-            ? 'CreditCard'
-            : 'DebitCard',
-        amountEmr,
-        amountIon,
-        payerCitizen: targetCitizen || undefined,
-        payerBank: targetBank,
-        payerCard: targetCard,
-        payerLabel: `${targetCitizen?.username || ''} (${targetCard.cardNetwork} •••• ${targetCard.cardLast4})`,
-        methodLabel: `${targetCard.cardNetwork} ${targetCard.cardType}`,
-        needsVerification: false,
-        verificationMode: 'none',
-        sponsorMustVerify: isSponsor,
-      };
-    }
-
-    if (targetCard.cardType === 'Credit') {
-      const avail = Math.max(0, limits.bankSpendingLimitEmr - (targetCard.creditUsedEmr ?? 0));
-      if (amountEmr > avail) {
-        return {
-          ok: false,
-          error: `Exceeds available Credit limit on ${targetCard.cardNetwork} •••• ${targetCard.cardLast4} (${avail.toLocaleString()} EMR remaining).`,
-          paymentChoice: isSponsor ? 'OtherPayerCard' : 'CreditCard',
-          amountEmr,
-          amountIon,
-          payerCitizen: targetCitizen || undefined,
-          payerBank: targetBank,
-          payerCard: targetCard,
-          payerLabel: `${targetCitizen?.username || ''} (${targetCard.cardNetwork} •••• ${targetCard.cardLast4})`,
-          methodLabel: `${targetCard.cardNetwork} Credit`,
-          needsVerification: false,
-          verificationMode: 'none',
-          sponsorMustVerify: isSponsor,
-        };
-      }
-    } else {
-      if (!targetBank || (targetBank.emeraldBalance ?? 0) < amountEmr) {
-        return {
-          ok: false,
-          error: `Insufficient linked bank balance for Debit •••• ${targetCard.cardLast4} (${(targetBank?.emeraldBalance ?? 0).toLocaleString()} EMR available).`,
-          paymentChoice: isSponsor ? 'OtherPayerCard' : 'DebitCard',
-          amountEmr,
-          amountIon,
-          payerCitizen: targetCitizen || undefined,
-          payerBank: targetBank,
-          payerCard: targetCard,
-          payerLabel: `${targetCitizen?.username || ''} (Debit •••• ${targetCard.cardLast4})`,
-          methodLabel: `${targetCard.cardNetwork} Debit`,
-          needsVerification: false,
-          verificationMode: 'none',
-          sponsorMustVerify: isSponsor,
-        };
-      }
-    }
-
-    const cardPinHash = targetCard.cardPinSet ? targetCard.cardPinHash : undefined;
-    const fallbackBankPinHash =
-      targetBank?.upiPinSet ? targetBank.upiPinHash : undefined;
-    const expectedHash = cardPinHash || fallbackBankPinHash;
-
-    return {
-      ok: true,
-      paymentChoice: isSponsor
-        ? 'OtherPayerCard'
-        : targetCard.cardType === 'Credit'
-          ? 'CreditCard'
-          : 'DebitCard',
-      amountEmr,
-      amountIon,
-      payerCitizen: targetCitizen || undefined,
-      payerBank: targetBank,
-      payerCard: targetCard,
-      payerLabel: `${targetCitizen?.username || targetCard.citizenDocId} (${targetCard.cardNetwork} ${targetCard.cardType} •••• ${targetCard.cardLast4})`,
-      methodLabel: `${isSponsor ? `Paid by ${targetCitizen?.username} · ` : ''}${targetCard.cardNetwork} ${targetCard.cardType} •••• ${targetCard.cardLast4}`,
-      needsVerification: Boolean(expectedHash || isSponsor || targetCard.cardExpiry),
-      verificationMode: expectedHash
-        ? 'card_pin'
-        : isSponsor || targetCard.cardExpiry
-          ? 'card_exp'
-          : 'none',
-      expectedPinHash: expectedHash,
-      expectedExp: targetCard.cardExpiry,
-      sponsorMustVerify: isSponsor,
-    };
-  }
-
-  // Bank Account plan
+  // Own Bank Account
+  const targetBank = myBanks.find((b) => b.id === selection.bankId) || myBanks[0];
   if (!targetBank) {
     return {
       ok: false,
-      error: 'No valid bank account selected.',
-      paymentChoice: isSponsor ? 'OtherPayerBank' : 'BankAccount',
+      error: 'No active Civic Bank account found for this citizen.',
+      paymentChoice: 'BankAccount',
       amountEmr,
       amountIon,
-      payerLabel: 'Bank Account',
+      payerCitizen: subjectCitizen,
+      payerLabel: subjectCitizen.username,
       methodLabel: 'Bank Account',
       needsVerification: false,
       verificationMode: 'none',
-      sponsorMustVerify: isSponsor,
     };
   }
 
@@ -502,16 +187,15 @@ export function validateFlexiblePaymentPlan(params: {
       return {
         ok: false,
         error: `Exceeds ${targetBank.docId} UPI / Online Pay Limit (${bankLimits.upiPayLimitEmr.toLocaleString()} EMR).`,
-        paymentChoice: isSponsor ? 'OtherPayerBank' : 'BankAccount',
+        paymentChoice: 'BankAccount',
         amountEmr,
         amountIon,
-        payerCitizen: targetCitizen || undefined,
+        payerCitizen: subjectCitizen,
         payerBank: targetBank,
-        payerLabel: `${targetCitizen?.username || ''} · ${targetBank.docId}`,
+        payerLabel: `${subjectCitizen.username} · ${targetBank.docId}`,
         methodLabel: 'Bank Account (UPI / EMR)',
         needsVerification: false,
         verificationMode: 'none',
-        sponsorMustVerify: isSponsor,
       };
     }
   }
@@ -520,52 +204,45 @@ export function validateFlexiblePaymentPlan(params: {
     return {
       ok: false,
       error: `Insufficient EMR in ${targetBank.docId} (${(targetBank.emeraldBalance ?? 0).toLocaleString()} EMR available, need ${amountEmr.toLocaleString()} EMR).`,
-      paymentChoice: isSponsor ? 'OtherPayerBank' : 'BankAccount',
+      paymentChoice: 'BankAccount',
       amountEmr,
       amountIon,
-      payerCitizen: targetCitizen || undefined,
+      payerCitizen: subjectCitizen,
       payerBank: targetBank,
-      payerLabel: `${targetCitizen?.username || ''} · ${targetBank.docId}`,
+      payerLabel: `${subjectCitizen.username} · ${targetBank.docId}`,
       methodLabel: 'Bank Account (UPI / EMR)',
       needsVerification: false,
       verificationMode: 'none',
-      sponsorMustVerify: isSponsor,
     };
   }
 
   const bankPinHash = targetBank.upiPinSet ? targetBank.upiPinHash : undefined;
   return {
     ok: true,
-    paymentChoice: isSponsor ? 'OtherPayerBank' : 'BankAccount',
+    paymentChoice: 'BankAccount',
     amountEmr,
     amountIon,
-    payerCitizen: targetCitizen || undefined,
+    payerCitizen: subjectCitizen,
     payerBank: targetBank,
-    payerLabel: `${targetCitizen?.username || targetBank.citizenDocId} (${targetBank.docId})`,
-    methodLabel: isSponsor
-      ? `Paid by ${targetCitizen?.username || targetBank.citizenDocId} · Bank ${targetBank.docId}`
-      : `Bank ${targetBank.docId} (${targetBank.accountLabel || targetBank.accountType || 'Savings'})`,
+    payerLabel: `${subjectCitizen.username} (${targetBank.docId})`,
+    methodLabel: `Bank ${targetBank.docId} (${targetBank.accountLabel || targetBank.accountType || 'Savings'})`,
     needsVerification: Boolean(bankPinHash),
     verificationMode: bankPinHash ? 'bank_pin' : 'none',
     expectedPinHash: bankPinHash,
-    sponsorMustVerify: isSponsor,
   };
 }
 
 export async function verifyFlexiblePlanInline(
   plan: PreparedPaymentPlan,
-  enteredPin: string,
-  enteredExp: string
+  enteredPin: string
 ): Promise<{ ok: boolean; error?: string }> {
-  if (plan.verificationMode === 'bank_pin' || plan.verificationMode === 'card_pin') {
+  if (plan.verificationMode === 'bank_pin') {
     if (!plan.expectedPinHash) return { ok: true };
     const clean = enteredPin.trim();
     if (!clean) {
       return {
         ok: false,
-        error: plan.sponsorMustVerify
-          ? `Enter ${plan.payerCitizen?.username || 'the payer'}'s PIN to authorize this payment.`
-          : 'Enter PIN to authorize this payment.',
+        error: 'Enter your UPI PIN to authorize this payment.',
       };
     }
     const valid = await verifySecret(clean, plan.expectedPinHash);
@@ -573,21 +250,6 @@ export async function verifyFlexiblePlanInline(
       return { ok: false, error: 'Incorrect PIN. Payment not authorized.' };
     }
     return { ok: true };
-  }
-
-  if (plan.verificationMode === 'card_exp' && plan.expectedExp) {
-    if (plan.sponsorMustVerify || plan.payerCard) {
-      const cleanExp = enteredExp.trim().toLowerCase();
-      if (!cleanExp) {
-        return {
-          ok: false,
-          error: `Enter expiry date (MM/YY) for •••• ${plan.payerCard?.cardLast4 || ''}.`,
-        };
-      }
-      if (cleanExp !== plan.expectedExp.trim().toLowerCase()) {
-        return { ok: false, error: 'Incorrect Card Expiry Date (MM/YY).' };
-      }
-    }
   }
 
   return { ok: true };
@@ -623,10 +285,7 @@ export async function executeFlexibleDebit(params: {
     merchantName,
   } = params;
 
-  const txId = generateBankTxId(
-    plan.payerCard ? 'CC' : txPrefix,
-    plan.payerBank?.branchCode || 'PAY'
-  );
+  const txId = generateBankTxId(txPrefix, plan.payerBank?.branchCode || 'PAY');
   const timestamp = new Date().toISOString();
   const amtEmr = plan.amountEmr;
   const amtIon = plan.amountIon;
@@ -651,72 +310,6 @@ export async function executeFlexibleDebit(params: {
       lastMovementAt: timestamp,
       transactions: [outTx, ...(plan.payerBank.transactions || [])].slice(0, 100),
     });
-    return { txId, timestamp };
-  }
-
-  if (plan.payerCard) {
-    if (plan.payerCard.cardType === 'Credit') {
-      await upsertDoc('finance', plan.payerCard.id, {
-        creditUsedEmr: Number(((plan.payerCard.creditUsedEmr ?? 0) + amtEmr).toFixed(2)),
-      });
-      if (plan.payerBank) {
-        const cardTx: BankTransaction = {
-          id: `tx_${Date.now()}_crd`,
-          txId,
-          timestamp,
-          type: txType,
-          amountEmr: -amtEmr,
-          counterparty,
-          upiId,
-          branchCode: plan.payerBank.branchCode,
-          cardId: plan.payerCard.id,
-          cardLast4: plan.payerCard.cardLast4,
-          cardNetwork: plan.payerCard.cardNetwork,
-          merchantId,
-          merchantDocId,
-          merchantName,
-          paymentMethod: txType === 'PaymentRequest' ? 'PaymentNumber' : 'CreditSpend',
-          cardTaxEmr: 0,
-          cardTaxPaidBy: 'Free',
-          note: `${note} (${plan.payerCard.cardNetwork} Credit •••• ${plan.payerCard.cardLast4})`,
-        };
-        await upsertDoc('finance', plan.payerBank.id, {
-          transactions: [cardTx, ...(plan.payerBank.transactions || [])].slice(0, 100),
-        });
-      }
-      return { txId, timestamp };
-    }
-
-    // Debit Card
-    if (plan.payerBank) {
-      const debTx: BankTransaction = {
-        id: `tx_${Date.now()}_deb`,
-        txId,
-        timestamp,
-        type: txType,
-        amountEmr: -amtEmr,
-        counterparty,
-        upiId,
-        branchCode: plan.payerBank.branchCode,
-        cardId: plan.payerCard.id,
-        cardLast4: plan.payerCard.cardLast4,
-        cardNetwork: plan.payerCard.cardNetwork,
-        merchantId,
-        merchantDocId,
-        merchantName,
-        paymentMethod: txType === 'PaymentRequest' ? 'PaymentNumber' : 'CardPOS',
-        cardTaxEmr: 0,
-        cardTaxPaidBy: 'Free',
-        note: `${note} (${plan.payerCard.cardNetwork} Debit •••• ${plan.payerCard.cardLast4})`,
-      };
-      await upsertDoc('finance', plan.payerBank.id, {
-        emeraldBalance: Number(
-          Math.max(0, (plan.payerBank.emeraldBalance ?? 0) - amtEmr).toFixed(2)
-        ),
-        lastMovementAt: timestamp,
-        transactions: [debTx, ...(plan.payerBank.transactions || [])].slice(0, 100),
-      });
-    }
     return { txId, timestamp };
   }
 

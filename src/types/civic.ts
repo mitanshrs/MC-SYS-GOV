@@ -114,6 +114,13 @@ export interface CitizenPasskey {
   lastUsedAt?: string; // ISO date string
 }
 
+export interface PermanentAgentGrant {
+  officialMark: string; // e.g., MC-01-ATS-01
+  agentUsername?: string;
+  shopName?: string;
+  grantedAt: string;
+}
+
 export interface Citizen {
   id: string;
   docId: string; // CZ-xxxx
@@ -127,6 +134,7 @@ export interface Citizen {
   deviceAuthEnabled?: boolean; // Enables WebAuthn platform biometrics/passkey on trusted devices
   passkeys?: CitizenPasskey[]; // Registered WebAuthn Passkeys for 1-tap CZ login & device verification (max 10)
   agentAccessCode?: string; // Fixed code given to Agents to create/manage under this CZ (no delete/ownership change)
+  authorizedAgentGrants?: PermanentAgentGrant[]; // Agents granted permanent access via App Code + Agent Code (max 40)
   homeAreaCode: string;
   standing: 'Good Standing' | 'Flagged' | 'Restricted';
   bannedCityCodes: string[];
@@ -528,7 +536,7 @@ export interface FinanceRecord {
   paidMethod?: string;
   paidTxId?: string;
   // Bank Request fields (kind === 'bank_request')
-  requestType?: 'BranchTransfer' | 'WithdrawalCode' | 'FraudDispute';
+  requestType?: 'BranchTransfer' | 'WithdrawalCode' | 'FraudDispute' | 'AgentAccess';
   fromBranchCode?: string;
   toBranchCode?: string;
   toBranchName?: string;
@@ -553,7 +561,8 @@ export interface FinanceRecord {
     | 'LimitChange'
     | 'FraudDispute'
     | 'InterestPayout'
-    | 'PaymentRequest';
+    | 'PaymentRequest'
+    | 'AgentAccess';
   severity?: 'info' | 'warning' | 'high';
   title?: string;
   message?: string;

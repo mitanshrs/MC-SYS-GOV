@@ -28,9 +28,11 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
     citizens,
     plots,
     bankAccounts,
-    bankCards,
+    bankRequests,
     operatorSession,
     checkAgentCzAccess,
+    sendAgentAppCode,
+    unlockPermanentAgentAccess,
     upsertDoc,
     removeDoc,
     notify,
@@ -78,6 +80,8 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
   const [selectedBlockIdx, setSelectedBlockIdx] = useState<number | null>(null);
   const [editRate, setEditRate] = useState<string>('');
   const [editAgentCode, setEditAgentCode] = useState<string>('');
+  const [editAppCode, setEditAppCode] = useState<string>('');
+  const [editPermBusy, setEditPermBusy] = useState(false);
 
   // New Plot Form
   const [showNew, setShowNew] = useState(false);
@@ -221,9 +225,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
         subjectCitizen: cz,
         amountEmr: ionToEmr(totalChargeIon, emrPerIon),
         amountIon: totalChargeIon,
-        citizens,
         bankAccounts,
-        bankCards,
         allowCash: Boolean(operatorSession),
         allowMatVault: true,
         skipLimitCheckForTaxOrBill: true,
@@ -234,8 +236,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
       }
       const ver = await verifyFlexiblePlanInline(
         planResult,
-        plotSelection.enteredPin || '',
-        plotSelection.enteredExp || ''
+        plotSelection.enteredPin || ''
       );
       if (!ver.ok) {
         notify(ver.error || 'Payment verification failed.', 'error');
@@ -329,7 +330,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
         );
       }
 
-      setPlotSelection((prev) => ({ ...prev, enteredPin: '', enteredExp: '' }));
+      setPlotSelection((prev) => ({ ...prev, enteredPin: '' }));
       setSelectedPlotId(id);
       setSelectedY(yLevel);
       setShowNew(false);
@@ -512,13 +513,11 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
                 emrPerIon={emrPerIon}
                 selection={plotSelection}
                 onChange={setPlotSelection}
-                citizens={citizens}
                 bankAccounts={bankAccounts}
-                bankCards={bankCards}
                 allowCash={Boolean(operatorSession)}
                 allowMatVault={true}
                 requirePinInline={true}
-                title="Plot Claim Payment Method (Bank, Card, Someone Else, MAT, or Agent Cash)"
+                title="Plot Claim Payment Method (Bank Account, MAT Vault, or Agent Cash)"
               />
               {!operatorSession?.instantApproval && (
                 <PriorityTierPicker
@@ -740,7 +739,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
               </div>
 
               {/* Agent Access Code Unlock Banner for external CZ plot edits */}
-              {!readOnly && !scopedCitizenDocId && operatorSession?.type === 'agent' && selectedPlotAgentAccess.needsCode && (
+              {!readOnly && !scopedCitizenDocId && operatorSession?.type === 'agent' && selectedPlotAgentAccess.needsCode && selectedPlotOwner && (
                 <div
                   className={`rounded-lg border p-3 text-xs space-y-2 ${
                     selectedPlotAgentAccess.allowed
@@ -765,6 +764,65 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
                     autoComplete="off"
                     className="w-full px-3 py-1.5 font-mono text-xs uppercase bg-white border border-slate-300 rounded-md"
                   />
+                  <div className="border-t border-slate-200/80 pt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={editPermBusy}
+                      onClick={async () => {
+                        setEditPermBusy(true);
+                        try {
+                          await sendAgentAppCode(selectedPlotOwner);
+                        } finally {
+                          setEditPermBusy(false);
+                        }
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-blue-800 bg-white border border-blue-300 rounded-md hover:bg-blue-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      {bankRequests.some(
+                        (r) =>
+                          r.requestType === 'AgentAccess' &&
+                          r.citizenDocId === selectedPlotOwner.docId &&
+                          r.status === 'Pending' &&
+                          (r.madeByMark || '').toLowerCase() === operatorSession.officialMark.toLowerCase()
+                      )
+                        ? 'Resend App Code'
+                        : 'Send App Code'}
+                    </button>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={editAppCode}
+                      onChange={(e) => setEditAppCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6-digit App Code"
+                      autoComplete="off"
+                      className="w-36 px-2.5 py-1 font-mono text-xs bg-white border border-slate-300 rounded-md"
+                    />
+                    <button
+                      type="button"
+                      disabled={editPermBusy || !editAgentCode.trim() || editAppCode.trim().length !== 6}
+                      onClick={async () => {
+                        setEditPermBusy(true);
+                        try {
+                          const res = await unlockPermanentAgentAccess(
+                            selectedPlotOwner,
+                            editAgentCode,
+                            editAppCode
+                          );
+                          if (!res.ok) {
+                            notify(res.error || 'Could not unlock permanent access.', 'error');
+                          } else {
+                            setEditAppCode('');
+                          }
+                        } finally {
+                          setEditPermBusy(false);
+                        }
+                      }}
+                      className="px-3 py-1 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-40 cursor-pointer"
+                    >
+                      Unlock Permanent Access
+                    </button>
+                  </div>
                 </div>
               )}
 
