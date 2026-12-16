@@ -77,7 +77,11 @@ export function isFieldCheckerRank(rank?: string): boolean {
 }
 
 export function isBankBranchRank(rank?: string): boolean {
-  return rank === 'Bank Branch Teller' || rank === 'Bank Branch Manager';
+  return (
+    rank === 'Bank Branch Teller' ||
+    rank === 'Bank Deposit Checker' ||
+    rank === 'Bank Branch Manager'
+  );
 }
 
 function sanitizeFirestoreValue(val: unknown): unknown {
@@ -155,6 +159,32 @@ function resolveRoleForWorker(
       canApproveOfficialGov: false,
       canDeleteOrTransfer: false,
       instantApproval: true,
+    };
+  }
+  if (worker.rank === 'Bank Deposit Checker') {
+    const chkRole = allRoles.find((r) => r.id === 'role_bank_deposit_checker');
+    if (chkRole) {
+      return {
+        ...chkRole,
+        allowedCheckpointCodes:
+          worker.assignedCheckpointCode
+            ? [worker.assignedCheckpointCode]
+            : chkRole.allowedCheckpointCodes,
+      };
+    }
+    return {
+      id: `dynamic_bank_chk_${worker.assignedCheckpointCode || 'branch'}`,
+      code: `BANK-CHK-${worker.assignedCheckpointCode || 'BRANCH'}`,
+      name: worker.assignedCheckpointCode
+        ? `Bank Deposit Checker (${worker.assignedCheckpointCode})`
+        : 'Bank Deposit Checker',
+      allowedTools: ['bank'],
+      allowedCheckpointCodes: worker.assignedCheckpointCode ? [worker.assignedCheckpointCode] : [],
+      allowedLaneCodes: [],
+      canApproveGovWorker: false,
+      canApproveOfficialGov: false,
+      canDeleteOrTransfer: false,
+      instantApproval: false,
     };
   }
   if (isBankBranchRank(worker.rank)) {
@@ -311,6 +341,7 @@ export interface CivicContextValue {
   merchants: FinanceRecord[];
   quickPayCodes: FinanceRecord[];
   paymentRequests: FinanceRecord[];
+  depositChecks: FinanceRecord[];
   taxBills: FinanceRecord[];
   scanLogs: FinanceRecord[];
 
@@ -2036,6 +2067,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const merchants = finance.filter((f) => f.kind === 'merchant');
   const quickPayCodes = finance.filter((f) => f.kind === 'quick_pay');
   const paymentRequests = finance.filter((f) => f.kind === 'payment_request');
+  const depositChecks = finance.filter((f) => f.kind === 'deposit_check');
   const taxBills = finance.filter((f) => f.kind === 'tax');
   const scanLogs = finance.filter((f) => f.kind === 'scan');
 
@@ -2096,6 +2128,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         merchants,
         quickPayCodes,
         paymentRequests,
+        depositChecks,
         taxBills,
         scanLogs,
         seedStarterWorld,

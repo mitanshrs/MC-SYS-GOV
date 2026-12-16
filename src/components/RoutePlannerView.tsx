@@ -50,6 +50,7 @@ export function RoutePlannerView({
     paymentRequests,
     operatorSession,
     upsertDoc,
+    removeDoc,
     notify,
   } = useCivic();
 
@@ -62,12 +63,16 @@ export function RoutePlannerView({
   const [agentAuthorized, setAgentAuthorized] = useState(true);
   const [selectedLaneCode, setSelectedLaneCode] = useState('STD');
   const [allowDigging, setAllowDigging] = useState(false);
+  const [chargeBypassedOverride, setChargeBypassedOverride] = useState<boolean | undefined>(
+    undefined
+  );
   const [payCurrency, setPayCurrency] = useState<'EMR' | 'MAT'>('EMR');
   const [paymentSelection, setPaymentSelection] = useState<FlexibleChargeSelection>({
     mode: operatorSession?.type === 'agent' ? 'cash' : 'own_bank',
   });
   const [priorityTier, setPriorityTier] = useState<PriorityTierChoice>('Standard');
   const [customPriorityIon, setCustomPriorityIon] = useState('100');
+  const [issueAsEmergencyHold, setIssueAsEmergencyHold] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const activeCzId = scopedCitizenDocId || citizenDocId;
@@ -100,10 +105,16 @@ export function RoutePlannerView({
         highways,
         selectedCitizen,
         selectedLaneCode,
-        territories
+        territories,
+        chargeBypassedOverride !== undefined
+          ? { chargeBypassedCheckpoints: chargeBypassedOverride }
+          : undefined
       ),
-    [originArea, destArea, highways, selectedCitizen, selectedLaneCode, territories]
+    [originArea, destArea, highways, selectedCitizen, selectedLaneCode, territories, chargeBypassedOverride]
   );
+
+  const effectiveChargeBypassed =
+    chargeBypassedOverride ?? highwayRoute.bypassChargeEnabledByDefault;
 
   const isRootCitySpecialDest = isSpecialRootCityCitizen(
     destArea,
@@ -209,6 +220,7 @@ export function RoutePlannerView({
         const res = await executeFlexibleDebit({
           plan: planResult,
           upsertDoc,
+          removeDoc,
           txPrefix: totalIon > 0 ? 'UP' : 'PR',
           txType: totalIon > 0 ? 'PassPurchase' : 'PriorityFee',
           counterparty: `Federal Transit (${docId})`,
@@ -254,12 +266,18 @@ export function RoutePlannerView({
           routeStops: isTrain ? trainRoute.visitedAreas : highwayRoute.visitedAreas,
           coveredCheckpointCodes: isTrain
             ? []
-            : highwayRoute.checkpoints.map((c) => c.code),
+            : Array.from(
+                new Set([
+                  ...highwayRoute.checkpoints.map((c) => c.code),
+                  ...highwayRoute.bypassedCheckpointCodes,
+                ])
+              ),
           homeCityExemptCheckpoints: isTrain ? [] : highwayRoute.homeCityExemptCheckpoints,
           coveredLineIds: isTrain ? trainRoute.coveredLineIds : [],
           priceIon: totalIon,
           paidCurrency: paidCurrencyLabel,
           status: isInstant ? 'Active' : 'Pending',
+          readyForUse: !issueAsEmergencyHold,
           madeByMark,
           approvedByMark,
           approvalStatus,
@@ -348,7 +366,10 @@ export function RoutePlannerView({
             <label className="block text-xs font-medium text-slate-700 mb-1.5">From Area</label>
             <select
               value={originArea}
-              onChange={(e) => setOriginArea(e.target.value)}
+              onChange={(e) => {
+                setOriginArea(e.target.value);
+                setChargeBypassedOverride(undefined);
+              }}
               className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
             >
               {areas.map((a) => (
@@ -363,7 +384,10 @@ export function RoutePlannerView({
             <label className="block text-xs font-medium text-slate-700 mb-1.5">To Destination Area</label>
             <select
               value={destArea}
-              onChange={(e) => setDestArea(e.target.value)}
+              onChange={(e) => {
+                setDestArea(e.target.value);
+                setChargeBypassedOverride(undefined);
+              }}
               className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
             >
               {areas.map((a) => (
@@ -450,6 +474,18 @@ export function RoutePlannerView({
                 onChangeCustomIon={setCustomPriorityIon}
               />
             )}
+
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={issueAsEmergencyHold}
+                onChange={(e) => setIssueAsEmergencyHold(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              <span>
+                Save as <strong>Emergency Pass (&quot;Not To Be Used&quot;)</strong> initially — prevents accidental scanning until switched to &quot;In Use&quot;
+              </span>
+            </label>
           </div>
         )}
       </div>
@@ -654,16 +690,35 @@ export function RoutePlannerView({
                 )}
 
                 {highwayRoute.bypassedCheckpointCodes.length > 0 && (
-                  <div className="flex items-start gap-2.5 text-xs text-blue-900 bg-blue-50 border border-blue-200 rounded-lg p-3">
-                    <Footprints className="w-4 h-4 shrink-0 mt-0.5 text-blue-700" />
-                    <div>
-                      <strong>Trunk Bypass Applied (Origin {originArea}):</strong> Travelers starting from{' '}
-                      <span className="font-mono font-semibold">{originArea}</span> bypass gate(s){' '}
-                      <span className="font-mono font-semibold">
-                        {highwayRoute.bypassedCheckpointCodes.join(', ')}
-                      </span>
-                      .
+                  <div className="text-xs text-indigo-950 bg-indigo-50/80 border border-indigo-200 rounded-lg p-3 space-y-2">
+                    <div className="flex items-start gap-2.5">
+                      <Footprints className="w-4 h-4 shrink-0 mt-0.5 text-indigo-700" />
+                      <div>
+                        <strong>Trunk Bypass Detected (Origin {originArea}):</strong> Travelers starting from{' '}
+                        <span className="font-mono font-semibold">{originArea}</span> bypass entering gate(s){' '}
+                        <span className="font-mono font-semibold">
+                          {highwayRoute.bypassedCheckpointCodes.join(', ')}
+                        </span>{' '}
+                        on the highway, and those checkpoint(s) are automatically logged as{' '}
+                        <strong>Claim</strong> when this pass is used.
+                      </div>
                     </div>
+                    <label className="inline-flex items-center gap-2 font-medium text-indigo-900 cursor-pointer pl-6">
+                      <input
+                        type="checkbox"
+                        checked={effectiveChargeBypassed}
+                        onChange={(e) => setChargeBypassedOverride(e.target.checked)}
+                        className="rounded border-indigo-400"
+                      />
+                      <span>
+                        Charge bypassed checkpoint toll even if bypassed (still using highway){' '}
+                        <span className="font-mono">
+                          {effectiveChargeBypassed
+                            ? `(+${highwayRoute.bypassChargedTotalIon} ION)`
+                            : '(0 ION waived)'}
+                        </span>
+                      </span>
+                    </label>
                   </div>
                 )}
 
@@ -677,10 +732,12 @@ export function RoutePlannerView({
                 <ol className="space-y-2.5">
                   {highwayRoute.segments.map((seg) => (
                     <li
-                      key={seg.checkpoint.code}
+                      key={`${seg.checkpoint.code}_${seg.isOffPathBypassClaim ? 'bp' : 'dir'}`}
                       className={`text-xs border rounded-lg p-3 flex items-center justify-between gap-3 ${
                         seg.isFreeConnector || seg.homeCityExempt
                           ? 'border-emerald-200 bg-emerald-50/40'
+                          : seg.bypassCharged
+                          ? 'border-indigo-200 bg-indigo-50/40'
                           : seg.gateStatus === 'OffOpen'
                           ? 'border-amber-200 bg-amber-50/40'
                           : 'border-slate-200'
@@ -702,8 +759,16 @@ export function RoutePlannerView({
                             </span>
                           )}
                           {seg.bypassedForOrigin && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-100 text-blue-900 border border-blue-300">
-                              BYPASSED (0 ION)
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                                seg.bypassCharged
+                                  ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
+                                  : 'bg-blue-100 text-blue-900 border-blue-300'
+                              }`}
+                            >
+                              {seg.bypassCharged
+                                ? `BYPASSED · CHARGED (${seg.effectivePriceIon} ION)`
+                                : 'BYPASSED · WAIVED (0 ION)'}
                             </span>
                           )}
                         </div>
@@ -715,6 +780,8 @@ export function RoutePlannerView({
                             ·{' '}
                             {seg.isFreeConnector
                               ? 'Free Open Connector'
+                              : seg.isOffPathBypassClaim
+                              ? 'Highway Use Claim'
                               : highwayRoute.selectedLane.name}
                           </span>
                         </p>
@@ -722,6 +789,17 @@ export function RoutePlannerView({
                           <p className="text-[11px] text-amber-800 mt-0.5">
                             Gates open — being on highway assumes ticket
                             {seg.assumedTicketFrom ? ` (${seg.assumedTicketFrom})` : ''}; log entry in Open-Gate Check-In.
+                          </p>
+                        )}
+                        {seg.bypassedForOrigin && (
+                          <p className="text-[11px] text-indigo-800 mt-0.5">
+                            {seg.bypassCharged
+                              ? seg.isOffPathBypassClaim
+                                ? 'Gate bypassed from origin, highway use toll applied — logged as Claim when pass is used.'
+                                : 'Gate bypassed for origin — highway use toll still applied.'
+                              : seg.isOffPathBypassClaim
+                              ? 'Gate bypassed on highway (toll waived) — still logged as Claim when pass is used.'
+                              : 'Gate bypassed for origin (toll waived, 0 ION).'}
                           </p>
                         )}
                         {seg.isFreeConnector && (
@@ -758,7 +836,11 @@ export function RoutePlannerView({
           {highwayRoute.found && (
             <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-4">
               <span className="text-xs text-slate-500 font-mono">
-                {highwayRoute.checkpoints.length} checkpoint(s) · {highwayRoute.selectedLane.code}
+                {highwayRoute.checkpoints.length} gate(s)
+                {highwayRoute.bypassedCheckpointCodes.length > 0
+                  ? ` + ${highwayRoute.bypassedCheckpointCodes.length} bypass claim(s)`
+                  : ''}{' '}
+                · {highwayRoute.selectedLane.code}
               </span>
               {readOnly ? (
                 <span className="text-xs text-slate-500">

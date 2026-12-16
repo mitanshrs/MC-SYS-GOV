@@ -2,10 +2,10 @@ import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   CreditCard,
+  Hash,
   Landmark,
   Lock,
   Nfc,
-  QrCode,
   Sparkles,
   Wallet,
 } from 'lucide-react';
@@ -18,8 +18,8 @@ import {
   PriorityTierChoice,
 } from '../lib/flexiblePayment';
 import {
+  generateAvailablePaymentNumber,
   generateDocId,
-  generatePaymentNumber,
   ionToEmr,
 } from '../lib/currency';
 import { getCardLimits, isQuickPayNetworkEligible } from '../lib/bankLimits';
@@ -76,6 +76,7 @@ export function FlexiblePaymentSelector({
     shops,
     operatorSession,
     upsertDoc,
+    removeDoc,
     notify,
   } = useCivic();
 
@@ -280,7 +281,9 @@ export function FlexiblePaymentSelector({
       return;
     }
 
-    const paymentNumber = generatePaymentNumber();
+    const paymentNumber = generateAvailablePaymentNumber(
+      paymentRequests.map((p) => p.paymentNumber || '')
+    );
     const docId = `PN-${paymentNumber}`;
     const recordId = `pn_${paymentNumber}_${Date.now()}`;
     const actorMark = operatorSession?.officialMark || activeShop?.officialMark || 'GOV-POS';
@@ -385,9 +388,9 @@ export function FlexiblePaymentSelector({
     if (pnBusy || req.status !== 'Pending') return;
     setPnBusy(true);
     try {
-      await upsertDoc('finance', req.id, { status: 'Cancelled' });
+      await removeDoc('finance', req.id);
       onChange({ ...selection, paymentRequestDocId: '' });
-      notify(`Cancelled Payment # ${formatPaymentNumberDisplay(req.paymentNumber || req.docId)}.`, 'info');
+      notify(`Cancelled and freed Payment # ${formatPaymentNumberDisplay(req.paymentNumber || req.docId)}.`, 'info');
     } finally {
       setPnBusy(false);
     }
@@ -403,7 +406,7 @@ export function FlexiblePaymentSelector({
       ? [
           { mode: 'quick_pay' as const, label: 'Quick Pay', icon: Nfc },
           { mode: 'charge_card' as const, label: 'Charge Card', icon: CreditCard },
-          { mode: 'payment_number' as const, label: 'Pay # / QR', icon: QrCode },
+          { mode: 'payment_number' as const, label: 'Pay #', icon: Hash },
         ]
       : []),
     { mode: 'own_bank', label: 'Bank Account', icon: Landmark },
@@ -692,13 +695,13 @@ export function FlexiblePaymentSelector({
         </div>
       )}
 
-      {/* Mode 4: Payment Number / Dynamic UPI QR (-> Gov Treasury) */}
+      {/* Mode 4: Payment Number (-> Gov Treasury) */}
       {effectiveMode === 'payment_number' && (
         <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
-              <QrCode className="w-4 h-4 text-emerald-700" />
-              <span>Checkout Payment Number &amp; Dynamic UPI QR (→ Government Treasury)</span>
+              <Hash className="w-4 h-4 text-emerald-700" />
+              <span>Checkout Payment Number (→ Government Treasury)</span>
             </p>
             <span className="text-[11px] font-mono text-emerald-700">
               {agentUpiHandle}
@@ -745,11 +748,11 @@ export function FlexiblePaymentSelector({
               onClick={() => void handleGenerateCheckoutPn()}
               className="min-h-[38px] px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
             >
-              <QrCode className="w-3.5 h-3.5" />
+              <Hash className="w-3.5 h-3.5" />
               <span>
                 {pnBusy
                   ? 'Creating...'
-                  : `Generate Payment # & QR (${amountEmr.toLocaleString()} EMR)`}
+                  : `Generate Payment # (${amountEmr.toLocaleString()} EMR)`}
               </span>
             </button>
             {matchedPaymentRequest?.status === 'Paid' && (

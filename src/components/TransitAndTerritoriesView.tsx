@@ -92,6 +92,7 @@ export function TransitAndTerritoriesView() {
     priceIon: string;
     gateStatus: CheckpointGateStatus;
     bypassFromOriginsRaw: string;
+    chargeWhenBypassed: boolean;
     assumedTicketFrom: string;
   } | null>(null);
 
@@ -103,6 +104,7 @@ export function TransitAndTerritoriesView() {
   const [newCpPrice, setNewCpPrice] = useState(0);
   const [newCpGateStatus, setNewCpGateStatus] = useState<CheckpointGateStatus>('OffOpen');
   const [newCpBypassRaw, setNewCpBypassRaw] = useState('');
+  const [newCpChargeWhenBypassed, setNewCpChargeWhenBypassed] = useState(true);
   const [newCpAssumedFrom, setNewCpAssumedFrom] = useState('MC-03-01');
   const [newCpAddReverse, setNewCpAddReverse] = useState(true);
 
@@ -410,6 +412,7 @@ export function TransitAndTerritoriesView() {
             segmentPriceIon: nextPriceIon,
             gateStatus: editingCp.gateStatus,
             bypassFromOrigins: bypassList,
+            chargeWhenBypassed: editingCp.chargeWhenBypassed,
             assumedTicketFrom: assumedFrom || undefined,
           }
         : c
@@ -465,7 +468,12 @@ export function TransitAndTerritoriesView() {
         segmentPriceIon: priceIon,
         vipLaneEnabled: newCpGateStatus !== 'FreeOpen',
         gateStatus: newCpGateStatus,
-        ...(bypassList.length > 0 ? { bypassFromOrigins: bypassList } : {}),
+        ...(bypassList.length > 0
+          ? {
+              bypassFromOrigins: bypassList,
+              chargeWhenBypassed: newCpChargeWhenBypassed,
+            }
+          : {}),
         ...(assumed ? { assumedTicketFrom: assumed } : {}),
       },
     ];
@@ -485,7 +493,12 @@ export function TransitAndTerritoriesView() {
         segmentPriceIon: priceIon,
         vipLaneEnabled: newCpGateStatus !== 'FreeOpen',
         gateStatus: newCpGateStatus,
-        ...(bypassList.length > 0 ? { bypassFromOrigins: bypassList } : {}),
+        ...(bypassList.length > 0
+          ? {
+              bypassFromOrigins: bypassList,
+              chargeWhenBypassed: newCpChargeWhenBypassed,
+            }
+          : {}),
       });
     }
 
@@ -1148,6 +1161,15 @@ export function TransitAndTerritoriesView() {
                     />
                     <span>Also add reverse direction link</span>
                   </label>
+                  <label className="sm:col-span-4 inline-flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newCpChargeWhenBypassed}
+                      onChange={(e) => setNewCpChargeWhenBypassed(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <span>Charge toll even when bypassed (highway use fee &amp; Claim log)</span>
+                  </label>
                 </form>
               )}
 
@@ -1197,7 +1219,18 @@ export function TransitAndTerritoriesView() {
                           </p>
                           {cp.bypassFromOrigins && cp.bypassFromOrigins.length > 0 && (
                             <p className="text-[11px] font-mono text-slate-600">
-                              Skips traffic from: {cp.bypassFromOrigins.join(', ')}
+                              Skips traffic from: {cp.bypassFromOrigins.join(', ')} ·{' '}
+                              <span
+                                className={
+                                  cp.chargeWhenBypassed === false
+                                    ? 'text-blue-700 font-semibold'
+                                    : 'text-indigo-700 font-semibold'
+                                }
+                              >
+                                {cp.chargeWhenBypassed === false
+                                  ? 'Bypass Free (0 ION)'
+                                  : 'Bypass Toll Charged'}
+                              </span>
                             </p>
                           )}
                           {gateStatus === 'OffOpen' && cp.assumedTicketFrom && (
@@ -1225,6 +1258,7 @@ export function TransitAndTerritoriesView() {
                                     priceIon: String(cp.segmentPriceIon),
                                     gateStatus,
                                     bypassFromOriginsRaw: (cp.bypassFromOrigins || []).join(', '),
+                                    chargeWhenBypassed: cp.chargeWhenBypassed ?? true,
                                     assumedTicketFrom: cp.assumedTicketFrom || '',
                                   })
                                 }
@@ -1316,6 +1350,21 @@ export function TransitAndTerritoriesView() {
                               className="w-full px-2 py-1 text-[11px] font-mono uppercase bg-white border border-slate-300 rounded"
                             />
                           </div>
+
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer pt-0.5">
+                            <input
+                              type="checkbox"
+                              checked={editingCp.chargeWhenBypassed}
+                              onChange={(e) =>
+                                setEditingCp({
+                                  ...editingCp,
+                                  chargeWhenBypassed: e.target.checked,
+                                })
+                              }
+                              className="rounded border-slate-300"
+                            />
+                            <span>Charge toll even when bypassed (highway use)</span>
+                          </label>
 
                           {editingCp.gateStatus === 'OffOpen' && (
                             <div>

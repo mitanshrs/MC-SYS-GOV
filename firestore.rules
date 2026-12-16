@@ -226,7 +226,7 @@ service cloud.firestore {
 
     function isValidTransitPass(data) {
       return data.keys().hasAll(['kind', 'docId', 'citizenDocId', 'citizenUsername', 'mode', 'includesIntercity', 'priceIon', 'paidCurrency', 'status', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['kind', 'docId', 'citizenDocId', 'citizenUsername', 'mode', 'includesIntercity', 'tier', 'laneCode', 'laneName', 'laneSurchargeIon', 'originAreaCode', 'destinationAreaCode', 'routeStops', 'coveredCheckpointCodes', 'homeCityExemptCheckpoints', 'coveredLineIds', 'priceIon', 'paidCurrency', 'status', 'declineReason', 'creditLimitIon', 'trips', 'ticketsPerCycle', 'cadence', 'scheduleDay', 'durationMonths', 'totalTickets', 'ticketsUsed', 'durationDiscountPct', 'scheduleDiscountPct', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['kind', 'docId', 'citizenDocId', 'citizenUsername', 'mode', 'includesIntercity', 'tier', 'laneCode', 'laneName', 'laneSurchargeIon', 'originAreaCode', 'destinationAreaCode', 'routeStops', 'coveredCheckpointCodes', 'homeCityExemptCheckpoints', 'coveredLineIds', 'priceIon', 'paidCurrency', 'status', 'readyForUse', 'declineReason', 'creditLimitIon', 'trips', 'ticketsPerCycle', 'cadence', 'scheduleDay', 'durationMonths', 'totalTickets', 'ticketsUsed', 'durationDiscountPct', 'scheduleDiscountPct', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
         && data.kind in ['prepaid', 'postpaid', 'membership']
         && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
         && data.citizenDocId is string && data.citizenDocId.size() >= 3 && data.citizenDocId.size() <= 40
@@ -245,7 +245,8 @@ service cloud.firestore {
         && isValidBoundedList(data, 'coveredLineIds', 40)
         && data.priceIon is number && data.priceIon >= 0
         && data.paidCurrency in ['MAT', 'EMR', 'POSTPAID']
-        && data.status in ['Pending', 'Active', 'Expired', 'Revoked', 'Declined', 'Suspended']
+        && data.status in ['Pending', 'Active', 'Used', 'Expired', 'Revoked', 'Declined', 'Suspended']
+        && isValidOptionalBool(data, 'readyForUse')
         && isValidOptionalString(data, 'declineReason', 240)
         && isValidOptionalNumber(data, 'creditLimitIon')
         && isValidBoundedList(data, 'trips', 120)
@@ -609,7 +610,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'paidByName', 80)
         && isValidOptionalString(data, 'paidByBankDocId', 40)
         && isValidOptionalString(data, 'paidByCardLast4', 8)
-        && isValidOptionalString(data, 'paidMethod', 40)
+        && isValidOptionalString(data, 'paidMethod', 80)
         && isValidOptionalString(data, 'paidTxId', 40)
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'madeByMark', 80)
@@ -628,6 +629,54 @@ service cloud.firestore {
         && isValidPaymentRequestFields(data);
     }
 
+    function isValidDepositCheckFields(data) {
+      return isValidOptionalString(data, 'citizenDocId', 40)
+        && isValidOptionalString(data, 'bankAccountId', 128)
+        && isValidOptionalString(data, 'bankDocId', 40)
+        && isValidOptionalString(data, 'branchCode', 32)
+        && isValidOptionalString(data, 'branchName', 120)
+        && isValidOptionalString(data, 'depositTxId', 40)
+        && isValidOptionalString(data, 'chestStatus', 24)
+        && isValidOptionalString(data, 'verificationStatus', 32)
+        && isValidOptionalString(data, 'depositAssetType', 12)
+        && isValidOptionalNumber(data, 'expectedEmr')
+        && isValidOptionalNumber(data, 'expectedMatIon')
+        && isValidOptionalNumber(data, 'creditedEmr')
+        && isValidOptionalNumber(data, 'creditedMatIon')
+        && isValidOptionalBool(data, 'conversionApplied')
+        && isValidOptionalNumber(data, 'conversionFeePct')
+        && isValidOptionalNumber(data, 'conversionFeeEmr')
+        && isValidOptionalNumber(data, 'stacksUsed')
+        && isValidOptionalBool(data, 'boxUsed')
+        && isValidOptionalString(data, 'expectedCountsSummary', 320)
+        && isValidOptionalString(data, 'counted1Summary', 320)
+        && isValidOptionalString(data, 'counted2Summary', 320)
+        && isValidOptionalNumber(data, 'mismatchAttempts')
+        && isValidOptionalString(data, 'reversalTxId', 40)
+        && isValidOptionalString(data, 'depositorCheckStatus', 24)
+        && isValidOptionalString(data, 'depositorResponse', 320)
+        && isValidOptionalString(data, 'tellerCheckStatus', 24)
+        && isValidOptionalString(data, 'tellerResponse', 320)
+        && isValidOptionalString(data, 'status', 40)
+        && isValidOptionalString(data, 'madeByMark', 80)
+        && isValidOptionalString(data, 'approvedByMark', 80)
+        && isValidOptionalString(data, 'approvalStatus', 40);
+    }
+
+    function isValidDepositCheckRecord(data) {
+      return data.keys().hasOnly([
+          'kind', 'docId', 'citizenDocId', 'bankAccountId', 'bankDocId', 'branchCode', 'branchName',
+          'depositTxId', 'chestStatus', 'verificationStatus', 'depositAssetType',
+          'expectedEmr', 'expectedMatIon', 'creditedEmr', 'creditedMatIon',
+          'conversionApplied', 'conversionFeePct', 'conversionFeeEmr',
+          'stacksUsed', 'boxUsed', 'expectedCountsSummary', 'counted1Summary', 'counted2Summary',
+          'mismatchAttempts', 'reversalTxId', 'depositorCheckStatus', 'depositorResponse',
+          'tellerCheckStatus', 'tellerResponse', 'status', 'madeByMark', 'approvedByMark',
+          'approvalStatus', 'createdAt', 'updatedAt'
+        ])
+        && isValidDepositCheckFields(data);
+    }
+
     function isValidFinanceRecord(data) {
       return data.keys().hasAll(['kind', 'docId', 'createdAt', 'updatedAt'])
         && data.docId is string && data.docId.size() >= 2 && data.docId.size() <= 40
@@ -642,6 +691,7 @@ service cloud.firestore {
           (data.kind == 'merchant' && isValidMerchantRecord(data)) ||
           (data.kind == 'quick_pay' && isValidQuickPayRecord(data)) ||
           (data.kind == 'payment_request' && isValidPaymentRequestRecord(data)) ||
+          (data.kind == 'deposit_check' && isValidDepositCheckRecord(data)) ||
           (data.kind == 'tax' && isValidTaxRecord(data)) ||
           (data.kind == 'scan' && isValidScanRecord(data))
         );
@@ -653,10 +703,11 @@ service cloud.firestore {
         && data.docId is string && data.docId.size() >= 2 && data.docId.size() <= 40
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
-        && data.kind in ['bank', 'branch', 'card', 'bank_request', 'bank_alert', 'merchant', 'quick_pay', 'payment_request', 'tax', 'scan']
+        && data.kind in ['bank', 'branch', 'card', 'bank_request', 'bank_alert', 'merchant', 'quick_pay', 'payment_request', 'deposit_check', 'tax', 'scan']
         && (
           (data.kind == 'quick_pay' && isValidQuickPayFields(data)) ||
           (data.kind == 'payment_request' && isValidPaymentRequestFields(data)) ||
+          (data.kind == 'deposit_check' && isValidDepositCheckFields(data)) ||
           (data.kind == 'card'
             && isValidOptionalString(data, 'citizenDocId', 40)
             && isValidOptionalBool(data, 'quickPayEnabled')
@@ -908,7 +959,7 @@ service cloud.firestore {
           && incoming().kind == existing().kind
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'declineReason', 'creditLimitIon', 'trips', 'ticketsUsed', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'readyForUse', 'declineReason', 'creditLimitIon', 'trips', 'ticketsUsed', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(passId) && (isRegistryMember(registryId) || isAdmin());
       }
@@ -992,6 +1043,12 @@ service cloud.firestore {
             'cardId', 'cardLast4', 'cardNetwork', 'quickPayCode', 'codeType',
             'maxAmountEmr', 'usesCount', 'lastUsedAt', 'lastMerchantName',
             'paidByCitizenDocId', 'paidByName', 'paidByBankDocId', 'paidByCardLast4', 'paidMethod', 'paidTxId',
+            'depositTxId', 'chestStatus', 'verificationStatus', 'depositAssetType',
+            'expectedEmr', 'expectedMatIon', 'creditedEmr', 'creditedMatIon',
+            'conversionApplied', 'conversionFeePct', 'conversionFeeEmr',
+            'stacksUsed', 'boxUsed', 'expectedCountsSummary', 'counted1Summary', 'counted2Summary',
+            'mismatchAttempts', 'reversalTxId', 'depositorCheckStatus', 'depositorResponse',
+            'tellerCheckStatus', 'tellerResponse',
             'disputedTxId', 'disputedAmountEmr', 'disputeSourceType', 'fraudProof',
             'merchantId', 'merchantDocId', 'merchantName',
             'status', 'paidCurrency', 'amountIon', 'reason', 'read',

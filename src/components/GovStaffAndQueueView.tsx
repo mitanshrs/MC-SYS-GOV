@@ -896,31 +896,56 @@ export function GovStaffAndQueueView() {
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {!editingRoleId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const firstBr = branches[0]?.branchCode || branches[0]?.docId || '';
-                      setRoleCode(firstBr || 'BANK-BRANCH');
-                      setRoleName(
-                        firstBr ? `Bank Branch Teller (${firstBr})` : 'Bank Branch Teller'
-                      );
-                      setRoleDesc(
-                        firstBr
-                          ? `In-branch deposits (DP-), withdrawals (WD-), currency exchange, and multi-account setup locked to ${firstBr}.`
-                          : 'Bank branch teller handling in-branch deposits, withdrawals, exchange, and accounts.'
-                      );
-                      setRoleTools(['bank']);
-                      setRoleCheckpoints(firstBr ? [firstBr] : []);
-                      setRoleLanes([]);
-                      setRoleApproveGov(false);
-                      setRoleApproveOfficial(false);
-                      setRoleCanDelete(false);
-                      setRoleInstant(false);
-                    }}
-                    className="px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
-                  >
-                    Preset: Bank Branch Role
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const firstBr = branches[0]?.branchCode || branches[0]?.docId || '';
+                        setRoleCode(firstBr || 'BANK-BRANCH');
+                        setRoleName(
+                          firstBr ? `Bank Branch Teller (${firstBr})` : 'Bank Branch Teller'
+                        );
+                        setRoleDesc(
+                          firstBr
+                            ? `In-branch deposits (DP-), withdrawals (WD-), currency exchange, and multi-account setup locked to ${firstBr}.`
+                            : 'Bank branch teller handling in-branch deposits, withdrawals, exchange, and accounts.'
+                        );
+                        setRoleTools(['bank']);
+                        setRoleCheckpoints(firstBr ? [firstBr] : []);
+                        setRoleLanes([]);
+                        setRoleApproveGov(false);
+                        setRoleApproveOfficial(false);
+                        setRoleCanDelete(false);
+                        setRoleInstant(false);
+                      }}
+                      className="px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
+                    >
+                      Preset: Bank Branch Role
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const firstBr = branches[0]?.branchCode || branches[0]?.docId || '';
+                        setRoleCode(firstBr ? `CHK-${firstBr}` : 'BANK-CHECKER');
+                        setRoleName(
+                          firstBr ? `Bank Deposit Checker (${firstBr})` : 'Bank Deposit Checker'
+                        );
+                        setRoleDesc(
+                          'Blind-verifies tagged/boxed deposits staged in branch chests before releasing into the Money Safe and triggers rechecks/reversals on mismatches.'
+                        );
+                        setRoleTools(['bank']);
+                        setRoleCheckpoints(firstBr ? [firstBr] : []);
+                        setRoleLanes([]);
+                        setRoleApproveGov(false);
+                        setRoleApproveOfficial(false);
+                        setRoleCanDelete(false);
+                        setRoleInstant(false);
+                      }}
+                      className="px-2.5 py-1 text-xs font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 cursor-pointer"
+                    >
+                      Preset: Bank Deposit Checker
+                    </button>
+                  </>
                 )}
                 {hasStoredRoles && !roles.some((r) => r.id === 'role_bank_branch') && (
                   <button
@@ -949,6 +974,35 @@ export function GovStaffAndQueueView() {
                     className="px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 cursor-pointer"
                   >
                     + Quick-Add Bank Branch Role
+                  </button>
+                )}
+                {hasStoredRoles && !roles.some((r) => r.id === 'role_bank_deposit_checker') && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await upsertDoc(
+                        'roles',
+                        'role_bank_deposit_checker',
+                        {
+                          code: 'BANK-CHECKER',
+                          name: 'Bank Deposit Checker',
+                          description:
+                            'Verifies tagged/boxed deposits staged in branch chests before releasing to the Money Safe, triggers rechecks on mismatches, and conducts mismatch audits.',
+                          allowedTools: ['bank'],
+                          allowedCheckpointCodes: [],
+                          allowedLaneCodes: [],
+                          canApproveGovWorker: false,
+                          canApproveOfficialGov: false,
+                          canDeleteOrTransfer: false,
+                          instantApproval: false,
+                        },
+                        true
+                      );
+                      notify('Added Bank Deposit Checker role', 'success');
+                    }}
+                    className="px-2.5 py-1 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 cursor-pointer"
+                  >
+                    + Quick-Add Deposit Checker Role
                   </button>
                 )}
                 {editingRoleId && (
@@ -1353,6 +1407,14 @@ export function GovStaffAndQueueView() {
                           );
                         if (bankRole) setWrkRoleId(bankRole.id);
                         setWrkCheckpoint(branches[0]?.branchCode || branches[0]?.docId || '');
+                      } else if (nextRank === 'Bank Deposit Checker') {
+                        const chkRole =
+                          roles.find((r) => r.id === 'role_bank_deposit_checker') ||
+                          roles.find(
+                            (r) => r.allowedTools.length === 1 && r.allowedTools[0] === 'bank'
+                          );
+                        if (chkRole) setWrkRoleId(chkRole.id);
+                        setWrkCheckpoint(branches[0]?.branchCode || branches[0]?.docId || '');
                       } else if (nextRank === 'Bank Branch Manager') {
                         const mgrRole =
                           roles.find((r) => r.id === 'role_bank_manager') ||
@@ -1373,6 +1435,7 @@ export function GovStaffAndQueueView() {
                     <option value="Station Checker">Station Ticket Checker (WRK-...)</option>
                     <option value="City Entry Checker">City Entry Checker (WRK-...)</option>
                     <option value="Bank Branch Teller">Bank Branch Teller (WRK-...)</option>
+                    <option value="Bank Deposit Checker">Bank Deposit Checker (WRK-...)</option>
                     <option value="Bank Branch Manager">Bank Branch Manager (WRK-...)</option>
                     <option value="Doc Office Worker">Doc Office Worker (...-GOV-...)</option>
                     <option value="Official Gov">Official Gov Director (...-GOV-...)</option>
@@ -1433,7 +1496,13 @@ export function GovStaffAndQueueView() {
                     required
                     value={wrkName}
                     onChange={(e) => setWrkName(e.target.value)}
-                    placeholder={wrkRank === 'Bank Branch Teller' ? 'Teller Mina' : 'Officer Nora'}
+                    placeholder={
+                      wrkRank === 'Bank Branch Teller'
+                        ? 'Teller Mina'
+                        : wrkRank === 'Bank Deposit Checker'
+                        ? 'Checker Kiran'
+                        : 'Officer Nora'
+                    }
                     className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -1444,7 +1513,13 @@ export function GovStaffAndQueueView() {
                     required
                     value={wrkUsername}
                     onChange={(e) => setWrkUsername(e.target.value)}
-                    placeholder={wrkRank === 'Bank Branch Teller' ? 'TellerMina' : 'CityGate28'}
+                    placeholder={
+                      wrkRank === 'Bank Branch Teller'
+                        ? 'TellerMina'
+                        : wrkRank === 'Bank Deposit Checker'
+                        ? 'CheckerKiran'
+                        : 'CityGate28'
+                    }
                     className="w-full px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -1494,7 +1569,7 @@ export function GovStaffAndQueueView() {
                 </div>
                 <div>
                   <label className="block text-[11px] text-slate-600 mb-1">
-                    {wrkRank === 'Bank Branch Teller'
+                    {wrkRank === 'Bank Branch Teller' || wrkRank === 'Bank Deposit Checker'
                       ? 'Assigned Bank Branch'
                       : wrkRank === 'Station Checker'
                       ? 'Assigned Station'

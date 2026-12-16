@@ -419,13 +419,13 @@ export function validateFlexiblePaymentPlan(params: {
       amountIon,
       payerCitizen: subjectCitizen,
       payerLabel: `${subjectCitizen.username} (Payment #)`,
-      methodLabel: 'Payment Number / Dynamic UPI QR',
+      methodLabel: 'Payment Number / UPI Request',
       needsVerification: false,
       verificationMode: 'none',
     });
 
     if (!allowAgentPos) {
-      return failPn('POS Payment Number & Dynamic UPI QR checkout is only available to Agents & Government operators.');
+      return failPn('POS Payment Number checkout is only available to Agents & Government operators.');
     }
 
     const query = (selection.paymentRequestDocId || '').trim();
@@ -443,7 +443,7 @@ export function validateFlexiblePaymentPlan(params: {
 
     if (!pr) {
       return failPn(
-        'Generate a Checkout Payment Number & Dynamic UPI QR (or enter an existing Paid Payment Number) first.'
+        'Generate a Checkout Payment Number (or enter an existing Paid Payment Number) first.'
       );
     }
 
@@ -451,7 +451,7 @@ export function validateFlexiblePaymentPlan(params: {
       return failPn(
         `Payment # ${pr.paymentNumber || pr.docId} is ${pr.status}. Wait for the customer to pay ${
           (pr.amountEmr ?? amountEmr).toLocaleString()
-        } EMR in Civic Bank Pay → Pay # / QR.`
+        } EMR in Civic Bank Pay → Pay #.`
       );
     }
 
@@ -689,6 +689,7 @@ export async function executeFlexibleDebit(params: {
     data: Record<string, unknown>,
     isCreate?: boolean
   ) => Promise<void>;
+  removeDoc?: (subcollection: string, id: string) => Promise<void>;
   txPrefix: 'UP' | 'CC' | 'PN' | 'PR' | 'QP';
   txType: BankTransaction['type'];
   counterparty: string;
@@ -701,6 +702,7 @@ export async function executeFlexibleDebit(params: {
   const {
     plan,
     upsertDoc,
+    removeDoc,
     txPrefix,
     txType,
     counterparty,
@@ -713,8 +715,15 @@ export async function executeFlexibleDebit(params: {
 
   const timestamp = new Date().toISOString();
 
-  // Payment Number was already paid & debited inside Civic Bank Pay
+  // Payment Number was already paid & debited inside Civic Bank Pay; delete the temporary doc to free the number
   if (plan.paymentRequestRecord) {
+    if (removeDoc) {
+      try {
+        await removeDoc('finance', plan.paymentRequestRecord.id);
+      } catch {
+        // Ignore cleanup failure if already deleted
+      }
+    }
     return {
       txId:
         plan.paymentRequestRecord.paidTxId ||

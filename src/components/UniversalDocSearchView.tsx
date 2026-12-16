@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import { formatMat } from '../lib/currency';
+import { getPassUsageSummary, isPassFullyUsed, isPassReadyForUse } from '../lib/transit';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
 
 type SearchCategory =
@@ -91,6 +92,7 @@ export function UniversalDocSearchView({
     merchants,
     quickPayCodes,
     paymentRequests,
+    depositChecks,
     taxBills,
     scanLogs,
     operatorSession,
@@ -305,6 +307,16 @@ export function UniversalDocSearchView({
       const unpaidTripsIon = (ps.trips || [])
         .filter((t) => !t.settled)
         .reduce((s, t) => s + t.feeIon, 0);
+      const usage = getPassUsageSummary(ps, scanLogs);
+      const isFullyUsed = isPassFullyUsed(ps, scanLogs, highways);
+      const readyForUse = isPassReadyForUse(ps);
+      const useStateLabel = isFullyUsed
+        ? 'USED'
+        : ps.status === 'Active'
+        ? readyForUse
+          ? 'IN USE'
+          : 'NOT TO BE USED (EMERGENCY HOLD)'
+        : ps.status.toUpperCase();
 
       items.push({
         key: `ps:${ps.id}`,
@@ -315,17 +327,24 @@ export function UniversalDocSearchView({
         title: `${ps.citizenUsername} — ${ps.originAreaCode || 'ANY'} → ${ps.destinationAreaCode || 'ANY'}`,
         subtitle:
           ps.kind === 'postpaid'
-            ? `Credit Limit ${(ps.creditLimitIon ?? 2000).toLocaleString()} ION · Unpaid ${unpaidTripsIon} ION (${(ps.trips || []).length} trips)`
+            ? `${readyForUse ? 'IN USE' : 'EMERGENCY HOLD (NOT IN USE)'} · Credit Limit ${(ps.creditLimitIon ?? 2000).toLocaleString()} ION · Unpaid ${unpaidTripsIon} ION (${(ps.trips || []).length} trips)`
             : ps.kind === 'membership'
-            ? `${ps.ticketsPerCycle} ticket(s)/${ps.scheduleDay || ps.cadence} · ${ps.ticketsUsed ?? 0}/${ps.totalTickets ?? 0} used${ps.laneName ? ` · ${ps.laneName}` : ''}`
-            : `${ps.mode === 'train' ? 'Train/Cart' : 'Highway'}${ps.laneName ? ` · ${ps.laneName}` : ''}${ps.coveredCheckpointCodes?.length ? ` · CP: ${ps.coveredCheckpointCodes.join(', ')}` : ''}`,
-        status: ps.status,
-        statusTone:
-          ps.status === 'Active'
+            ? `${useStateLabel} · ${ps.ticketsPerCycle} ticket(s)/${ps.scheduleDay || ps.cadence} · ${ps.ticketsUsed ?? 0}/${ps.totalTickets ?? 0} used${ps.laneName ? ` · ${ps.laneName}` : ''}`
+            : `${useStateLabel} · ${ps.mode === 'train' ? 'Train/Cart' : 'Highway'}${ps.laneName ? ` · ${ps.laneName}` : ''}${ps.coveredCheckpointCodes?.length ? ` · CP: ${ps.coveredCheckpointCodes.join(', ')}` : ''}`,
+        status: isFullyUsed
+          ? 'Used'
+          : ps.status === 'Active' && !readyForUse
+          ? 'Emergency Hold (Not In Use)'
+          : ps.status,
+        statusTone: isFullyUsed
+          ? 'slate'
+          : ps.status === 'Active'
+          ? readyForUse
             ? 'emerald'
-            : ps.status === 'Declined' || ps.status === 'Revoked'
-            ? 'red'
-            : 'amber',
+            : 'amber'
+          : ps.status === 'Declined' || ps.status === 'Revoked'
+          ? 'red'
+          : 'amber',
         amountIon: ps.kind === 'postpaid' ? unpaidTripsIon : ps.priceIon,
         madeByMark: ps.madeByMark,
         approvedByMark: ps.approvedByMark,
@@ -345,6 +364,10 @@ export function UniversalDocSearchView({
           ps.destinationAreaCode || '',
           (ps.coveredCheckpointCodes || []).join(' '),
           (ps.homeCityExemptCheckpoints || []).join(' '),
+          isFullyUsed ? 'used claimed completed' : 'active unused fresh',
+          readyForUse ? 'in use ready' : 'not to be used emergency hold locked',
+          usage.bypassClaimedCheckpoints.length > 0 ? 'bypass claim' : '',
+          usage.claimedCheckpoints.join(' '),
           ps.status,
           ps.madeByMark,
           ps.approvedByMark,
@@ -384,13 +407,31 @@ export function UniversalDocSearchView({
                 : 'None',
             mono: true,
           },
-          { label: 'Payment & Status', value: `${ps.paidCurrency} · ${ps.status}` },
+          {
+            label: 'Usage & Claim Status',
+            value: `${isFullyUsed ? 'USED' : 'UNUSED'} (${usage.usageLabel})`,
+            mono: true,
+          },
+          {
+            label: 'Use Switch',
+            value: isFullyUsed
+              ? 'Archived (Used)'
+              : readyForUse
+              ? 'In Use (Ready at Gates)'
+              : 'Not To Be Used (Emergency Hold)',
+          },
+          { label: 'Payment & Status', value: `${ps.paidCurrency} · ${isFullyUsed ? 'Used' : ps.status}` },
         ],
         notes:
           ps.kind === 'postpaid' && ps.trips?.length
             ? ps.trips.slice(0, 8).map(
                 (t) =>
                   `${t.timestamp} · ${t.checkpointCode} (${t.fromArea}→${t.toArea}) · ${t.feeIon} ION · ${t.settled ? 'Settled' : 'Unpaid'} · Worker ${t.workerMark}`
+              )
+            : usage.claimEvents.length > 0
+            ? usage.claimEvents.slice(0, 8).map(
+                (ev) =>
+                  `${ev.timestamp} · ${ev.checkpointCode} · ${ev.kind === 'Bypass' ? 'Bypass Claim' : ev.kind} · ${ev.detail} · ${ev.workerMark}`
               )
             : ps.declineReason
             ? [`Declined Reason: ${ps.declineReason}`]
@@ -1097,7 +1138,7 @@ export function UniversalDocSearchView({
         key: `pn:${pr.id}`,
         docId: pr.docId,
         prefix: 'PN',
-        typeLabel: 'Payment Number & UPI QR',
+        typeLabel: 'Payment Number Request',
         category: 'finance',
         title: `${pr.payeeName || owner?.username || pr.citizenDocId || 'Seller'} — ${(pr.amountEmr ?? 0).toLocaleString()} EMR`,
         subtitle: `Pay # ${pr.paymentNumber || pr.docId} · To ${pr.payeeUpiId || pr.bankDocId || '—'}${pr.requestedFromUpiId ? ` · Requested from ${pr.requestedFromUpiId}` : ''} · ${pr.status || 'Pending'}`,
@@ -1143,6 +1184,55 @@ export function UniversalDocSearchView({
                 ? `${pr.paidByName || pr.paidByCitizenDocId || 'Paid'} via ${pr.paidMethod || 'Online'}${pr.paidTxId ? ` (${pr.paidTxId})` : ''}`
                 : pr.status || 'Pending',
           },
+        ],
+      });
+    }
+
+    for (const dc of depositChecks) {
+      const owner = citizens.find((c) => c.docId === dc.citizenDocId);
+      items.push({
+        key: `dck:${dc.id}`,
+        docId: dc.depositTxId || dc.docId,
+        prefix: 'DP',
+        typeLabel: 'Deposit Check & Chest Tag',
+        category: 'finance',
+        title: `${dc.depositTxId || dc.docId} · ${dc.bankDocId || 'Bank'} (${dc.chestStatus || 'InChest'})`,
+        subtitle: `${dc.verificationStatus || 'PendingCheck'} · ${owner ? `${owner.username} (${dc.citizenDocId})` : dc.citizenDocId || '—'}${dc.boxUsed ? ' · Boxed' : ' · Single Tag'}`,
+        status: dc.verificationStatus || 'PendingCheck',
+        statusTone:
+          dc.verificationStatus === 'Verified' || dc.verificationStatus === 'Closed'
+            ? 'emerald'
+            : dc.verificationStatus === 'ReversedMismatch'
+            ? 'red'
+            : 'amber',
+        madeByMark: dc.madeByMark,
+        approvedByMark: dc.approvedByMark,
+        approvalStatus: dc.approvalStatus,
+        targetTab: 'bank',
+        deleteTarget: { mode: 'collection', subcollection: 'finance', id: dc.id },
+        searchTokens: [
+          dc.docId,
+          dc.depositTxId || '',
+          dc.bankDocId || '',
+          dc.branchCode || '',
+          dc.citizenDocId || '',
+          owner?.username || '',
+          dc.chestStatus || '',
+          dc.verificationStatus || '',
+          dc.reversalTxId || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Deposit ID (Tag)', value: dc.depositTxId || dc.docId, mono: true },
+          { label: 'Audit Record ID', value: dc.docId, mono: true },
+          { label: 'Bank Account', value: dc.bankDocId || '—', mono: true, jumpDocId: dc.bankDocId },
+          { label: 'Chest / Safe Location', value: dc.chestStatus || 'InChest' },
+          { label: 'Verification Status', value: dc.verificationStatus || 'PendingCheck' },
+          { label: 'Packaging', value: dc.boxUsed ? `Box Used (${dc.stacksUsed || 0} stacks)` : `Single Tag Only (${dc.stacksUsed || 0} stacks)` },
+          ...(dc.creditedEmr ? [{ label: 'Credited EMR', value: `${dc.creditedEmr.toLocaleString()} EMR`, mono: true }] : []),
+          ...(dc.creditedMatIon ? [{ label: 'Credited MAT', value: formatMat(dc.creditedMatIon), mono: true }] : []),
+          ...(dc.reversalTxId ? [{ label: 'Reversal Tx ID', value: dc.reversalTxId, mono: true }] : []),
         ],
       });
     }

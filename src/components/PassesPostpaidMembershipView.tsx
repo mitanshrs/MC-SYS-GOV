@@ -1,7 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarClock, CreditCard, DoorOpen, Ticket, Wallet } from 'lucide-react';
+import {
+  Archive,
+  CalendarClock,
+  CreditCard,
+  DoorOpen,
+  ShieldAlert,
+  ShieldCheck,
+  Ticket,
+  Wallet,
+} from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import {
+  buildClaimTripsForScan,
   calculateMembershipQuote,
   clampScanField,
   DEFAULT_HIGHWAY_LANES,
@@ -10,6 +20,9 @@ import {
   formatCheckpointGateLabel,
   getCheckpointGateStatus,
   getHighwayLanes,
+  getPassUsageSummary,
+  isPassFullyUsed,
+  isPassReadyForUse,
   verifyAtCheckpoint,
 } from '../lib/transit';
 import { generateDocId, ionToEmr } from '../lib/currency';
@@ -51,6 +64,7 @@ export function PassesPostpaidMembershipView({
     shops,
     operatorSession,
     upsertDoc,
+    removeDoc,
     notify,
   } = useCivic();
 
@@ -58,7 +72,8 @@ export function PassesPostpaidMembershipView({
   const discountConfig = registry?.discountConfig || DEFAULT_DISCOUNT_CONFIG;
   const areas = territories.filter((t) => t.kind === 'city' || t.kind === 'special');
 
-  const [tab, setTab] = useState<'prepaid' | 'postpaid' | 'membership' | 'open_gate'>('prepaid');
+  const [tab, setTab] = useState<'prepaid' | 'used' | 'postpaid' | 'membership' | 'open_gate'>('prepaid');
+  const [prepaidSubFilter, setPrepaidSubFilter] = useState<'all' | 'in_use' | 'hold' | 'pending'>('all');
   const [busy, setBusy] = useState(false);
 
   // Open-Gate Check-In State (for Off / Gates Open & Free Open Connectors)
@@ -79,6 +94,10 @@ export function PassesPostpaidMembershipView({
   const [mbDay, setMbDay] = useState('Sunday');
   const [mbDurationMonths, setMbDurationMonths] = useState(2);
   const [mbCurrency, setMbCurrency] = useState<'EMR' | 'MAT'>('EMR');
+  const [mbChargeBypassedOverride, setMbChargeBypassedOverride] = useState<boolean | undefined>(
+    undefined
+  );
+  const [mbEmergencyHold, setMbEmergencyHold] = useState(false);
   const [mbSelection, setMbSelection] = useState<FlexibleChargeSelection>({
     mode: operatorSession?.type === 'agent' ? 'cash' : 'own_bank',
   });
@@ -106,12 +125,32 @@ export function PassesPostpaidMembershipView({
     : passes;
 
   const prepaidList = visiblePasses.filter((p) => p.kind === 'prepaid');
+  const activePrepaidList = useMemo(
+    () => prepaidList.filter((p) => !isPassFullyUsed(p, scanLogs, highways)),
+    [prepaidList, scanLogs, highways]
+  );
   const postpaidList = visiblePasses.filter((p) => p.kind === 'postpaid');
   const membershipList = visiblePasses.filter((p) => p.kind === 'membership');
+  const activeMembershipList = useMemo(
+    () => membershipList.filter((p) => !isPassFullyUsed(p, scanLogs, highways)),
+    [membershipList, scanLogs, highways]
+  );
+  const usedTicketsList = useMemo(
+    () =>
+      visiblePasses.filter(
+        (p) =>
+          (p.kind === 'prepaid' || p.kind === 'membership') &&
+          isPassFullyUsed(p, scanLogs, highways)
+      ),
+    [visiblePasses, scanLogs, highways]
+  );
 
   const matchesPassQuery = (p: TransitPass, rawQuery: string) => {
     const q = rawQuery.trim().toLowerCase();
     if (!q) return true;
+    const usage = getPassUsageSummary(p, scanLogs);
+    const fullyUsed = isPassFullyUsed(p, scanLogs, highways);
+    const readyForUse = isPassReadyForUse(p);
     return [
       p.docId,
       p.citizenDocId,
@@ -129,34 +168,98 @@ export function PassesPostpaidMembershipView({
       p.scheduleDay || '',
       p.madeByMark,
       p.approvedByMark,
-      ...(p.trips || []).flatMap((t) => [t.checkpointCode, t.fromArea, t.toArea, t.workerUsername, t.workerMark]),
+      fullyUsed ? 'used claimed completed' : 'active unused fresh',
+      readyForUse ? 'in use ready' : 'not to be used emergency hold locked',
+      usage.bypassClaimedCheckpoints.length > 0 ? 'bypass claim' : '',
+      usage.claimedCheckpoints.join(' '),
+      ...(p.trips || []).flatMap((t) => [t.checkpointCode, t.fromArea, t.toArea, t.workerUsername, t.workerMark, t.laneName || '']),
     ]
       .join(' ')
       .toLowerCase()
       .includes(q);
   };
 
-  const filteredPrepaid = useMemo(
-    () => prepaidList.filter((p) => matchesPassQuery(p, passFind)),
-    [prepaidList, passFind]
+  const filteredActivePrepaid = useMemo(() => {
+    return activePrepaidList.filter((p) => {
+      if (!matchesPassQuery(p, passFind)) return false;
+      if (prepaidSubFilter === 'in_use') {
+        return p.status === 'Active' && p.approvalStatus === 'Approved' && isPassReadyForUse(p);
+      }
+      if (prepaidSubFilter === 'hold') {
+        return p.status === 'Active' && p.approvalStatus === 'Approved' && !isPassReadyForUse(p);
+      }
+      if (prepaidSubFilter === 'pending') {
+        return p.status !== 'Active' || p.approvalStatus !== 'Approved';
+      }
+      return true;
+    });
+  }, [activePrepaidList, passFind, prepaidSubFilter, scanLogs, highways]);
+
+  const filteredUsedTickets = useMemo(
+    () => usedTicketsList.filter((p) => matchesPassQuery(p, passFind)),
+    [usedTicketsList, passFind, scanLogs, highways]
   );
+
   const filteredPostpaid = useMemo(
     () => postpaidList.filter((p) => matchesPassQuery(p, passFind)),
-    [postpaidList, passFind]
+    [postpaidList, passFind, scanLogs, highways]
   );
-  const filteredMemberships = useMemo(
-    () => membershipList.filter((p) => matchesPassQuery(p, passFind)),
-    [membershipList, passFind]
+  const filteredActiveMemberships = useMemo(
+    () => activeMembershipList.filter((p) => matchesPassQuery(p, passFind)),
+    [activeMembershipList, passFind, scanLogs, highways]
   );
+
+  const handleToggleReadyForUse = async (pass: TransitPass) => {
+    if (busy || readOnly) return;
+    if (pass.status !== 'Active' || pass.approvalStatus !== 'Approved') {
+      notify('Only Active, Approved passes can toggle In Use vs Emergency Hold.', 'error');
+      return;
+    }
+    if (isPassFullyUsed(pass, scanLogs, highways)) {
+      notify('Used tickets cannot be re-activated.', 'error');
+      return;
+    }
+    const nextReady = !isPassReadyForUse(pass);
+    setBusy(true);
+    try {
+      await upsertDoc('passes', pass.id, { readyForUse: nextReady }, false);
+      notify(
+        nextReady
+          ? `${pass.docId} marked IN USE — now accepted at checkpoints & stations.`
+          : `${pass.docId} marked NOT TO BE USED (Emergency Hold) — cannot be scanned or auto-used accidentally.`,
+        nextReady ? 'success' : 'info'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const mbCitizen = citizens.find((c) => c.docId === (scopedCitizenDocId || mbCitizenDocId));
 
   const routeSingleTrip = useMemo(() => {
     if (mbMode === 'highway') {
-      const r = findHighwayRoute(mbOrigin, mbDest, highways, mbCitizen, mbLaneCode, territories);
+      const r = findHighwayRoute(
+        mbOrigin,
+        mbDest,
+        highways,
+        mbCitizen,
+        mbLaneCode,
+        territories,
+        mbChargeBypassedOverride !== undefined
+          ? { chargeBypassedCheckpoints: mbChargeBypassedOverride }
+          : undefined
+      );
       return {
         ion: r.found ? r.totalIon : 10,
-        checkpoints: r.checkpoints.map((c) => c.code),
+        checkpoints: Array.from(
+          new Set([
+            ...r.checkpoints.map((c) => c.code),
+            ...r.bypassedCheckpointCodes,
+          ])
+        ),
+        bypassedCheckpoints: r.bypassedCheckpointCodes,
+        bypassChargeDefault: r.bypassChargeEnabledByDefault,
+        bypassChargedTotalIon: r.bypassChargedTotalIon,
         stops: r.visitedAreas,
         exemptCheckpoints: r.homeCityExemptCheckpoints,
         lane: r.selectedLane,
@@ -177,13 +280,16 @@ export function PassesPostpaidMembershipView({
     return {
       ion: r.found ? r.totalIon : 15,
       checkpoints: [] as string[],
+      bypassedCheckpoints: [] as string[],
+      bypassChargeDefault: true,
+      bypassChargedTotalIon: 0,
       stops: r.visitedAreas,
       exemptCheckpoints: [] as string[],
       lane: DEFAULT_HIGHWAY_LANES[0],
       availableLanes: DEFAULT_HIGHWAY_LANES,
       lines: r.coveredLineIds,
     };
-  }, [mbMode, mbOrigin, mbDest, mbLaneCode, mbCitizen, highways, stations, railLines, registry?.tierConfigs, territories]);
+  }, [mbMode, mbOrigin, mbDest, mbLaneCode, mbCitizen, highways, stations, railLines, registry?.tierConfigs, territories, mbChargeBypassedOverride]);
 
   const mbQuote = useMemo(
     () =>
@@ -243,9 +349,9 @@ export function PassesPostpaidMembershipView({
       citizens,
       passes,
       territories,
-      { assumeUpstreamHighwayTicket: ogAssumeUpstream }
+      { assumeUpstreamHighwayTicket: ogAssumeUpstream, scanLogs }
     );
-  }, [selectedOgEntry, ogCitizen, ogPassInput, citizens, passes, territories, ogAssumeUpstream]);
+  }, [selectedOgEntry, ogCitizen, ogPassInput, citizens, passes, territories, ogAssumeUpstream, scanLogs]);
 
   const handleLogOpenGateEntry = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -308,43 +414,55 @@ export function PassesPostpaidMembershipView({
       const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
       const loggerUser = operatorSession?.username || 'SELF-GATE';
       const loggerMark = operatorSession?.officialMark || `SELF-${ogCitizen.docId}`;
+      const tsBase = Date.now();
+      let newlyClaimedBypassCps: { code: string; fromAreaCode: string; toAreaCode: string }[] = [];
 
-      if (ogPreviewVerdict.status === 'CLEAR_MEMBERSHIP' && ogPreviewVerdict.matchedPass) {
+      if (ogPreviewVerdict.matchedPass) {
+        const isPostpaid = ogPreviewVerdict.status === 'CLEAR_POSTPAID';
+        const isMembership = ogPreviewVerdict.status === 'CLEAR_MEMBERSHIP';
+        const { nextTrips, newlyClaimedBypassCps: bypassCps, shouldMarkPassUsed } = buildClaimTripsForScan({
+          pass: ogPreviewVerdict.matchedPass,
+          scannedCheckpointCode: cp.code,
+          scannedFromArea: cp.fromAreaCode,
+          scannedToArea: cp.toAreaCode,
+          scanMode: 'highway',
+          laneCode: gateStatus === 'FreeOpen' ? 'FREE' : 'OPEN',
+          laneName:
+            gateStatus === 'FreeOpen'
+              ? 'Free Open Connector'
+              : gateStatus === 'OffOpen'
+              ? 'Open Gate Check-In'
+              : 'Gate Check-In',
+          claimKind: gateStatus === 'OffOpen' ? 'OpenGate' : 'Direct',
+          feeIon: isPostpaid ? ogPreviewVerdict.postpaidFeeIon : 0,
+          settled: !isPostpaid,
+          workerUsername: loggerUser,
+          workerMark: loggerMark,
+          highways,
+          timestamp: now,
+        });
+        newlyClaimedBypassCps = bypassCps;
+
         await upsertDoc(
           'passes',
           ogPreviewVerdict.matchedPass.id,
-          { ticketsUsed: (ogPreviewVerdict.matchedPass.ticketsUsed ?? 0) + 1 },
+          isMembership
+            ? {
+                ticketsUsed: (ogPreviewVerdict.matchedPass.ticketsUsed ?? 0) + 1,
+                trips: nextTrips,
+                ...(shouldMarkPassUsed ? { status: 'Used' } : {}),
+              }
+            : {
+                trips: nextTrips,
+                ...(shouldMarkPassUsed ? { status: 'Used' } : {}),
+              },
           false
         );
       }
 
-      if (ogPreviewVerdict.status === 'CLEAR_POSTPAID' && ogPreviewVerdict.matchedPass) {
-        const nextTrips = [
-          {
-            id: `trp_${Date.now()}`,
-            timestamp: now,
-            mode: 'highway' as const,
-            checkpointCode: cp.code,
-            laneCode: 'OPEN',
-            laneName:
-              gateStatus === 'FreeOpen'
-                ? 'Free Open Connector'
-                : 'Open Gate Self Check-In',
-            fromArea: cp.fromAreaCode,
-            toArea: cp.toAreaCode,
-            feeIon: ogPreviewVerdict.postpaidFeeIon,
-            workerUsername: loggerUser,
-            workerMark: loggerMark,
-            settled: false,
-          },
-          ...(ogPreviewVerdict.matchedPass.trips || []),
-        ].slice(0, 100);
-        await upsertDoc('passes', ogPreviewVerdict.matchedPass.id, { trips: nextTrips }, false);
-      }
-
       await upsertDoc(
         'finance',
-        `fin_sc_${Date.now()}`,
+        `fin_sc_${tsBase}`,
         {
           kind: 'scan',
           docId: generateDocId('SC', cp.code),
@@ -367,8 +485,49 @@ export function PassesPostpaidMembershipView({
         },
         true
       );
+
+      for (let idx = 0; idx < newlyClaimedBypassCps.length; idx++) {
+        const bpCp = newlyClaimedBypassCps[idx];
+        const alreadyInScans = scanLogs.some(
+          (l) =>
+            (l.checkpointCode || '').toUpperCase() === bpCp.code.toUpperCase() &&
+            (l.passCode || '').toUpperCase() === ogPreviewVerdict.passCode.toUpperCase() &&
+            ((l.verdict || '').toUpperCase().startsWith('ALLOW') ||
+              (l.verdict || '').toUpperCase().startsWith('CLEAR'))
+        );
+        if (alreadyInScans) continue;
+        await upsertDoc(
+          'finance',
+          `fin_sc_${tsBase}_bp_${idx + 1}`,
+          {
+            kind: 'scan',
+            docId: generateDocId('SC', bpCp.code),
+            checkpointCode: clampScanField(bpCp.code, 40),
+            lane: clampScanField(`Bypass Claim (via ${cp.code})`, 60),
+            workerUsername: clampScanField(loggerUser, 40),
+            workerMark: clampScanField(loggerMark, 80),
+            travelerUsername: clampScanField(ogCitizen.username, 40),
+            passCode: clampScanField(ogPreviewVerdict.passCode, 40),
+            fromArea: clampScanField(bpCp.fromAreaCode, 40),
+            toArea: clampScanField(bpCp.toAreaCode, 40),
+            verdict: clampScanField(
+              `ALLOW — Bypass Claim (${bpCp.code}) via ${cp.code} · Pass Used`,
+              160
+            ),
+          },
+          true
+        );
+      }
+
       setOgPassInput('');
-      notify(`Logged ${cp.fromAreaCode} → ${cp.toAreaCode} entry at ${cp.code}`, 'success');
+      notify(
+        `Logged ${cp.fromAreaCode} → ${cp.toAreaCode} entry at ${cp.code}${
+          newlyClaimedBypassCps.length > 0
+            ? ` · Bypass Claim logged: ${newlyClaimedBypassCps.map((c) => c.code).join(', ')}`
+            : ''
+        }`,
+        'success'
+      );
     } finally {
       setBusy(false);
     }
@@ -456,6 +615,7 @@ export function PassesPostpaidMembershipView({
         const res = await executeFlexibleDebit({
           plan: planResult,
           upsertDoc,
+          removeDoc,
           txPrefix: mbQuote.finalPriceIon > 0 ? 'UP' : 'PR',
           txType: mbQuote.finalPriceIon > 0 ? 'PassPurchase' : 'PriorityFee',
           counterparty: `Federal Membership (${docId})`,
@@ -497,6 +657,7 @@ export function PassesPostpaidMembershipView({
           priceIon: mbQuote.finalPriceIon,
           paidCurrency: paidCurrencyLabel,
           status: isInstant ? 'Active' : 'Pending',
+          readyForUse: !mbEmergencyHold,
           ticketsPerCycle: mbTicketsPerCycle,
           cadence: mbCadence,
           scheduleDay: mbCadence === 'Weekly' ? mbDay : undefined,
@@ -640,6 +801,7 @@ export function PassesPostpaidMembershipView({
         const res = await executeFlexibleDebit({
           plan: planResult,
           upsertDoc,
+          removeDoc,
           txPrefix: 'UP',
           txType: 'PassPurchase',
           counterparty: `Federal Postpaid (${docId})`,
@@ -789,6 +951,7 @@ export function PassesPostpaidMembershipView({
       await executeFlexibleDebit({
         plan,
         upsertDoc,
+        removeDoc,
         txPrefix: 'UP',
         txType: 'PostpaidSettlement',
         counterparty: `Postpaid Tab ${pp.docId}`,
@@ -851,9 +1014,10 @@ export function PassesPostpaidMembershipView({
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
           {(
             [
-              ['prepaid', `Prepaid (${prepaidList.length})`],
+              ['prepaid', `Active Prepaid (${activePrepaidList.length})`],
+              ['used', `Used Tickets (${usedTicketsList.length})`],
               ['postpaid', `Postpaid (${postpaidList.length})`],
-              ['membership', `Memberships (${membershipList.length})`],
+              ['membership', `Memberships (${activeMembershipList.length})`],
               ['open_gate', `Open-Gate Check-In (${openOrFreeCount})`],
             ] as const
           ).map(([key, label]) => (
@@ -872,32 +1036,108 @@ export function PassesPostpaidMembershipView({
         </div>
       </div>
 
-      {/* PREPAID TAB */}
+      {/* ACTIVE PREPAID TAB (Separates In-Use & Emergency Hold from Used Tickets) */}
       {tab === 'prepaid' && (
         <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
+              {(
+                [
+                  ['all', `All (${activePrepaidList.length})`],
+                  [
+                    'in_use',
+                    `In Use (${activePrepaidList.filter((p) => p.status === 'Active' && p.approvalStatus === 'Approved' && isPassReadyForUse(p)).length})`,
+                  ],
+                  [
+                    'hold',
+                    `Emergency Hold (${activePrepaidList.filter((p) => p.status === 'Active' && p.approvalStatus === 'Approved' && !isPassReadyForUse(p)).length})`,
+                  ],
+                  [
+                    'pending',
+                    `Pending / Other (${activePrepaidList.filter((p) => p.status !== 'Active' || p.approvalStatus !== 'Approved').length})`,
+                  ],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setPrepaidSubFilter(key)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    prepaidSubFilter === key
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-slate-500">
+              Completed passes move automatically to <strong>Used Tickets ({usedTicketsList.length})</strong>.
+            </p>
+          </div>
+
           <FindBar
             value={passFind}
             onChange={setPassFind}
-            placeholder="Find prepaid passes by TR/HW/IC ID, username, CZ, route, lane, checkpoint, or status..."
-            matchCount={filteredPrepaid.length}
-            totalCount={prepaidList.length}
+            placeholder="Find active passes by TR/HW/IC ID, username, CZ, route, lane, checkpoint, or hold state..."
+            matchCount={filteredActivePrepaid.length}
+            totalCount={activePrepaidList.length}
           />
-          {filteredPrepaid.length === 0 ? (
+          {filteredActivePrepaid.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
-              {passFind.trim()
-                ? 'No prepaid passes match your search.'
+              {passFind.trim() || prepaidSubFilter !== 'all'
+                ? 'No active prepaid passes match the current filter.'
                 : readOnly
-                ? 'No prepaid passes on file. Visit a Government Doc Office or Authorized Agent Shop to purchase a TR, HW, or IC pass.'
-                : 'No prepaid passes found. Use Route & Fare Planner or Agent/Gov Desk to issue a TR, HW, or IC pass.'}
+                ? 'No active prepaid passes on file. Visit a Government Doc Office or Authorized Agent Shop to purchase a TR, HW, or IC pass.'
+                : 'No active prepaid passes found. Use Route & Fare Planner or Agent/Gov Desk to issue a TR, HW, or IC pass.'}
             </div>
           ) : (
-            filteredPrepaid.map((p) => (
-              <div key={p.id} className="bg-white border border-slate-200 rounded-xl p-5">
+            filteredActivePrepaid.map((p) => {
+              const usage = getPassUsageSummary(p, scanLogs);
+              const readyForUse = isPassReadyForUse(p);
+              const isLiveActive = p.status === 'Active' && p.approvalStatus === 'Approved';
+              return (
+              <div
+                key={p.id}
+                className={`bg-white border rounded-xl p-5 ${
+                  isLiveActive && !readyForUse
+                    ? 'border-amber-300 bg-amber-50/20'
+                    : 'border-slate-200'
+                }`}
+              >
                 <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div>
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <div className="space-y-1.5 flex-1 min-w-[260px]">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                       <Ticket className="w-4 h-4 text-blue-700" />
                       <span className="font-mono font-semibold text-slate-900">{p.docId}</span>
+                      {isLiveActive ? (
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                            readyForUse
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-amber-100 text-amber-950 border-amber-300'
+                          }`}
+                        >
+                          {readyForUse ? (
+                            <ShieldCheck className="w-3 h-3" />
+                          ) : (
+                            <ShieldAlert className="w-3 h-3" />
+                          )}
+                          <span>
+                            {readyForUse ? 'IN USE · READY' : 'NOT TO BE USED · EMERGENCY HOLD'}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded border bg-slate-100 text-slate-700 border-slate-200">
+                          {p.status.toUpperCase()}
+                        </span>
+                      )}
+                      {usage.isUsed && (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded border bg-blue-50 text-blue-800 border-blue-200">
+                          PARTIAL IN TRANSIT ({usage.claimedCheckpoints.length} GATE CLAIMED)
+                        </span>
+                      )}
                       <span>·</span>
                       <span>{p.mode === 'train' ? 'Train / Cart' : 'Walking Highway'}</span>
                       {p.laneName && (
@@ -913,11 +1153,11 @@ export function PassesPostpaidMembershipView({
                         </>
                       )}
                     </div>
-                    <p className="text-sm font-semibold text-slate-900 mt-1">
+                    <p className="text-sm font-semibold text-slate-900">
                       {p.citizenUsername} ({p.citizenDocId}) — {p.originAreaCode} → {p.destinationAreaCode}
                     </p>
                     {p.coveredCheckpointCodes && p.coveredCheckpointCodes.length > 0 && (
-                      <p className="text-xs font-mono text-slate-500 mt-1">
+                      <p className="text-xs font-mono text-slate-500">
                         Checkpoints covered: {p.coveredCheckpointCodes.join(', ')}
                         {p.homeCityExemptCheckpoints && p.homeCityExemptCheckpoints.length > 0 && (
                           <span className="text-emerald-700">
@@ -926,18 +1166,70 @@ export function PassesPostpaidMembershipView({
                         )}
                       </p>
                     )}
+                    {isLiveActive && !readyForUse && (
+                      <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                        <strong>Emergency Pass Locked:</strong> Marked <strong>Not To Be Used</strong>. Checkpoints, stations, and city borders skip it automatically and block direct scans until switched back to <strong>In Use</strong>.
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+                      {usage.claimEvents.length > 0 ? (
+                        <>
+                          <span className="text-slate-600 font-medium">Claims so far:</span>
+                          {usage.claimEvents.map((ev) => (
+                            <span
+                              key={`${ev.checkpointCode}_${ev.kind}`}
+                              className={`font-mono px-1.5 py-0.5 rounded border ${
+                                ev.kind === 'Bypass'
+                                  ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                  : 'bg-slate-50 text-slate-800 border-slate-200'
+                              }`}
+                            >
+                              {ev.checkpointCode} · {ev.kind === 'Bypass' ? 'Bypass Claim' : ev.kind}
+                            </span>
+                          ))}
+                        </>
+                      ) : (
+                        <span className="text-slate-500">
+                          Unused — ready whenever marked In Use.
+                        </span>
+                      )}
+                    </div>
                     {p.declineReason && (
-                      <p className="text-xs text-red-700 mt-1">Decline reason: {p.declineReason}</p>
+                      <p className="text-xs text-red-700">Decline reason: {p.declineReason}</p>
                     )}
                   </div>
-                  <div className="text-right">
+                  <div className="text-right space-y-2">
                     <DualCurrencyDisplay ion={p.priceIon} emrPerIon={emrPerIon} />
-                    <p className="text-xs text-slate-500 mt-1">
+                    <p className="text-xs text-slate-500">
                       Paid via {p.paidCurrency} · Status:{' '}
                       <strong className={p.status === 'Active' ? 'text-emerald-700' : p.status === 'Declined' ? 'text-red-700' : 'text-amber-700'}>
                         {p.status}
                       </strong>
                     </p>
+                    {!readOnly && isLiveActive && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleToggleReadyForUse(p)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 ${
+                          readyForUse
+                            ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                            : 'bg-emerald-700 text-white border-emerald-700 hover:bg-emerald-800'
+                        }`}
+                      >
+                        {readyForUse ? (
+                          <>
+                            <ShieldAlert className="w-3.5 h-3.5" />
+                            <span>Mark Not To Be Used</span>
+                          </>
+                        ) : (
+                          <>
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>Mark In Use</span>
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
                 </div>
                 <ProvenanceStamp
@@ -946,7 +1238,103 @@ export function PassesPostpaidMembershipView({
                   approvalStatus={p.approvalStatus}
                 />
               </div>
-            ))
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* USED TICKETS TAB (Completely Separate from Active Tickets) */}
+      {tab === 'used' && (
+        <div className="space-y-3">
+          <FindBar
+            value={passFind}
+            onChange={setPassFind}
+            placeholder="Find used tickets by TR/HW/IC/MB ID, username, CZ, route, checkpoint, or bypass claim..."
+            matchCount={filteredUsedTickets.length}
+            totalCount={usedTicketsList.length}
+          />
+          {filteredUsedTickets.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+              {passFind.trim()
+                ? 'No used tickets match your search.'
+                : 'No used or completed tickets yet. Once a pass is scanned at its required checkpoints or stations, it moves here automatically.'}
+            </div>
+          ) : (
+            filteredUsedTickets.map((p) => {
+              const usage = getPassUsageSummary(p, scanLogs);
+              return (
+                <div key={p.id} className="bg-slate-50/70 border border-slate-200 rounded-xl p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <Archive className="w-4 h-4 text-slate-600" />
+                        <span className="font-mono font-semibold text-slate-900">{p.docId}</span>
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded border bg-slate-200 text-slate-800 border-slate-300">
+                          USED · ARCHIVED
+                        </span>
+                        <span>·</span>
+                        <span>
+                          {p.kind === 'membership'
+                            ? `${p.mode === 'train' ? 'Train' : 'Highway'} Membership (Exhausted)`
+                            : p.mode === 'train'
+                            ? 'Train / Cart'
+                            : 'Walking Highway'}
+                        </span>
+                        {p.laneName && (
+                          <>
+                            <span>·</span>
+                            <span className="font-mono text-slate-700 font-medium">{p.laneName}</span>
+                          </>
+                        )}
+                      </div>
+                      <p className="text-sm font-semibold text-slate-900">
+                        {p.citizenUsername} ({p.citizenDocId}) — {p.originAreaCode} → {p.destinationAreaCode}
+                      </p>
+                      {p.coveredCheckpointCodes && p.coveredCheckpointCodes.length > 0 && (
+                        <p className="text-xs font-mono text-slate-500">
+                          Checkpoints covered: {p.coveredCheckpointCodes.join(', ')}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+                        <span className="text-slate-600 font-medium">Claims:</span>
+                        {usage.claimEvents.length > 0 ? (
+                          usage.claimEvents.map((ev) => (
+                            <span
+                              key={`${ev.checkpointCode}_${ev.kind}`}
+                              className={`font-mono px-1.5 py-0.5 rounded border ${
+                                ev.kind === 'Bypass'
+                                  ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                  : 'bg-white text-slate-800 border-slate-200'
+                              }`}
+                            >
+                              {ev.checkpointCode} · {ev.kind === 'Bypass' ? 'Bypass Claim' : ev.kind}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="font-mono text-slate-500">{usage.usageLabel}</span>
+                        )}
+                        {usage.lastUsedAt && (
+                          <span className="font-mono text-slate-400">({usage.lastUsedAt})</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <DualCurrencyDisplay ion={p.priceIon} emrPerIon={emrPerIon} />
+                      <p className="text-xs text-slate-500 mt-1">
+                        Paid via {p.paidCurrency} · Status:{' '}
+                        <strong className="text-slate-800">Used</strong>
+                      </p>
+                    </div>
+                  </div>
+                  <ProvenanceStamp
+                    madeByMark={p.madeByMark}
+                    approvedByMark={p.approvedByMark}
+                    approvalStatus={p.approvalStatus}
+                  />
+                </div>
+              );
+            })
           )}
         </div>
       )}
@@ -1049,13 +1437,33 @@ export function PassesPostpaidMembershipView({
           {filteredPostpaid.map((pp) => {
             const unpaidTrips = (pp.trips || []).filter((t) => !t.settled);
             const unpaidIon = unpaidTrips.reduce((s, t) => s + t.feeIon, 0);
+            const ppReady = isPassReadyForUse(pp);
+            const ppLiveActive = pp.status === 'Active' && pp.approvalStatus === 'Approved';
             return (
-              <div key={pp.id} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+              <div
+                key={pp.id}
+                className={`bg-white border rounded-xl p-6 space-y-4 ${
+                  ppLiveActive && !ppReady ? 'border-amber-300 bg-amber-50/15' : 'border-slate-200'
+                }`}
+              >
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div>
-                    <p className="text-xs font-mono text-blue-700 font-semibold">
-                      {pp.docId} · Travel Anywhere Postpaid Account
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-xs font-mono text-blue-700 font-semibold">
+                        {pp.docId} · Travel Anywhere Postpaid Account
+                      </p>
+                      {ppLiveActive && (
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                            ppReady
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-amber-100 text-amber-950 border-amber-300'
+                          }`}
+                        >
+                          {ppReady ? 'IN USE · READY' : 'NOT TO BE USED · EMERGENCY HOLD'}
+                        </span>
+                      )}
+                    </div>
                     <h3 className="text-base font-bold text-slate-900 mt-0.5">
                       {pp.citizenUsername} ({pp.citizenDocId})
                     </h3>
@@ -1064,6 +1472,30 @@ export function PassesPostpaidMembershipView({
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
+                    {!readOnly && ppLiveActive && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleToggleReadyForUse(pp)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 ${
+                          ppReady
+                            ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                            : 'bg-emerald-700 text-white border-emerald-700 hover:bg-emerald-800'
+                        }`}
+                      >
+                        {ppReady ? (
+                          <>
+                            <ShieldAlert className="w-3.5 h-3.5" />
+                            <span>Mark Not To Be Used</span>
+                          </>
+                        ) : (
+                          <>
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>Mark In Use</span>
+                          </>
+                        )}
+                      </button>
+                    )}
                     <div className="text-right">
                       <p className="text-[11px] text-slate-500">Unpaid Balance</p>
                       <DualCurrencyDisplay ion={unpaidIon} emrPerIon={emrPerIon} />
@@ -1240,7 +1672,10 @@ export function PassesPostpaidMembershipView({
                 <label className="block text-xs text-slate-700 mb-1">From Area</label>
                 <select
                   value={mbOrigin}
-                  onChange={(e) => setMbOrigin(e.target.value)}
+                  onChange={(e) => {
+                    setMbOrigin(e.target.value);
+                    setMbChargeBypassedOverride(undefined);
+                  }}
                   className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
                 >
                   {areas.map((a) => (
@@ -1254,7 +1689,10 @@ export function PassesPostpaidMembershipView({
                 <label className="block text-xs text-slate-700 mb-1">To Destination</label>
                 <select
                   value={mbDest}
-                  onChange={(e) => setMbDest(e.target.value)}
+                  onChange={(e) => {
+                    setMbDest(e.target.value);
+                    setMbChargeBypassedOverride(undefined);
+                  }}
                   className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
                 >
                   {areas.map((a) => (
@@ -1280,6 +1718,24 @@ export function PassesPostpaidMembershipView({
                 </select>
               </div>
             </div>
+
+            {mbMode === 'highway' && routeSingleTrip.bypassedCheckpoints.length > 0 && (
+              <label className="inline-flex items-center gap-2 text-xs text-indigo-900 bg-indigo-50/70 border border-indigo-200 rounded-lg px-3 py-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mbChargeBypassedOverride ?? routeSingleTrip.bypassChargeDefault}
+                  onChange={(e) => setMbChargeBypassedOverride(e.target.checked)}
+                  className="rounded border-indigo-400"
+                />
+                <span>
+                  Charge bypassed checkpoint toll ({routeSingleTrip.bypassedCheckpoints.join(', ')}) per trip (
+                  {(mbChargeBypassedOverride ?? routeSingleTrip.bypassChargeDefault)
+                    ? `+${routeSingleTrip.bypassChargedTotalIon} ION highway use`
+                    : '0 ION waived'}
+                  )
+                </span>
+              </label>
+            )}
 
             <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
               <div>
@@ -1380,6 +1836,18 @@ export function PassesPostpaidMembershipView({
               </div>
             )}
 
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={mbEmergencyHold}
+                onChange={(e) => setMbEmergencyHold(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              <span>
+                Keep as <strong>Emergency Pass (&quot;Not To Be Used&quot;)</strong> initially — protects tickets from accidental scanning until marked &quot;In Use&quot;
+              </span>
+            </label>
+
             {/* Live Dynamic Discount Quote */}
             <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-1 text-xs">
@@ -1414,37 +1882,123 @@ export function PassesPostpaidMembershipView({
             <FindBar
               value={passFind}
               onChange={setPassFind}
-              placeholder="Find memberships by MB ID, username, CZ, route, schedule day, lane, or mark..."
-              matchCount={filteredMemberships.length}
-              totalCount={membershipList.length}
+              placeholder="Find active memberships by MB ID, username, CZ, route, schedule day, lane, or mark..."
+              matchCount={filteredActiveMemberships.length}
+              totalCount={activeMembershipList.length}
             />
-            {filteredMemberships.length === 0 ? (
+            {filteredActiveMemberships.length === 0 ? (
               <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
                 {passFind.trim()
-                  ? 'No memberships match your search.'
-                  : 'No recurring memberships created yet.'}
+                  ? 'No active memberships match your search.'
+                  : 'No active recurring memberships. Completed memberships appear under Used Tickets.'}
               </div>
             ) : (
-              filteredMemberships.map((m) => (
-              <div key={m.id} className="bg-white border border-slate-200 rounded-xl p-5">
+              filteredActiveMemberships.map((m) => {
+                const usage = getPassUsageSummary(m, scanLogs);
+                const readyForUse = isPassReadyForUse(m);
+                const isLiveActive = m.status === 'Active' && m.approvalStatus === 'Approved';
+                return (
+              <div
+                key={m.id}
+                className={`bg-white border rounded-xl p-5 ${
+                  isLiveActive && !readyForUse ? 'border-amber-300 bg-amber-50/20' : 'border-slate-200'
+                }`}
+              >
                 <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div>
-                    <p className="text-xs font-mono font-semibold text-blue-700">
-                      {m.docId} · {m.mode === 'train' ? 'Train' : 'Highway'} Membership
-                      {m.laneName && <span className="text-emerald-700"> · {m.laneName}</span>}
-                    </p>
-                    <p className="text-sm font-bold text-slate-900 mt-0.5">
+                  <div className="space-y-1.5 flex-1 min-w-[260px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-xs font-mono font-semibold text-blue-700">
+                        {m.docId} · {m.mode === 'train' ? 'Train' : 'Highway'} Membership
+                        {m.laneName && <span className="text-emerald-700"> · {m.laneName}</span>}
+                      </p>
+                      {isLiveActive ? (
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                            readyForUse
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-amber-100 text-amber-950 border-amber-300'
+                          }`}
+                        >
+                          {readyForUse ? (
+                            <ShieldCheck className="w-3 h-3" />
+                          ) : (
+                            <ShieldAlert className="w-3 h-3" />
+                          )}
+                          <span>
+                            {readyForUse ? 'IN USE · READY' : 'NOT TO BE USED · EMERGENCY HOLD'}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded border bg-slate-100 text-slate-700 border-slate-200">
+                          {m.status.toUpperCase()}
+                        </span>
+                      )}
+                      {usage.isUsed && (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded border bg-blue-50 text-blue-800 border-blue-200">
+                          {m.ticketsUsed ?? 0}/{m.totalTickets ?? 0} USED
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-sm font-bold text-slate-900">
                       {m.citizenUsername} ({m.citizenDocId}) — {m.originAreaCode} → {m.destinationAreaCode}
                     </p>
-                    <p className="text-xs text-slate-600 mt-1">
-                      {m.ticketsPerCycle} ticket(s) every {m.scheduleDay || m.cadence} for {m.durationMonths} month(s) · Used{' '}
+                    <p className="text-xs text-slate-600">
+                      {m.ticketsPerCycle} ticket(s) every {m.scheduleDay || m.cadence} for {m.durationMonths} month(s) · Remaining{' '}
                       <strong className="font-mono text-slate-900">
-                        {m.ticketsUsed ?? 0} / {m.totalTickets ?? 0}
+                        {Math.max(0, (m.totalTickets ?? 0) - (m.ticketsUsed ?? 0))} / {m.totalTickets ?? 0}
                       </strong>{' '}
                       tickets · Discount {(m.durationDiscountPct ?? 0) + (m.scheduleDiscountPct ?? 0)}%
                     </p>
+                    {isLiveActive && !readyForUse && (
+                      <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                        <strong>Emergency Hold Active:</strong> Marked <strong>Not To Be Used</strong>. Checkpoints &amp; stations will not redeem tickets from this membership until you mark it <strong>In Use</strong>.
+                      </p>
+                    )}
+                    {usage.claimEvents.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="text-slate-600 font-medium">Claims:</span>
+                        {usage.claimEvents.map((ev) => (
+                          <span
+                            key={`${ev.checkpointCode}_${ev.kind}`}
+                            className={`font-mono px-1.5 py-0.5 rounded border ${
+                              ev.kind === 'Bypass'
+                                ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                : 'bg-slate-50 text-slate-800 border-slate-200'
+                            }`}
+                          >
+                            {ev.checkpointCode} · {ev.kind === 'Bypass' ? 'Bypass Claim' : ev.kind}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  <DualCurrencyDisplay ion={m.priceIon} emrPerIon={emrPerIon} />
+                  <div className="text-right space-y-2">
+                    <DualCurrencyDisplay ion={m.priceIon} emrPerIon={emrPerIon} />
+                    {!readOnly && isLiveActive && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleToggleReadyForUse(m)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 ${
+                          readyForUse
+                            ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                            : 'bg-emerald-700 text-white border-emerald-700 hover:bg-emerald-800'
+                        }`}
+                      >
+                        {readyForUse ? (
+                          <>
+                            <ShieldAlert className="w-3.5 h-3.5" />
+                            <span>Mark Not To Be Used</span>
+                          </>
+                        ) : (
+                          <>
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>Mark In Use</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <ProvenanceStamp
                   madeByMark={m.madeByMark}
@@ -1452,7 +2006,8 @@ export function PassesPostpaidMembershipView({
                   approvalStatus={m.approvalStatus}
                 />
               </div>
-            ))
+                );
+              })
             )}
           </div>
         </div>

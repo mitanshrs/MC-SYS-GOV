@@ -264,6 +264,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
         const res = await executeFlexibleDebit({
           plan: planResult,
           upsertDoc,
+          removeDoc,
           txPrefix: totalIon > 0 ? 'UP' : 'PR',
           txType: totalIon > 0 ? 'TaxPayment' : 'PriorityFee',
           counterparty: `Federal Land Registry (${docId})`,

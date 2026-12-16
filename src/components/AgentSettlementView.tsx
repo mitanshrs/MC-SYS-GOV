@@ -10,10 +10,10 @@ import {
   Coins,
   Copy,
   CreditCard,
+  Hash,
   Landmark,
   Lock,
   Nfc,
-  QrCode,
   Receipt,
   Scale,
   Store,
@@ -22,9 +22,9 @@ import { db } from '../lib/firebase';
 import { useCivic } from '../context/CivicContext';
 import {
   emrToIon,
+  generateAvailablePaymentNumber,
   generateBankTxId,
   generateDocId,
-  generatePaymentNumber,
   ionToEmr,
 } from '../lib/currency';
 import { verifySecret } from '../lib/security';
@@ -86,6 +86,7 @@ export function AgentSettlementView({
     paymentRequests,
     operatorSession,
     upsertDoc,
+    removeDoc,
     notify,
   } = useCivic();
 
@@ -923,7 +924,9 @@ export function AgentSettlementView({
       : targetInput || undefined;
     const requestedFromCitizenDocId = resolvedPnTarget?.citizen?.docId;
 
-    const paymentNumber = generatePaymentNumber();
+    const paymentNumber = generateAvailablePaymentNumber(
+      paymentRequests.map((p) => p.paymentNumber || '')
+    );
     const docId = `PN-${paymentNumber}`;
     const recordId = `pn_${paymentNumber}_${Date.now()}`;
     const actorMark = operatorSession?.officialMark || activeShop.officialMark;
@@ -974,8 +977,8 @@ export function AgentSettlementView({
               branchCode: (resolvedPnTarget.bank.branchCode || 'BR-MAIN').slice(0, 32),
               alertType: 'PaymentRequest',
               severity: 'warning',
-              title: `Gov Payment Request ${formatPaymentNumberDisplay(paymentNumber)} (${amt.toLocaleString()} EMR)`,
-              message: `Government Treasury (via Agent ${activeShop.name}) requested ${amt.toLocaleString()} EMR${noteClean ? ` for "${noteClean}"` : ''}. Pay with Payment # ${paymentNumber} in Civic Bank Pay.`,
+              title: `Gov Payment Request ${formatPaymentNumberDisplay(paymentNumber)} (${amt.toLocaleString()} EMR)`.slice(0, 120),
+              message: `Government Treasury (via Agent ${activeShop.name}) requested ${amt.toLocaleString()} EMR${noteClean ? ` for "${noteClean}"` : ''}. Pay with Payment # ${paymentNumber} in Civic Bank Pay.`.slice(0, 320),
               amountEmr: amt,
               read: false,
               status: 'Active',
@@ -1011,8 +1014,8 @@ export function AgentSettlementView({
     if (posBusy || req.status !== 'Pending') return;
     setPosBusy(true);
     try {
-      await upsertDoc('finance', req.id, { status: 'Cancelled' });
-      notify(`Cancelled Payment # ${formatPaymentNumberDisplay(req.paymentNumber || req.docId)}.`, 'info');
+      await removeDoc('finance', req.id);
+      notify(`Cancelled and freed Payment # ${formatPaymentNumberDisplay(req.paymentNumber || req.docId)}.`, 'info');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not cancel Payment Number.', 'error');
     } finally {
@@ -1481,8 +1484,8 @@ export function AgentSettlementView({
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    <QrCode className="w-3.5 h-3.5" />
-                    <span>Pay # / QR</span>
+                    <Hash className="w-3.5 h-3.5" />
+                    <span>Pay # Request</span>
                   </button>
                 </div>
               </div>
@@ -1979,11 +1982,11 @@ export function AgentSettlementView({
                     disabled={posBusy || !(Number(pnAmount) > 0)}
                     className="w-full min-h-[48px] px-5 py-3 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    <QrCode className="w-4 h-4" />
+                    <Hash className="w-4 h-4" />
                     <span>
                       {posBusy
                         ? 'Creating Payment Number...'
-                        : 'Generate Gov Payment Number & Dynamic UPI QR'}
+                        : 'Generate Gov Payment Number'}
                     </span>
                   </button>
                 </form>
@@ -2002,7 +2005,7 @@ export function AgentSettlementView({
               </div>
               {shopPaymentRequests.length === 0 ? (
                 <p className="text-xs text-slate-500 py-6 text-center">
-                  No Government Payment Numbers generated at {activeShop.name} yet. Use &ldquo;Pay # / QR&rdquo; to create one.
+                  No Government Payment Numbers generated at {activeShop.name} yet. Use &ldquo;Pay # Request&rdquo; to create one.
                 </p>
               ) : (
                 <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1">

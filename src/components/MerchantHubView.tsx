@@ -6,11 +6,11 @@ import {
   CheckCircle2,
   Copy,
   CreditCard,
+  Hash,
   Landmark,
   Lock,
   Nfc,
   Plus,
-  QrCode,
   Receipt,
   ShieldCheck,
   Store,
@@ -20,9 +20,9 @@ import { BankTransaction, FinanceRecord } from '../types/civic';
 import {
   emrToIon,
   formatMat,
+  generateAvailablePaymentNumber,
   generateBankTxId,
   generateDocId,
-  generatePaymentNumber,
   ionToEmr,
 } from '../lib/currency';
 import { verifySecret } from '../lib/security';
@@ -99,6 +99,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
     operatorSession,
     isRegistryOwner,
     upsertDoc,
+    removeDoc,
     notify,
   } = useCivic();
 
@@ -1396,7 +1397,9 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       : targetInput || undefined;
     const requestedFromCitizenDocId = resolvedPnTarget?.citizen?.docId;
 
-    const paymentNumber = generatePaymentNumber();
+    const paymentNumber = generateAvailablePaymentNumber(
+      paymentRequests.map((p) => p.paymentNumber || '')
+    );
     const docId = `PN-${paymentNumber}`;
     const recordId = `pn_${paymentNumber}_${Date.now()}`;
     const actorMark = operatorSession
@@ -1450,8 +1453,8 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
               branchCode: (resolvedPnTarget.bank.branchCode || 'BR-MAIN').slice(0, 32),
               alertType: 'PaymentRequest',
               severity: 'warning',
-              title: `Payment Request ${formatPaymentNumberDisplay(paymentNumber)} (${amt.toLocaleString()} EMR)`,
-              message: `${activeMerchant.businessName} requested ${amt.toLocaleString()} EMR${noteClean ? ` for "${noteClean}"` : ''}. Pay with Payment # ${paymentNumber} in Civic Bank Pay.`,
+              title: `Payment Request ${formatPaymentNumberDisplay(paymentNumber)} (${amt.toLocaleString()} EMR)`.slice(0, 120),
+              message: `${activeMerchant.businessName} requested ${amt.toLocaleString()} EMR${noteClean ? ` for "${noteClean}"` : ''}. Pay with Payment # ${paymentNumber} in Civic Bank Pay.`.slice(0, 320),
               amountEmr: amt,
               read: false,
               status: 'Active',
@@ -1487,8 +1490,8 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
     if (busy || req.status !== 'Pending') return;
     setBusy(true);
     try {
-      await upsertDoc('finance', req.id, { status: 'Cancelled' });
-      notify(`Cancelled Payment # ${formatPaymentNumberDisplay(req.paymentNumber || req.docId)}.`, 'info');
+      await removeDoc('finance', req.id);
+      notify(`Cancelled and freed Payment # ${formatPaymentNumberDisplay(req.paymentNumber || req.docId)}.`, 'info');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not cancel Payment Number.', 'error');
     } finally {
@@ -2137,8 +2140,8 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      <QrCode className="w-3.5 h-3.5" />
-                      <span>Pay # / QR</span>
+                      <Hash className="w-3.5 h-3.5" />
+                      <span>Pay # Request</span>
                     </button>
                   </div>
                 </div>
@@ -2693,26 +2696,26 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                         disabled={busy || !(Number(pnAmount) > 0)}
                         className="w-full min-h-[48px] px-5 py-3 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
                       >
-                        <QrCode className="w-4 h-4" />
+                        <Hash className="w-4 h-4" />
                         <span>
                           {busy
                             ? 'Generating...'
                             : Number(pnAmount) > 0
-                              ? `Generate Payment # & Dynamic QR (${Number(pnAmount).toLocaleString()} EMR)`
+                              ? `Generate Payment # (${Number(pnAmount).toLocaleString()} EMR)`
                               : 'Generate Payment Number'}
                         </span>
                       </button>
                     </form>
 
-                    {/* Active & Recent Payment Numbers with Dynamic QR */}
+                    {/* Active & Recent Payment Numbers */}
                     {merchantPaymentRequests.length > 0 && (
                       <div className="space-y-3 pt-4 border-t border-slate-100">
                         <div className="flex items-center justify-between">
                           <p className="text-xs font-bold text-slate-900">
-                            Generated Payment Numbers ({merchantPaymentRequests.length})
+                            Active Payment Numbers ({merchantPaymentRequests.length})
                           </p>
                           <span className="text-[11px] text-slate-500">
-                            Share code or scan QR in Civic Bank Pay
+                            Share code to pay in Civic Bank Pay (freed after pay/cancel)
                           </span>
                         </div>
                         <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">

@@ -17,7 +17,7 @@ import { BankTransaction, FinanceRecord } from '../types/civic';
 import { formatMat, generateBankTxId, generateDocId } from '../lib/currency';
 import { FindBar } from './FindBar';
 
-type SubFilter = 'all' | 'codes' | 'transfers' | 'disputes' | 'alerts';
+type SubFilter = 'all' | 'codes' | 'transfers' | 'disputes' | 'audits' | 'alerts';
 
 export function BankRequestsAlertsView({
   scopedCitizenDocId,
@@ -32,6 +32,7 @@ export function BankRequestsAlertsView({
     bankCards,
     bankRequests,
     bankAlerts,
+    depositChecks,
     merchants,
     operatorSession,
     upsertDoc,
@@ -41,6 +42,7 @@ export function BankRequestsAlertsView({
   const [subFilter, setSubFilter] = useState<SubFilter>('all');
   const [findQuery, setFindQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [auditDrafts, setAuditDrafts] = useState<Record<string, string>>({});
 
   const canApproveBranchTransfers = Boolean(
     isGovMode &&
@@ -159,6 +161,49 @@ export function BankRequestsAlertsView({
       });
   }, [bankAlerts, scopedCitizenDocId, tellerLockedBranchCodes, findQuery, citizens]);
 
+  const visibleDepositChecks = useMemo(() => {
+    const q = findQuery.trim().toLowerCase();
+    return depositChecks
+      .filter((dc) => {
+        const st = dc.verificationStatus || '';
+        if (st !== 'ReversedMismatch' && st !== 'RecheckRequired' && st !== 'Closed') {
+          return false;
+        }
+        if (scopedCitizenDocId) {
+          return dc.citizenDocId === scopedCitizenDocId;
+        }
+        if (tellerLockedBranchCodes.length > 0) {
+          const br = (dc.branchCode || '').toUpperCase();
+          if (br && !tellerLockedBranchCodes.includes(br)) return false;
+        }
+        return true;
+      })
+      .filter((dc) => {
+        if (!q) return true;
+        const cz = citizens.find((c) => c.docId === dc.citizenDocId);
+        return [
+          dc.docId,
+          dc.depositTxId || '',
+          dc.bankDocId || '',
+          dc.branchCode || '',
+          dc.citizenDocId || '',
+          cz?.username || '',
+          dc.verificationStatus || '',
+          dc.depositorResponse || '',
+          dc.tellerResponse || '',
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(q);
+      })
+      .sort((a, b) => {
+        const aOpen = a.verificationStatus === 'ReversedMismatch' ? 0 : 1;
+        const bOpen = b.verificationStatus === 'ReversedMismatch' ? 0 : 1;
+        if (aOpen !== bOpen) return aOpen - bOpen;
+        return b.id.localeCompare(a.id);
+      });
+  }, [depositChecks, scopedCitizenDocId, tellerLockedBranchCodes, findQuery, citizens]);
+
   const otpRequests = visibleRequests.filter((r) => r.requestType === 'WithdrawalCode');
   const agentAccessRequests = visibleRequests.filter((r) => r.requestType === 'AgentAccess');
   const branchTransferRequests = visibleRequests.filter(
@@ -172,6 +217,12 @@ export function BankRequestsAlertsView({
   const activePendingCodesCount = activePendingOtps.length + pendingAgentAccess.length;
   const pendingTransfers = branchTransferRequests.filter((r) => r.status === 'Pending');
   const pendingDisputes = fraudDisputeRequests.filter((r) => r.status === 'Pending');
+  const openDepositAudits = visibleDepositChecks.filter(
+    (d) =>
+      d.verificationStatus === 'ReversedMismatch' &&
+      (d.depositorCheckStatus !== 'Responded' ||
+        d.tellerCheckStatus !== 'Responded')
+  );
   const unreadAlerts = visibleAlerts.filter((a) => !a.read);
 
   const handleCancelOtp = async (req: FinanceRecord) => {
@@ -668,9 +719,88 @@ export function BankRequestsAlertsView({
     }
   };
 
+  const handleSubmitDepositorAuditResponse = async (dc: FinanceRecord) => {
+    const draft = (auditDrafts[`dep_${dc.id}`] || '').trim();
+    if (!draft) {
+      notify('Enter your explanation as the depositor before submitting.', 'error');
+      return;
+    }
+    setBusyId(dc.id);
+    try {
+      await upsertDoc(
+        'finance',
+        dc.id,
+        {
+          depositorCheckStatus: 'Responded',
+          depositorResponse: draft.slice(0, 320),
+        },
+        false
+      );
+      setAuditDrafts((prev) => ({ ...prev, [`dep_${dc.id}`]: '' }));
+      notify(`Submitted depositor check explanation for ${dc.depositTxId || dc.docId}`, 'success');
+    } catch {
+      // Error surfaced
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSubmitTellerAuditResponse = async (dc: FinanceRecord) => {
+    if (!isGovMode || !operatorSession) {
+      notify('Only bank staff can submit a Bank Teller audit response.', 'error');
+      return;
+    }
+    const draft = (auditDrafts[`tel_${dc.id}`] || '').trim();
+    if (!draft) {
+      notify('Enter the Bank Teller verification response before submitting.', 'error');
+      return;
+    }
+    setBusyId(dc.id);
+    try {
+      await upsertDoc(
+        'finance',
+        dc.id,
+        {
+          tellerCheckStatus: 'Responded',
+          tellerResponse: `${operatorSession.officialMark}: ${draft}`.slice(0, 320),
+        },
+        false
+      );
+      setAuditDrafts((prev) => ({ ...prev, [`tel_${dc.id}`]: '' }));
+      notify(`Submitted Bank Teller response for ${dc.depositTxId || dc.docId}`, 'success');
+    } catch {
+      // Error surfaced
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCloseDepositAudit = async (dc: FinanceRecord) => {
+    if (!isGovMode || !operatorSession) return;
+    setBusyId(dc.id);
+    try {
+      await upsertDoc(
+        'finance',
+        dc.id,
+        {
+          verificationStatus: 'Closed',
+          approvedByMark: operatorSession.officialMark,
+          approvalStatus: 'Approved',
+        },
+        false
+      );
+      notify(`Closed deposit mismatch audit ${dc.depositTxId || dc.docId}`, 'success');
+    } catch {
+      // Error surfaced
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const showCodes = subFilter === 'all' || subFilter === 'codes';
   const showTransfers = subFilter === 'all' || subFilter === 'transfers';
   const showDisputes = subFilter === 'all' || subFilter === 'disputes';
+  const showAudits = subFilter === 'all' || subFilter === 'audits';
   const showAlerts = subFilter === 'all' || subFilter === 'alerts';
 
   return (
@@ -702,6 +832,10 @@ export function BankRequestsAlertsView({
               {
                 id: 'disputes',
                 label: `Fraud Disputes${pendingDisputes.length > 0 ? ` (${pendingDisputes.length})` : ''}`,
+              },
+              {
+                id: 'audits',
+                label: `Deposit Audits${openDepositAudits.length > 0 ? ` (${openDepositAudits.length})` : ''}`,
               },
               {
                 id: 'alerts',
@@ -1270,6 +1404,230 @@ export function BankRequestsAlertsView({
         </div>
       )}
 
+      {/* SECTION 2C: DEPOSIT MISMATCH AUDITS (DEPOSITOR + BANK TELLER DUAL CHECK) */}
+      {showAudits && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-700" />
+              <h3 className="text-sm font-semibold text-slate-900">
+                Deposit Mismatch Audits (Depositor &amp; Bank Teller Dual Check)
+              </h3>
+            </div>
+            <span className="text-xs font-mono text-slate-500">
+              {visibleDepositChecks.length} record{visibleDepositChecks.length === 1 ? '' : 's'}
+            </span>
+          </div>
+
+          <p className="text-xs text-slate-600">
+            When a Deposit Checker finds a mismatch twice after a blind recount, the deposit is automatically reversed and both the <strong>Depositor</strong> and the <strong>Bank Teller</strong> must explain whether there was a counting error, entry mistake, or package issue.
+          </p>
+
+          {visibleDepositChecks.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4 text-center">
+              No reversed deposit mismatch audits at this time.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {visibleDepositChecks.map((dc) => {
+                const cz = citizens.find((c) => c.docId === dc.citizenDocId);
+                const isReversed = dc.verificationStatus === 'ReversedMismatch';
+                const isClosed = dc.verificationStatus === 'Closed';
+                const canDepositorReply =
+                  (!isGovMode || Boolean(scopedCitizenDocId)) &&
+                  dc.verificationStatus === 'ReversedMismatch';
+                const canTellerReply =
+                  isGovMode && dc.verificationStatus === 'ReversedMismatch';
+                return (
+                  <div
+                    key={dc.id}
+                    className={`border rounded-xl p-4 space-y-3 ${
+                      isReversed
+                        ? 'bg-red-50/50 border-red-200'
+                        : isClosed
+                        ? 'bg-slate-50/70 border-slate-200'
+                        : 'bg-amber-50/50 border-amber-200'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                          <span className="font-bold text-slate-900">
+                            {dc.depositTxId || dc.docId}
+                          </span>
+                          <span className="text-slate-400">·</span>
+                          <span className="text-slate-700">{dc.docId}</span>
+                          <span className="text-slate-400">·</span>
+                          <span className="text-blue-700 font-semibold">{dc.bankDocId}</span>
+                          <span className="text-slate-400">·</span>
+                          <span
+                            className={`font-sans text-[11px] font-semibold ${
+                              isReversed
+                                ? 'text-red-700'
+                                : isClosed
+                                ? 'text-emerald-700'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            {dc.verificationStatus}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-700">
+                          Depositor:{' '}
+                          <strong className="font-mono text-slate-900">
+                            {cz ? `${cz.username} (${dc.citizenDocId})` : dc.citizenDocId}
+                          </strong>{' '}
+                          · Credited Before Reversal:{' '}
+                          <strong className="font-mono text-slate-900">
+                            {dc.creditedEmr && dc.creditedEmr > 0
+                              ? `${dc.creditedEmr.toLocaleString()} EMR`
+                              : `${formatMat(dc.creditedMatIon ?? 0)}`}
+                          </strong>
+                          {dc.reversalTxId ? ` · Reversal Tx: ${dc.reversalTxId}` : ''}
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-500">
+                          Teller: {dc.madeByMark || '—'} · Checker: {dc.approvedByMark || '—'} · Attempts: {dc.mismatchAttempts ?? 0}
+                          {dc.boxUsed ? ' · Boxed (>1 stack)' : ' · Single Tag'}
+                        </p>
+                        {dc.expectedCountsSummary && (
+                          <p className="text-[11px] text-slate-600">
+                            <span className="font-semibold">Teller Tagged Count:</span>{' '}
+                            {dc.expectedCountsSummary}
+                          </p>
+                        )}
+                        {dc.counted1Summary && (
+                          <p className="text-[11px] text-slate-600">
+                            <span className="font-semibold">Checker 1st Count:</span>{' '}
+                            {dc.counted1Summary}
+                          </p>
+                        )}
+                        {dc.counted2Summary && (
+                          <p className="text-[11px] text-slate-600">
+                            <span className="font-semibold">Checker 2nd Count:</span>{' '}
+                            {dc.counted2Summary}
+                          </p>
+                        )}
+                      </div>
+
+                      {isGovMode &&
+                        dc.verificationStatus === 'ReversedMismatch' &&
+                        dc.depositorCheckStatus === 'Responded' &&
+                        dc.tellerCheckStatus === 'Responded' && (
+                          <button
+                            type="button"
+                            disabled={busyId === dc.id}
+                            onClick={() => void handleCloseDepositAudit(dc)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer shrink-0"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Mark Audit Closed</span>
+                          </button>
+                        )}
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                      {/* Depositor Check Box */}
+                      <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-900">
+                            1. Depositor Response
+                          </span>
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              dc.depositorCheckStatus === 'Responded'
+                                ? 'text-emerald-700'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            {dc.depositorCheckStatus || 'Pending'}
+                          </span>
+                        </div>
+                        {dc.depositorResponse && (
+                          <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded p-2">
+                            {dc.depositorResponse}
+                          </p>
+                        )}
+                        {canDepositorReply && (
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={auditDrafts[`dep_${dc.id}`] || ''}
+                              onChange={(e) =>
+                                setAuditDrafts((prev) => ({
+                                  ...prev,
+                                  [`dep_${dc.id}`]: e.target.value,
+                                }))
+                              }
+                              placeholder="Explain exact items handed to teller..."
+                              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            />
+                            <button
+                              type="button"
+                              disabled={busyId === dc.id}
+                              onClick={() => void handleSubmitDepositorAuditResponse(dc)}
+                              className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer shrink-0"
+                            >
+                              Submit
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Bank Teller Check Box */}
+                      <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-900">
+                            2. Bank Teller Response
+                          </span>
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              dc.tellerCheckStatus === 'Responded'
+                                ? 'text-emerald-700'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            {dc.tellerCheckStatus || 'Pending'}
+                          </span>
+                        </div>
+                        {dc.tellerResponse && (
+                          <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded p-2">
+                            {dc.tellerResponse}
+                          </p>
+                        )}
+                        {canTellerReply && (
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={auditDrafts[`tel_${dc.id}`] || ''}
+                              onChange={(e) =>
+                                setAuditDrafts((prev) => ({
+                                  ...prev,
+                                  [`tel_${dc.id}`]: e.target.value,
+                                }))
+                              }
+                              placeholder="Teller counter check / tag note..."
+                              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                            />
+                            <button
+                              type="button"
+                              disabled={busyId === dc.id}
+                              onClick={() => void handleSubmitTellerAuditResponse(dc)}
+                              className="px-3 py-1.5 text-xs font-medium text-white bg-amber-700 rounded-lg hover:bg-amber-800 disabled:opacity-50 cursor-pointer shrink-0"
+                            >
+                              Submit
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* SECTION 3: BIG PAYMENT & BANKING ALERTS */}
       {showAlerts && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
@@ -1353,6 +1711,8 @@ export function BankRequestsAlertsView({
                               ? 'INTEREST CREDITED'
                               : alert.alertType === 'PaymentRequest'
                               ? 'PAYMENT REQUEST'
+                              : alert.alertType === 'DepositMismatch'
+                              ? 'DEPOSIT MISMATCH'
                               : 'CARD ACTIVITY'}
                           </span>
                           {!alert.read && (

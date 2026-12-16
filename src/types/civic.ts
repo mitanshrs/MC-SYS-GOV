@@ -19,6 +19,7 @@ export type StaffRank =
   | 'Station Checker'
   | 'City Entry Checker'
   | 'Bank Branch Teller'
+  | 'Bank Deposit Checker'
   | 'Bank Branch Manager'
   | 'Checkpoint Worker'
   | 'Doc Office Worker'
@@ -214,6 +215,7 @@ export interface HighwayCheckpoint {
   vipLaneEnabled: boolean;
   gateStatus?: CheckpointGateStatus; // 'Active' (default manned), 'OffOpen' (gate off/open; highway ticket assumed), 'FreeOpen' (0 ION free connector)
   bypassFromOrigins?: string[]; // Origin area codes that bypass this checkpoint on trunk traffic (e.g. ['MC-03'] bypasses MC-02-01)
+  chargeWhenBypassed?: boolean; // When true (default), bypassed checkpoint toll still applies for highway usage
   assumedTicketFrom?: string; // Upstream active gate code covering travelers on this open highway segment (e.g. 'MC-03-01')
 }
 
@@ -241,6 +243,7 @@ export interface PostpaidTrip {
   workerUsername: string;
   workerMark: string;
   settled: boolean;
+  claimKind?: 'Direct' | 'Bypass' | 'OpenGate' | 'Station' | 'CityEntry';
 }
 
 export interface TransitPass {
@@ -263,7 +266,8 @@ export interface TransitPass {
   coveredLineIds?: string[];
   priceIon: number;
   paidCurrency: CurrencyChoice;
-  status: 'Pending' | 'Active' | 'Expired' | 'Revoked' | 'Declined' | 'Suspended';
+  status: 'Pending' | 'Active' | 'Used' | 'Expired' | 'Revoked' | 'Declined' | 'Suspended';
+  readyForUse?: boolean; // true or undefined = In Use; false = Not To Be Used (Emergency Hold)
   declineReason?: string;
   // Postpaid fields
   creditLimitIon?: number;
@@ -424,6 +428,7 @@ export interface BankTransaction {
     | 'InterestPayout'
     | 'CreditInterest'
     | 'Refund'
+    | 'DepositReversal'
     | 'CardPaymentTax';
   amountEmr?: number;
   amountIon?: number;
@@ -458,8 +463,9 @@ export interface FinanceRecord {
     | 'bank_alert'
     | 'merchant'
     | 'quick_pay'
-    | 'payment_request';
-  docId: string; // BK-xxxx, BR-xxxx, TX-xxxx, SC-xxxx, CD-xxxx, BTR-xxxx, OTP-xxxx, FRD-xxxx, ALR-xxxx, MR-xxxx, QP-xxxx, PN-xxxx
+    | 'payment_request'
+    | 'deposit_check';
+  docId: string; // BK-xxxx, BR-xxxx, TX-xxxx, SC-xxxx, CD-xxxx, BTR-xxxx, OTP-xxxx, FRD-xxxx, ALR-xxxx, MR-xxxx, QP-xxxx, PN-xxxx, DCK-xxxx
   citizenDocId?: string;
   // Branch & Multi-Account Banking fields
   branchCode?: string; // e.g. BR-MC01-MAIN
@@ -562,12 +568,36 @@ export interface FinanceRecord {
     | 'FraudDispute'
     | 'InterestPayout'
     | 'PaymentRequest'
-    | 'AgentAccess';
+    | 'AgentAccess'
+    | 'DepositMismatch';
   severity?: 'info' | 'warning' | 'high';
   title?: string;
   message?: string;
   amountEmr?: number;
   read?: boolean;
+  // Deposit Checker Chest -> Money Safe & Dual Mismatch Audit fields (kind === 'deposit_check')
+  depositTxId?: string; // Matching teller DP- tag ID on physical bag / chest box
+  chestStatus?: 'InChest' | 'InSafe' | 'HeldMismatch';
+  verificationStatus?: 'PendingCheck' | 'RecheckRequired' | 'Verified' | 'ReversedMismatch' | 'Closed';
+  depositAssetType?: 'EMR' | 'MAT' | 'MIXED';
+  expectedEmr?: number;
+  expectedMatIon?: number;
+  creditedEmr?: number;
+  creditedMatIon?: number;
+  conversionApplied?: boolean;
+  conversionFeePct?: number;
+  conversionFeeEmr?: number;
+  stacksUsed?: number;
+  boxUsed?: boolean;
+  expectedCountsSummary?: string;
+  counted1Summary?: string;
+  counted2Summary?: string;
+  mismatchAttempts?: number;
+  reversalTxId?: string;
+  depositorCheckStatus?: 'Pending' | 'Responded';
+  depositorResponse?: string;
+  tellerCheckStatus?: 'Pending' | 'Responded';
+  tellerResponse?: string;
   // Tax fields
   category?: 'Land' | 'Civic' | 'Transit' | 'Business';
   linkedPlotDocId?: string;

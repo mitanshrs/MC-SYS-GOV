@@ -65,6 +65,7 @@ export function CitizenPortal() {
     bankAlerts,
     taxBills,
     upsertDoc,
+    removeDoc,
     setCitizenPrivatePassword,
     registerCitizenPasskeyForAccount,
     removeCitizenPasskey,
@@ -178,6 +179,7 @@ export function CitizenPortal() {
         counterparty: `Priority Approval Queue (${req.targetDocId})`,
         note: `Priority Approval boost (${boostTier}) for ${req.targetDocId}`,
         upsertDoc,
+        removeDoc,
       });
       const nextFeeIon = (req.priorityFeeIon ?? 0) + effectiveBoostIon;
       const resolvedTier = boostTier === 'Standard' ? 'Express' : boostTier;

@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
   AlertTriangle,
   ArrowLeftRight,
   ArrowRightLeft,
   AtSign,
   Building2,
   CheckCircle2,
+  ClipboardCheck,
   Copy,
   CreditCard,
   Flag,
@@ -16,16 +18,23 @@ import {
   Receipt,
   Search,
   Send,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Snowflake,
   Star,
+  Tag,
   Trash2,
   TrendingUp,
 } from 'lucide-react';
 import { isBankBranchRank, useCivic } from '../context/CivicContext';
 import {
+  DEFAULT_MAT_TO_EMR_FEE_PCT,
+  EMPTY_PHYSICAL_COUNTS,
+  PhysicalCurrencyCounts,
+  calculateMatToEmrWithFee,
   emrToIon,
+  evaluatePhysicalCurrencyCounts,
   formatMat,
   generateBankTxId,
   generateCardNumber,
@@ -73,6 +82,7 @@ import { CitizenCodeInput } from './CitizenCodeInput';
 import { FindBar } from './FindBar';
 import { PinPromptModal } from './PinPromptModal';
 import { BankSecurityPinsPanel } from './BankSecurityPinsPanel';
+import { DenominationCounterPanel } from './DenominationCounterPanel';
 
 const ACCOUNT_TYPES: BankAccountType[] = ['Savings', 'Current', 'Business'];
 const CARD_NETWORKS: CardNetwork[] = ['RuPay', 'Visa', 'Mastercard'];
@@ -101,6 +111,7 @@ export function CivicBankView({
     bankAccounts,
     bankCards,
     bankRequests,
+    depositChecks,
     merchants,
     taxBills,
     operatorSession,
@@ -114,6 +125,19 @@ export function CivicBankView({
   const areas = territories.filter((t) => t.kind === 'city' || t.kind === 'special');
   const canUseBank = !isGovMode || hasTool('bank');
   const isBankTeller = !readOnly && isGovMode && hasTool('bank');
+  const isDepositChecker = Boolean(
+    !readOnly &&
+      isGovMode &&
+      hasTool('bank') &&
+      (operatorSession?.rank === 'Bank Deposit Checker' ||
+        operatorSession?.rank === 'Bank Branch Manager' ||
+        operatorSession?.rank === 'Official Gov' ||
+        operatorSession?.canApproveGovWorker ||
+        operatorSession?.canApproveOfficialGov)
+  );
+  const isPureDepositChecker = Boolean(
+    isDepositChecker && operatorSession?.rank === 'Bank Deposit Checker'
+  );
   const canIssueTaxes = !readOnly && isGovMode && hasTool('taxes');
 
   const [lookupBankCzId, setLookupBankCzId] = useState<string>('');
@@ -173,7 +197,8 @@ export function CivicBankView({
   const canManageBranches =
     isBankTeller &&
     lockedBranchCodes.length === 0 &&
-    operatorSession?.rank !== 'Bank Branch Teller';
+    operatorSession?.rank !== 'Bank Branch Teller' &&
+    operatorSession?.rank !== 'Bank Deposit Checker';
 
   // Active Bank Branch for Teller Operations
   const [activeBranchId, setActiveBranchId] = useState<string>('');
@@ -380,9 +405,24 @@ export function CivicBankView({
   const [matGol, setMatGol] = useState(0);
   const [matIon, setMatIon] = useState(0);
 
+  // Denomination Counter + Tagged Chest Staging + MAT -> Emerald Conversion Fee
+  const [tellerCounts, setTellerCounts] = useState<PhysicalCurrencyCounts>({
+    ...EMPTY_PHYSICAL_COUNTS,
+  });
+  const [depositConvertMatToEmr, setDepositConvertMatToEmr] = useState(false);
+  const [depositMatFeePct, setDepositMatFeePct] = useState(DEFAULT_MAT_TO_EMR_FEE_PCT);
+
+  // Bank Deposit Checker (Blind Verification Console + Mismatch Dual Audit)
+  const [checkerDepositLookup, setCheckerDepositLookup] = useState('');
+  const [checkerCounts, setCheckerCounts] = useState<PhysicalCurrencyCounts>({
+    ...EMPTY_PHYSICAL_COUNTS,
+  });
+  const [tellerAuditNotes, setTellerAuditNotes] = useState<Record<string, string>>({});
+
   // Exchange (In-Branch Only)
   const [exchangeDir, setExchangeDir] = useState<'MAT_TO_EMR' | 'EMR_TO_MAT'>('MAT_TO_EMR');
   const [exchangeAmt, setExchangeAmt] = useState(100);
+  const [exchangeMatFeePct, setExchangeMatFeePct] = useState(DEFAULT_MAT_TO_EMR_FEE_PCT);
 
   // UPI Payment State (Bank Balance OR RuPay Credit Card!)
   const [upiSource, setUpiSource] = useState<string>('bank'); // 'bank' | `card:${card.id}`
@@ -1467,6 +1507,333 @@ export function CivicBankView({
     });
   };
 
+  // Tagged Chest Deposit with Denomination Counter & Optional MAT -> EMR Conversion Fee
+  const handleTaggedChestDeposit = async () => {
+    if (!isBankTeller || !activeBank) return;
+    if (!activeBranch) {
+      notify('Select or create a Bank Branch first.', 'error');
+      return;
+    }
+    if (!isAccountAtActiveBranch) {
+      notify(`Only workers at ${activeBank.branchCode} can manage this account.`, 'error');
+      return;
+    }
+    const evaluated = evaluatePhysicalCurrencyCounts(tellerCounts);
+    if (evaluated.totalEmr <= 0 && evaluated.totalMatIon <= 0) {
+      notify('Enter at least one Emerald or MAT item in the denomination counter.', 'error');
+      return;
+    }
+
+    await runSafe(async () => {
+      const branchCode = activeBranch.branchCode || activeBranch.docId;
+      const branchName = activeBranch.branchName || branchCode;
+      const tellerMark = (operatorSession?.officialMark || 'MC-01-GOV-D3-028').slice(0, 80);
+      const txId = generateBankTxId('DP', activeBranch.areaCode || branchCode);
+      const dckDocId = generateDocId('DCK', branchCode);
+
+      const conversionApplied = Boolean(depositConvertMatToEmr && evaluated.totalMatIon > 0);
+      const conv = conversionApplied
+        ? calculateMatToEmrWithFee(evaluated.totalMatIon, emrPerIon, depositMatFeePct)
+        : { grossEmr: 0, feePct: 0, feeEmr: 0, netEmr: 0 };
+
+      const creditedEmr = Number((evaluated.totalEmr + conv.netEmr).toFixed(2));
+      const creditedMatIon = conversionApplied ? 0 : evaluated.totalMatIon;
+      const assetType: 'EMR' | 'MAT' | 'MIXED' =
+        evaluated.totalEmr > 0 && evaluated.totalMatIon > 0
+          ? 'MIXED'
+          : evaluated.totalEmr > 0
+          ? 'EMR'
+          : 'MAT';
+
+      const convSuffix = conversionApplied
+        ? ` (MAT converted @ ${conv.feePct}% fee: -${conv.feeEmr} EMR → +${conv.netEmr} EMR)`
+        : '';
+      const packLabel = evaluated.boxUsed
+        ? `BOX (${evaluated.totalSlots} stacks, Tag ${txId})`
+        : `Single Tag ${txId}`;
+
+      await upsertDoc(
+        'finance',
+        activeBank.id,
+        {
+          ...(creditedEmr > 0
+            ? {
+                emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) + creditedEmr).toFixed(2)),
+              }
+            : {}),
+          ...(creditedMatIon > 0
+            ? { matVaultIon: (activeBank.matVaultIon ?? 0) + creditedMatIon }
+            : {}),
+          lastMovementAt: new Date().toISOString(),
+          transactions: [
+            {
+              id: `tx_${Date.now()}`,
+              txId,
+              timestamp: nowStr(),
+              type: 'Deposit',
+              ...(creditedEmr > 0 ? { amountEmr: creditedEmr } : {}),
+              ...(creditedMatIon > 0 ? { amountIon: creditedMatIon } : {}),
+              branchCode,
+              branchName,
+              tellerMark,
+              note: `Tagged Chest Deposit [${packLabel}]: ${evaluated.summary}${convSuffix} · Awaiting Deposit Checker`,
+            },
+            ...(activeBank.transactions || []),
+          ].slice(0, 100),
+        },
+        false
+      );
+
+      await upsertDoc(
+        'finance',
+        `fin_dck_${Date.now()}`,
+        {
+          kind: 'deposit_check',
+          docId: dckDocId.slice(0, 40),
+          depositTxId: txId.slice(0, 40),
+          citizenDocId: (activeBank.citizenDocId || '').slice(0, 40),
+          bankAccountId: activeBank.id.slice(0, 128),
+          bankDocId: activeBank.docId.slice(0, 40),
+          branchCode: branchCode.slice(0, 32),
+          branchName: branchName.slice(0, 120),
+          chestStatus: 'InChest',
+          verificationStatus: 'PendingCheck',
+          depositAssetType: assetType,
+          expectedEmr: evaluated.totalEmr,
+          expectedMatIon: evaluated.totalMatIon,
+          creditedEmr,
+          creditedMatIon,
+          conversionApplied,
+          conversionFeePct: conv.feePct,
+          conversionFeeEmr: conv.feeEmr,
+          stacksUsed: evaluated.totalSlots,
+          boxUsed: evaluated.boxUsed,
+          expectedCountsSummary: evaluated.summary.slice(0, 240),
+          mismatchAttempts: 0,
+          status: 'Pending',
+          madeByMark: tellerMark,
+          approvalStatus: 'Pending_Gov_Worker',
+        },
+        true
+      );
+
+      const bigEqEmr = creditedEmr + ionToEmr(creditedMatIon, emrPerIon);
+      await maybeEmitBigPaymentAlert(
+        activeBank,
+        bigEqEmr,
+        `Big Chest Deposit (${txId})`,
+        `${txId}: Staged ${evaluated.summary} (${packLabel}) on ${activeBank.docId} at ${branchCode}.`
+      );
+
+      setTellerCounts({ ...EMPTY_PHYSICAL_COUNTS });
+      setLastReceipt({
+        txId,
+        kind: evaluated.boxUsed
+          ? 'Boxed Chest Deposit (> 1 Stack)'
+          : 'Tagged Chest Deposit',
+        summary: `${evaluated.summary}${convSuffix} → Placed in ${branchCode} Chest for Deposit Checker`,
+        branch: `${branchCode} (${branchName})`,
+      });
+      notify(
+        `${txId}: Tagged${evaluated.boxUsed ? ' & Boxed' : ''} deposit placed in ${branchCode} Chest for verification.`,
+        'success'
+      );
+    });
+  };
+
+  // Bank Deposit Checker: Blind Verification -> Money Safe OR Recheck -> Reversal + Dual Audit
+  const handleVerifyChestDeposit = async (chk: FinanceRecord) => {
+    if (!isDepositChecker) return;
+    const counted = evaluatePhysicalCurrencyCounts(checkerCounts);
+    if (counted.totalEmr <= 0 && counted.totalMatIon <= 0) {
+      notify('Enter the physical items you counted before verifying.', 'error');
+      return;
+    }
+
+    const expectedEmr = chk.expectedEmr ?? 0;
+    const expectedMatIon = chk.expectedMatIon ?? 0;
+    const isExactMatch =
+      counted.totalEmr === expectedEmr && counted.totalMatIon === expectedMatIon;
+    const checkerMark = (operatorSession?.officialMark || 'BANK-CHECKER').slice(0, 80);
+
+    await runSafe(async () => {
+      if (isExactMatch) {
+        const attempts = chk.mismatchAttempts ?? 0;
+        await upsertDoc(
+          'finance',
+          chk.id,
+          {
+            chestStatus: 'InSafe',
+            verificationStatus: 'Verified',
+            status: 'Approved',
+            approvedByMark: checkerMark,
+            approvalStatus: 'Approved',
+            ...(attempts === 0
+              ? { counted1Summary: counted.summary.slice(0, 240) }
+              : { counted2Summary: counted.summary.slice(0, 240) }),
+          },
+          false
+        );
+        setCheckerCounts({ ...EMPTY_PHYSICAL_COUNTS });
+        setCheckerDepositLookup('');
+        notify(
+          `${chk.depositTxId || chk.docId} MATCHED (${counted.summary})! Moved from Chest to Money Safe.`,
+          'success'
+        );
+        return;
+      }
+
+      // Mismatch #1 -> Require Recheck (do NOT reverse yet)
+      if ((chk.mismatchAttempts ?? 0) === 0) {
+        await upsertDoc(
+          'finance',
+          chk.id,
+          {
+            verificationStatus: 'RecheckRequired',
+            mismatchAttempts: 1,
+            counted1Summary: counted.summary.slice(0, 240),
+          },
+          false
+        );
+        setCheckerCounts({ ...EMPTY_PHYSICAL_COUNTS });
+        notify(
+          `1st Count Mismatch on ${chk.depositTxId || chk.docId} (You counted: ${counted.summary}). Please RECHECK carefully and submit a 2nd blind count.`,
+          'error'
+        );
+        return;
+      }
+
+      // Mismatch #2 -> Undo / Reverse Deposit + Open Dual Audit with Depositor & Teller
+      const targetBank = bankAccounts.find(
+        (b) => b.id === chk.bankAccountId || b.docId === chk.bankDocId
+      );
+      const reversalTxId = generateBankTxId('RF', chk.branchCode || 'REV');
+      const revEmr = chk.creditedEmr ?? 0;
+      const revIon = chk.creditedMatIon ?? 0;
+
+      if (targetBank && (revEmr > 0 || revIon > 0)) {
+        const reversalTx: BankTransaction = {
+          id: `tx_${Date.now()}_rev`,
+          txId: reversalTxId,
+          timestamp: nowStr(),
+          type: 'DepositReversal',
+          ...(revEmr > 0 ? { amountEmr: -revEmr } : {}),
+          ...(revIon > 0 ? { amountIon: -revIon } : {}),
+          branchCode: chk.branchCode,
+          branchName: chk.branchName,
+          tellerMark: checkerMark,
+          note: `Auto-Reversed Deposit ${chk.depositTxId || chk.docId} after 2nd Deposit Checker count mismatch (Pending Depositor & Teller audit)`,
+        };
+        await upsertDoc(
+          'finance',
+          targetBank.id,
+          {
+            ...(revEmr > 0
+              ? {
+                  emeraldBalance: Number(
+                    Math.max(0, (targetBank.emeraldBalance ?? 0) - revEmr).toFixed(2)
+                  ),
+                }
+              : {}),
+            ...(revIon > 0
+              ? { matVaultIon: Math.max(0, (targetBank.matVaultIon ?? 0) - revIon) }
+              : {}),
+            transactions: [reversalTx, ...(targetBank.transactions || [])].slice(0, 100),
+          },
+          false
+        );
+      }
+
+      await upsertDoc(
+        'finance',
+        chk.id,
+        {
+          chestStatus: 'HeldMismatch',
+          verificationStatus: 'ReversedMismatch',
+          status: 'Declined',
+          mismatchAttempts: 2,
+          counted2Summary: counted.summary.slice(0, 240),
+          reversalTxId: reversalTxId.slice(0, 40),
+          depositorCheckStatus: 'Pending',
+          tellerCheckStatus: 'Pending',
+          approvedByMark: checkerMark,
+          approvalStatus: 'Declined',
+        },
+        false
+      );
+
+      if (chk.citizenDocId) {
+        const alrDocId = generateDocId('ALR', chk.branchCode || 'CHK');
+        await upsertDoc(
+          'finance',
+          `fin_alr_${Date.now()}`,
+          {
+            kind: 'bank_alert',
+            docId: alrDocId.slice(0, 40),
+            citizenDocId: chk.citizenDocId.slice(0, 40),
+            bankAccountId: (chk.bankAccountId || '').slice(0, 128),
+            bankDocId: (chk.bankDocId || '').slice(0, 40),
+            branchCode: (chk.branchCode || 'BR-MAIN').slice(0, 32),
+            alertType: 'DepositMismatch',
+            severity: 'high',
+            title: `Deposit ${chk.depositTxId || chk.docId} Undone — Count Mismatch`.slice(0, 120),
+            message: `Deposit ${chk.depositTxId} (${chk.expectedCountsSummary}) did not match the Chest Check twice (Checker counted ${counted.summary}). Reversed (${reversalTxId}). Open Requests & Alerts to submit your Depositor check response alongside Teller ${chk.madeByMark || ''}.`.slice(0, 320),
+            amountEmr: revEmr,
+            read: false,
+            status: 'Active',
+            madeByMark: checkerMark,
+            approvedByMark: checkerMark,
+            approvalStatus: 'Approved',
+          },
+          true
+        );
+      }
+
+      setCheckerCounts({ ...EMPTY_PHYSICAL_COUNTS });
+      notify(
+        `${chk.depositTxId || chk.docId} REVERSED (${reversalTxId}) after 2nd mismatch! Audit queries sent to Depositor & Teller.`,
+        'error'
+      );
+    });
+  };
+
+  const handleSubmitTellerAuditResponse = async (chk: FinanceRecord) => {
+    const resp = (tellerAuditNotes[chk.id] || '').trim();
+    if (!resp) {
+      notify('Enter an explanation from the Bank Teller before submitting.', 'error');
+      return;
+    }
+    await runSafe(async () => {
+      await upsertDoc(
+        'finance',
+        chk.id,
+        {
+          tellerCheckStatus: 'Responded',
+          tellerResponse: `${resp} (By ${operatorSession?.officialMark || 'Teller'})`.slice(0, 320),
+        },
+        false
+      );
+      setTellerAuditNotes((prev) => ({ ...prev, [chk.id]: '' }));
+      notify(`Submitted Bank Teller audit explanation for ${chk.depositTxId || chk.docId}`, 'success');
+    });
+  };
+
+  const handleCloseDepositMismatchAudit = async (chk: FinanceRecord) => {
+    if (!isDepositChecker) return;
+    await runSafe(async () => {
+      await upsertDoc(
+        'finance',
+        chk.id,
+        {
+          verificationStatus: 'Closed',
+          approvedByMark: (operatorSession?.officialMark || 'BANK-CHECKER').slice(0, 80),
+        },
+        false
+      );
+      notify(`Closed mismatch audit for ${chk.depositTxId || chk.docId}`, 'info');
+    });
+  };
+
   const handleExchange = async () => {
     if (!isBankTeller || !activeBank || exchangeAmt <= 0 || !isAccountAtActiveBranch) return;
     const branchCode = activeBranch?.branchCode || activeBranch?.docId || activeBank.branchCode || 'BR-MC01-MAIN';
@@ -1477,30 +1844,33 @@ export function CivicBankView({
           notify('Insufficient Mat Vault ION for conversion.', 'error');
           return;
         }
-        const gainedEmr = ionToEmr(exchangeAmt, emrPerIon);
+        const conv = calculateMatToEmrWithFee(exchangeAmt, emrPerIon, exchangeMatFeePct);
         await upsertDoc(
           'finance',
           activeBank.id,
           {
             matVaultIon: (activeBank.matVaultIon ?? 0) - exchangeAmt,
-            emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) + gainedEmr).toFixed(2)),
+            emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) + conv.netEmr).toFixed(2)),
             transactions: [
               {
                 id: `tx_${Date.now()}`,
                 timestamp: nowStr(),
                 type: 'Exchange',
                 amountIon: -exchangeAmt,
-                amountEmr: gainedEmr,
+                amountEmr: conv.netEmr,
                 branchCode,
                 branchName,
-                note: `Converted ${formatMat(exchangeAmt)} → ${gainedEmr} EMR (1 ION = ${emrPerIon} EMR)`,
+                note: `Converted ${formatMat(exchangeAmt)} → ${conv.netEmr} EMR (Gross ${conv.grossEmr} EMR - ${conv.feePct}% fee ${conv.feeEmr} EMR)`,
               },
               ...(activeBank.transactions || []),
             ].slice(0, 100),
           },
           false
         );
-        notify(`Exchanged ${formatMat(exchangeAmt)} into ${gainedEmr} EMR`, 'success');
+        notify(
+          `Exchanged ${formatMat(exchangeAmt)} into ${conv.netEmr} EMR (Fee: ${conv.feeEmr} EMR @ ${conv.feePct}%)`,
+          'success'
+        );
       } else {
         if ((activeBank.emeraldBalance ?? 0) < exchangeAmt) {
           notify('Insufficient EMR balance for conversion.', 'error');
@@ -2743,6 +3113,304 @@ export function CivicBankView({
         </div>
       )}
 
+      {/* BANK DEPOSIT CHECKER — CHEST TO MONEY SAFE BLIND VERIFICATION STATION */}
+      {isDepositChecker && (() => {
+        const branchDepositChecks = depositChecks.filter((d) => {
+          if (lockedBranchCodes.length > 0) {
+            return lockedBranchCodes.includes((d.branchCode || '').toUpperCase());
+          }
+          if (activeBranchCode) {
+            return (d.branchCode || '').toUpperCase() === activeBranchCode;
+          }
+          return true;
+        });
+        const pendingChestChecks = branchDepositChecks.filter(
+          (d) =>
+            d.verificationStatus === 'PendingCheck' ||
+            d.verificationStatus === 'RecheckRequired'
+        );
+        const mismatchAudits = branchDepositChecks.filter(
+          (d) => d.verificationStatus === 'ReversedMismatch'
+        );
+        const safeVerifiedCount = branchDepositChecks.filter(
+          (d) => d.verificationStatus === 'Verified' || d.chestStatus === 'InSafe'
+        ).length;
+
+        const lookupClean = checkerDepositLookup.trim().toLowerCase();
+        const activeCheckTarget =
+          (lookupClean
+            ? branchDepositChecks.find(
+                (d) =>
+                  (d.depositTxId || '').toLowerCase() === lookupClean ||
+                  d.docId.toLowerCase() === lookupClean
+              )
+            : pendingChestChecks[0]) || null;
+
+        return (
+          <div className="bg-white border border-indigo-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <ClipboardCheck className="w-5 h-5 text-indigo-700 mt-0.5 shrink-0" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Bank Deposit Checker — Chest → Money Safe Station
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Enter the tagged <strong>Deposit ID (DP-...)</strong> from the chest bag/box and blind-count all physical Emeralds &amp; MAT items. Match moves funds to the <strong>Money Safe</strong>; 1st mismatch triggers a <strong>Recheck</strong>; 2nd mismatch reverses the deposit and opens a <strong>Depositor + Teller Audit</strong>.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                <span className="px-2.5 py-1 bg-amber-50 border border-amber-200 text-amber-900 rounded-md font-semibold">
+                  In Chest: {pendingChestChecks.length}
+                </span>
+                <span className="px-2.5 py-1 bg-red-50 border border-red-200 text-red-900 rounded-md font-semibold">
+                  Mismatch Audits: {mismatchAudits.length}
+                </span>
+                <span className="px-2.5 py-1 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-md font-semibold">
+                  In Safe: {safeVerifiedCount}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+              <div className="md:col-span-5">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Enter Deposit Tag ID (DP-...) or Verification Doc ID (DCK-...)
+                </label>
+                <input
+                  type="text"
+                  value={checkerDepositLookup}
+                  onChange={(e) => {
+                    setCheckerDepositLookup(e.target.value);
+                    setCheckerCounts({ ...EMPTY_PHYSICAL_COUNTS });
+                  }}
+                  placeholder="e.g. DP-MC01-4812"
+                  className="w-full px-3 py-2 text-xs font-mono uppercase bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-700"
+                />
+              </div>
+              {pendingChestChecks.length > 0 && (
+                <div className="md:col-span-7 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500 mr-1">Pending in Chest:</span>
+                  {pendingChestChecks.map((d) => {
+                    const selected = activeCheckTarget?.id === d.id;
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => {
+                          setCheckerDepositLookup(d.depositTxId || d.docId);
+                          setCheckerCounts({ ...EMPTY_PHYSICAL_COUNTS });
+                        }}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-mono rounded-lg border cursor-pointer ${
+                          selected
+                            ? 'bg-indigo-700 text-white border-indigo-700'
+                            : d.verificationStatus === 'RecheckRequired'
+                            ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                            : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Tag className="w-3 h-3" />
+                        <span>{d.depositTxId || d.docId}</span>
+                        {d.boxUsed && <span className="opacity-80">[BOX]</span>}
+                        {d.verificationStatus === 'RecheckRequired' && (
+                          <span className="font-sans font-bold">· RECHECK</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {activeCheckTarget ? (
+              <div className="border border-slate-200 rounded-xl p-4 space-y-3 bg-slate-50/40">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 font-mono">
+                    <span className="font-bold text-indigo-800">
+                      Tag {activeCheckTarget.depositTxId || activeCheckTarget.docId}
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <span>Account {activeCheckTarget.bankDocId}</span>
+                    <span className="text-slate-400">·</span>
+                    <span>Teller {activeCheckTarget.madeByMark}</span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                        activeCheckTarget.boxUsed
+                          ? 'bg-amber-50 border-amber-300 text-amber-900'
+                          : 'bg-white border-slate-300 text-slate-700'
+                      }`}
+                    >
+                      <Archive className="w-3 h-3" />
+                      <span>
+                        {activeCheckTarget.boxUsed
+                          ? `Box Used (${activeCheckTarget.stacksUsed ?? 2}+ stacks)`
+                          : 'Single Tag Only'}
+                      </span>
+                    </span>
+                  </div>
+                  <span
+                    className={`font-semibold text-xs ${
+                      activeCheckTarget.verificationStatus === 'Verified'
+                        ? 'text-emerald-700'
+                        : activeCheckTarget.verificationStatus === 'RecheckRequired'
+                        ? 'text-amber-700'
+                        : activeCheckTarget.verificationStatus === 'ReversedMismatch'
+                        ? 'text-red-700'
+                        : 'text-indigo-700'
+                    }`}
+                  >
+                    {activeCheckTarget.verificationStatus === 'RecheckRequired'
+                      ? 'RECHECK REQUIRED (Attempt #2)'
+                      : activeCheckTarget.verificationStatus === 'Verified'
+                      ? 'In Money Safe (Verified)'
+                      : activeCheckTarget.verificationStatus === 'ReversedMismatch'
+                      ? 'Reversed — Mismatch Audit Open'
+                      : 'Staged in Chest (Blind Count)'}
+                  </span>
+                </div>
+
+                {(activeCheckTarget.verificationStatus === 'PendingCheck' ||
+                  activeCheckTarget.verificationStatus === 'RecheckRequired') && (
+                  <>
+                    {activeCheckTarget.verificationStatus === 'RecheckRequired' && (
+                      <div className="bg-amber-50 border border-amber-300 rounded-lg px-3 py-2 text-xs text-amber-950">
+                        <strong>1st Count Did Not Match</strong> (1st count recorded:{' '}
+                        <span className="font-mono">{activeCheckTarget.counted1Summary}</span>). Recount every Emerald &amp; MAT stack/block carefully. If this 2nd check still does not match, the deposit will be automatically undone and audited with both Depositor &amp; Bank Teller.
+                      </div>
+                    )}
+
+                    <DenominationCounterPanel
+                      counts={checkerCounts}
+                      onChange={setCheckerCounts}
+                      mode="combined"
+                      title={`Blind Count for Tag ${activeCheckTarget.depositTxId || activeCheckTarget.docId}`}
+                      subtitle="Expected teller numbers are hidden during inspection. Count exact physical items in chest bag/box."
+                      showPackaging={false}
+                      compact
+                    />
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => void handleVerifyChestDeposit(activeCheckTarget)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg cursor-pointer"
+                      >
+                        <ClipboardCheck className="w-4 h-4" />
+                        <span>
+                          {activeCheckTarget.verificationStatus === 'RecheckRequired'
+                            ? 'Submit 2nd Recheck Count'
+                            : 'Verify & Move to Money Safe'}
+                        </span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500 text-center py-3">
+                {pendingChestChecks.length === 0
+                  ? 'All staged chest deposits have been checked. New teller deposits appear here automatically.'
+                  : 'Enter a Deposit ID (DP-...) or click a staged chest deposit above to begin verification.'}
+              </p>
+            )}
+
+            {/* Dual Mismatch Audits (Teller + Depositor Explanations) */}
+            {mismatchAudits.length > 0 && (
+              <div className="space-y-3 pt-3 border-t border-slate-200">
+                <div className="flex items-center gap-2 text-xs font-bold text-red-900">
+                  <ShieldAlert className="w-4 h-4 text-red-700" />
+                  <span>Reversed Deposit Mismatch Audits ({mismatchAudits.length})</span>
+                </div>
+                {mismatchAudits.map((aud) => (
+                  <div
+                    key={aud.id}
+                    className="bg-red-50/60 border border-red-200 rounded-xl p-4 space-y-2.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-mono">
+                        <strong className="text-red-900">{aud.depositTxId || aud.docId}</strong> ·{' '}
+                        <span>Account {aud.bankDocId} ({aud.citizenDocId})</span> ·{' '}
+                        <span className="text-red-700 font-semibold">
+                          Reversed ({aud.reversalTxId || 'RF'})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleCloseDepositMismatchAudit(aud)}
+                        className="px-2.5 py-1 text-[11px] font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                      >
+                        Mark Audit Closed
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[11px] bg-white border border-red-200/70 rounded-lg p-2.5">
+                      <div>
+                        <span className="block font-sans text-slate-500">Teller Logged</span>
+                        <strong className="text-slate-900">{aud.expectedCountsSummary || '—'}</strong>
+                      </div>
+                      <div>
+                        <span className="block font-sans text-slate-500">Checker 1st Count</span>
+                        <strong className="text-amber-800">{aud.counted1Summary || '—'}</strong>
+                      </div>
+                      <div>
+                        <span className="block font-sans text-slate-500">Checker 2nd Count</span>
+                        <strong className="text-red-700">{aud.counted2Summary || '—'}</strong>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1.5">
+                        <p className="font-semibold text-slate-800">
+                          Depositor Response ({aud.depositorCheckStatus || 'Pending'}):
+                        </p>
+                        {aud.depositorResponse ? (
+                          <p className="text-slate-700">{aud.depositorResponse}</p>
+                        ) : (
+                          <p className="text-slate-400 italic">
+                            Waiting for Depositor ({aud.citizenDocId}) to reply in Requests &amp; Alerts.
+                          </p>
+                        )}
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1.5">
+                        <p className="font-semibold text-slate-800">
+                          Bank Teller Response ({aud.tellerCheckStatus || 'Pending'}):
+                        </p>
+                        {aud.tellerResponse ? (
+                          <p className="text-slate-700">{aud.tellerResponse}</p>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={tellerAuditNotes[aud.id] || ''}
+                              onChange={(e) =>
+                                setTellerAuditNotes((prev) => ({
+                                  ...prev,
+                                  [aud.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Did teller mis-enter or box miss an item?"
+                              className="flex-1 px-2 py-1 text-xs border border-slate-300 rounded"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleSubmitTellerAuditResponse(aud)}
+                              className="px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 rounded hover:bg-slate-800 cursor-pointer shrink-0"
+                            >
+                              Submit
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Teller Receipt Confirmation Banner */}
       {lastReceipt && (
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -3421,64 +4089,142 @@ export function CivicBankView({
                       </div>
 
                       {/* Deposit / Withdraw Controls */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="space-y-2">
-                          <p className="text-xs font-semibold text-slate-900">
-                            In-Branch Emerald Counter ({activeBranch?.branchCode})
-                          </p>
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="number"
-                              min={1}
-                              value={emrAmount}
-                              onChange={(e) => setEmrAmount(Number(e.target.value))}
-                              className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => void handleEmrMove('deposit')}
-                              className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 cursor-pointer"
-                            >
-                              Deposit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleEmrMove('withdraw')}
-                              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 cursor-pointer"
-                            >
-                              Withdraw
-                            </button>
-                          </div>
-                        </div>
+                      {!isPureDepositChecker && (
+                        <div className="space-y-4">
+                          {/* Tagged Chest Deposit with Denomination Counter + Optional MAT -> Emerald Fee */}
+                          <div className="bg-emerald-50/40 border border-emerald-200 rounded-xl p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="text-xs font-bold text-slate-900">
+                                  Teller Tagged Deposit → Branch Chest ({activeBranch?.branchCode})
+                                </p>
+                                <p className="text-[11px] text-slate-600">
+                                  Tags the deposit with a unique <span className="font-mono">DP-</span> ID, auto-boxes deposits over 1 stack, and stages them in the Chest for Deposit Checker verification.
+                                </p>
+                              </div>
+                            </div>
 
-                        <div className="space-y-2">
-                          <p className="text-xs font-semibold text-slate-900">
-                            In-Branch Mat Vault (NET / DIA / GOL / ION)
-                          </p>
-                          <div className="grid grid-cols-4 gap-1.5">
-                            <input type="number" min={0} value={matNet} onChange={(e) => setMatNet(Number(e.target.value))} placeholder="NET" title="Netherite (1000 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
-                            <input type="number" min={0} value={matDia} onChange={(e) => setMatDia(Number(e.target.value))} placeholder="DIA" title="Diamond (100 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
-                            <input type="number" min={0} value={matGol} onChange={(e) => setMatGol(Number(e.target.value))} placeholder="GOL" title="Gold (10 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
-                            <input type="number" min={0} value={matIon} onChange={(e) => setMatIon(Number(e.target.value))} placeholder="ION" title="Iron (1 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
+                            <DenominationCounterPanel
+                              counts={tellerCounts}
+                              onChange={setTellerCounts}
+                              mode="combined"
+                              title="Deposit Denomination Counter (Emeralds & MAT)"
+                              subtitle="Single (1), Stack (64), Block (9), Stack of Blocks (576). Counts > 1 stack automatically use a Box."
+                              tagPreview={`DP-${(activeBranch?.areaCode || activeBranch?.branchCode || 'BNK').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6)}-XXXX`}
+                              showPackaging
+                              compact
+                            />
+
+                            {(() => {
+                              const evalPreview = evaluatePhysicalCurrencyCounts(tellerCounts);
+                              const hasMat = evalPreview.totalMatIon > 0;
+                              const convPreview =
+                                depositConvertMatToEmr && hasMat
+                                  ? calculateMatToEmrWithFee(
+                                      evalPreview.totalMatIon,
+                                      emrPerIon,
+                                      depositMatFeePct
+                                    )
+                                  : null;
+                              return (
+                                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                                    <label className="inline-flex items-center gap-1.5 text-slate-800 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={depositConvertMatToEmr}
+                                        onChange={(e) =>
+                                          setDepositConvertMatToEmr(e.target.checked)
+                                        }
+                                        className="rounded border-slate-300"
+                                      />
+                                      <span>Convert MAT → Emerald on deposit</span>
+                                    </label>
+                                    {depositConvertMatToEmr && (
+                                      <label className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-700">
+                                        <span>Fee %:</span>
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          max={50}
+                                          value={depositMatFeePct}
+                                          onChange={(e) =>
+                                            setDepositMatFeePct(
+                                              Math.min(50, Math.max(0, Number(e.target.value) || 0))
+                                            )
+                                          }
+                                          className="w-14 px-1.5 py-1 text-xs bg-white border border-slate-300 rounded text-center"
+                                        />
+                                      </label>
+                                    )}
+                                    {convPreview && (
+                                      <span className="text-[11px] font-mono text-emerald-800">
+                                        Gross {convPreview.grossEmr} EMR − {convPreview.feePct}% fee ({convPreview.feeEmr} EMR) = <strong>+{convPreview.netEmr} EMR</strong>
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    disabled={evalPreview.totalEmr <= 0 && evalPreview.totalMatIon <= 0}
+                                    onClick={() => void handleTaggedChestDeposit()}
+                                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 rounded-lg cursor-pointer whitespace-nowrap"
+                                  >
+                                    <Tag className="w-3.5 h-3.5" />
+                                    <span>
+                                      Tag{evalPreview.boxUsed ? ' & Box' : ''} Deposit → Chest
+                                    </span>
+                                  </button>
+                                </div>
+                              );
+                            })()}
                           </div>
-                          <div className="flex gap-2">
-                            <button
-                              type="button"
-                              onClick={() => void handleMatVaultMove('deposit')}
-                              className="flex-1 px-2.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 cursor-pointer"
-                            >
-                              Deposit Mat
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleMatVaultMove('withdraw')}
-                              className="flex-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 cursor-pointer"
-                            >
-                              Withdraw Mat
-                            </button>
+
+                          {/* In-Branch Quick Withdrawals (EMR & MAT Vault) */}
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div className="space-y-2">
+                              <p className="text-xs font-semibold text-slate-900">
+                                In-Branch Emerald Withdrawal ({activeBranch?.branchCode})
+                              </p>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={emrAmount}
+                                  onChange={(e) => setEmrAmount(Number(e.target.value))}
+                                  className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => void handleEmrMove('withdraw')}
+                                  className="px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 cursor-pointer"
+                                >
+                                  Withdraw EMR
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="space-y-2">
+                              <p className="text-xs font-semibold text-slate-900">
+                                In-Branch Mat Vault Withdrawal (NET / DIA / GOL / ION)
+                              </p>
+                              <div className="grid grid-cols-4 gap-1.5">
+                                <input type="number" min={0} value={matNet} onChange={(e) => setMatNet(Number(e.target.value))} placeholder="NET" title="Netherite (1000 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
+                                <input type="number" min={0} value={matDia} onChange={(e) => setMatDia(Number(e.target.value))} placeholder="DIA" title="Diamond (100 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
+                                <input type="number" min={0} value={matGol} onChange={(e) => setMatGol(Number(e.target.value))} placeholder="GOL" title="Gold (10 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
+                                <input type="number" min={0} value={matIon} onChange={(e) => setMatIon(Number(e.target.value))} placeholder="ION" title="Iron (1 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleMatVaultMove('withdraw')}
+                                className="w-full px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 cursor-pointer"
+                              >
+                                Withdraw Mat
+                              </button>
+                            </div>
                           </div>
                         </div>
-                      </div>
+                      )}
                     </div>
                   )
                 ) : (
@@ -4348,11 +5094,30 @@ export function CivicBankView({
               </div>
 
               {/* In-Branch Currency Exchange (Home Branch Teller Mode Only) */}
-              {isBankTeller && isAccountAtActiveBranch && (
+              {isBankTeller && !isPureDepositChecker && isAccountAtActiveBranch && (
                 <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                    <ArrowLeftRight className="w-4 h-4 text-blue-700" />
-                    <span>In-Branch Mat ↔ Emerald Exchange</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                      <ArrowLeftRight className="w-4 h-4 text-blue-700" />
+                      <span>In-Branch Mat ↔ Emerald Exchange</span>
+                    </div>
+                    {exchangeDir === 'MAT_TO_EMR' && (
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-700">
+                        <span>MAT→EMR Fee %:</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={50}
+                          value={exchangeMatFeePct}
+                          onChange={(e) =>
+                            setExchangeMatFeePct(
+                              Math.min(50, Math.max(0, Number(e.target.value) || 0))
+                            )
+                          }
+                          className="w-14 px-1.5 py-1 text-xs bg-slate-50 border border-slate-300 rounded text-center"
+                        />
+                      </label>
+                    )}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
                     <select
@@ -4377,7 +5142,7 @@ export function CivicBankView({
                     >
                       Convert →{' '}
                       {exchangeDir === 'MAT_TO_EMR'
-                        ? `${ionToEmr(exchangeAmt, emrPerIon).toLocaleString()} EMR`
+                        ? `${calculateMatToEmrWithFee(exchangeAmt, emrPerIon, exchangeMatFeePct).netEmr.toLocaleString()} EMR (after ${exchangeMatFeePct}% fee)`
                         : formatMat(emrToIon(exchangeAmt, emrPerIon))}
                     </button>
                   </div>

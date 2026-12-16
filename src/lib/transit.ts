@@ -2,10 +2,12 @@ import {
   CheckpointGateStatus,
   Citizen,
   DiscountConfig,
+  FinanceRecord,
   Highway,
   HighwayCheckpoint,
   HighwayLane,
   NetworkTier,
+  PostpaidTrip,
   RailLine,
   Station,
   Territory,
@@ -126,6 +128,8 @@ export interface HighwayRouteSegment {
   effectivePriceIon: number;
   gateStatus: CheckpointGateStatus;
   bypassedForOrigin: boolean;
+  bypassCharged: boolean;
+  isOffPathBypassClaim?: boolean;
   isFreeConnector: boolean;
   assumedTicketFrom?: string;
 }
@@ -139,6 +143,8 @@ export interface HighwayRouteResult {
   homeCityExemptCheckpoints: string[];
   openGateCheckpointCodes: string[];
   bypassedCheckpointCodes: string[];
+  bypassChargeEnabledByDefault: boolean;
+  bypassChargedTotalIon: number;
   totalIon: number;
   visitedAreas: string[];
   includesIntercity: boolean;
@@ -349,27 +355,64 @@ export function findTrainRoute(
   };
 }
 
+function isCheckpointOnCorridorSpan(
+  cp: HighwayCheckpoint,
+  originArea: string,
+  destinationArea: string,
+  orderedStops: string[] | undefined,
+  visitedSet: Set<string>
+): boolean {
+  if (orderedStops && orderedStops.length >= 2) {
+    const oIdx = orderedStops.indexOf(originArea);
+    const dIdx = orderedStops.indexOf(destinationArea);
+    const fIdx = orderedStops.indexOf(cp.fromAreaCode);
+    const tIdx = orderedStops.indexOf(cp.toAreaCode);
+    if (oIdx !== -1 && dIdx !== -1 && fIdx !== -1 && tIdx !== -1 && oIdx !== dIdx) {
+      if (oIdx < dIdx) {
+        return oIdx <= fIdx && fIdx < tIdx && tIdx <= dIdx;
+      }
+      return oIdx >= fIdx && fIdx > tIdx && tIdx >= dIdx;
+    }
+  }
+  return (
+    visitedSet.has(cp.fromAreaCode) &&
+    visitedSet.has(cp.toAreaCode)
+  ) || (cp.toAreaCode === destinationArea && cp.fromAreaCode !== originArea && visitedSet.has(cp.toAreaCode));
+}
+
 function buildHighwaySegments(
   checkpoints: HighwayCheckpoint[],
+  offPathBypassedCheckpoints: HighwayCheckpoint[],
   lane: HighwayLane,
   destinationArea: string,
   citizen?: Citizen,
   territories?: Territory[],
-  originArea?: string
+  originArea?: string,
+  chargeBypassedOverride?: boolean
 ): {
   segments: HighwayRouteSegment[];
   homeCityExemptCheckpoints: string[];
   openGateCheckpointCodes: string[];
+  bypassChargeEnabledByDefault: boolean;
+  bypassChargedTotalIon: number;
   totalIon: number;
 } {
   const homeCityExemptCheckpoints: string[] = [];
   const openGateCheckpointCodes: string[] = [];
+  let bypassChargeEnabledByDefault = false;
 
   const segments: HighwayRouteSegment[] = checkpoints.map((cp, idx) => {
     const gateStatus = getCheckpointGateStatus(cp);
     const isFreeConnector = gateStatus === 'FreeOpen';
     const isOffOpen = gateStatus === 'OffOpen';
     const bypassedForOrigin = isCheckpointBypassedForOrigin(cp, originArea);
+    const cpDefaultCharge = cp.chargeWhenBypassed ?? true;
+    if (bypassedForOrigin && !isFreeConnector && cpDefaultCharge) {
+      bypassChargeEnabledByDefault = true;
+    }
+    const shouldChargeBypass =
+      chargeBypassedOverride !== undefined ? chargeBypassedOverride : cpDefaultCharge;
+    const bypassCharged = bypassedForOrigin && !isFreeConnector && shouldChargeBypass;
 
     if (isFreeConnector || isOffOpen) {
       openGateCheckpointCodes.push(cp.code);
@@ -377,7 +420,7 @@ function buildHighwaySegments(
 
     const isLastStopIntoExemptArea =
       !isFreeConnector &&
-      !bypassedForOrigin &&
+      (!bypassedForOrigin || bypassCharged) &&
       Boolean(citizen) &&
       idx === checkpoints.length - 1 &&
       cp.toAreaCode === destinationArea &&
@@ -390,7 +433,7 @@ function buildHighwaySegments(
     let basePriceIon = cp.segmentPriceIon;
     let laneSurchargeIon = lane.citizenHomeFree ? 0 : Math.max(0, lane.surchargeIon || 0);
 
-    if (isFreeConnector || bypassedForOrigin) {
+    if (isFreeConnector || (bypassedForOrigin && !bypassCharged)) {
       basePriceIon = 0;
       laneSurchargeIon = 0;
     } else if (isLastStopIntoExemptArea) {
@@ -410,13 +453,70 @@ function buildHighwaySegments(
       effectivePriceIon,
       gateStatus,
       bypassedForOrigin,
+      bypassCharged,
+      isOffPathBypassClaim: false,
       isFreeConnector,
       assumedTicketFrom: cp.assumedTicketFrom,
     };
   });
 
+  // Append off-path bypassed corridor checkpoints (e.g. MC-01-02 when taking MC-03-02 from MC-03 to MC-02)
+  for (const cp of offPathBypassedCheckpoints) {
+    const gateStatus = getCheckpointGateStatus(cp);
+    const isFreeConnector = gateStatus === 'FreeOpen';
+    const cpDefaultCharge = cp.chargeWhenBypassed ?? true;
+    if (!isFreeConnector && cpDefaultCharge) {
+      bypassChargeEnabledByDefault = true;
+    }
+    const shouldChargeBypass =
+      chargeBypassedOverride !== undefined ? chargeBypassedOverride : cpDefaultCharge;
+    const bypassCharged = !isFreeConnector && shouldChargeBypass;
+
+    const isLastStopIntoExemptArea =
+      !isFreeConnector &&
+      bypassCharged &&
+      Boolean(citizen) &&
+      cp.toAreaCode === destinationArea &&
+      isBasicEntryExempt(cp.toAreaCode, citizen, territories);
+
+    if (isLastStopIntoExemptArea && !homeCityExemptCheckpoints.includes(cp.code)) {
+      homeCityExemptCheckpoints.push(cp.code);
+    }
+
+    const basePriceIon =
+      isFreeConnector || !bypassCharged || isLastStopIntoExemptArea
+        ? 0
+        : Math.max(0, cp.segmentPriceIon);
+    const laneSurchargeIon = 0; // Lane surcharge already accounted on main corridor gate(s)
+    const effectivePriceIon = basePriceIon + laneSurchargeIon;
+
+    segments.push({
+      checkpoint: cp,
+      basePriceIon,
+      laneSurchargeIon,
+      homeCityExempt: isLastStopIntoExemptArea,
+      effectivePriceIon,
+      gateStatus,
+      bypassedForOrigin: true,
+      bypassCharged,
+      isOffPathBypassClaim: true,
+      isFreeConnector,
+      assumedTicketFrom: cp.assumedTicketFrom,
+    });
+  }
+
+  const bypassChargedTotalIon = segments
+    .filter((s) => s.bypassCharged)
+    .reduce((sum, s) => sum + s.effectivePriceIon, 0);
   const totalIon = segments.reduce((sum, seg) => sum + seg.effectivePriceIon, 0);
-  return { segments, homeCityExemptCheckpoints, openGateCheckpointCodes, totalIon };
+  return {
+    segments,
+    homeCityExemptCheckpoints,
+    openGateCheckpointCodes,
+    bypassChargeEnabledByDefault,
+    bypassChargedTotalIon,
+    totalIon,
+  };
 }
 
 function findShortestCheckpointPath(
@@ -488,7 +588,8 @@ export function findHighwayRoute(
   highways: Highway[],
   citizen?: Citizen,
   laneCode?: string,
-  territories?: Territory[]
+  territories?: Territory[],
+  options?: { chargeBypassedCheckpoints?: boolean }
 ): HighwayRouteResult {
   const fallbackLane = DEFAULT_HIGHWAY_LANES[0];
   const empty: HighwayRouteResult = {
@@ -499,6 +600,8 @@ export function findHighwayRoute(
     homeCityExemptCheckpoints: [],
     openGateCheckpointCodes: [],
     bypassedCheckpointCodes: [],
+    bypassChargeEnabledByDefault: true,
+    bypassChargedTotalIon: 0,
     totalIon: 0,
     visitedAreas: [],
     includesIntercity: false,
@@ -509,18 +612,17 @@ export function findHighwayRoute(
   const computeBypassedOtherCheckpoints = (
     pool: HighwayCheckpoint[],
     chosen: HighwayCheckpoint[],
-    visitedAreas: string[]
-  ): string[] => {
+    visitedAreas: string[],
+    orderedStops?: string[]
+  ): HighwayCheckpoint[] => {
     const chosenCodes = new Set(chosen.map((c) => c.code));
     const visitedSet = new Set(visitedAreas);
-    return pool
-      .filter(
-        (cp) =>
-          !chosenCodes.has(cp.code) &&
-          isCheckpointBypassedForOrigin(cp, originArea) &&
-          visitedSet.has(cp.toAreaCode)
-      )
-      .map((cp) => cp.code);
+    return pool.filter(
+      (cp) =>
+        !chosenCodes.has(cp.code) &&
+        isCheckpointBypassedForOrigin(cp, originArea) &&
+        isCheckpointOnCorridorSpan(cp, originArea, destinationArea, orderedStops, visitedSet)
+    );
   };
 
   // 1. Direct corridor search within each single highway (supports trunk shortcuts, OffOpen gates, FreeOpen links & bypassed spurs)
@@ -532,24 +634,31 @@ export function findHighwayRoute(
     const hwLanes = getHighwayLanes(hw);
     const selectedLane =
       hwLanes.find((l) => l.code === laneCode) || hwLanes[0] || fallbackLane;
+    const offPathBypassed = computeBypassedOtherCheckpoints(
+      hw.checkpoints,
+      path,
+      visitedAreas,
+      hw.orderedStops
+    );
     const {
       segments,
       homeCityExemptCheckpoints,
       openGateCheckpointCodes,
+      bypassChargeEnabledByDefault,
+      bypassChargedTotalIon,
       totalIon,
     } = buildHighwaySegments(
       path,
+      offPathBypassed,
       selectedLane,
       destinationArea,
       citizen,
       territories,
-      originArea
+      originArea,
+      options?.chargeBypassedCheckpoints
     );
     const bypassedCheckpointCodes = Array.from(
-      new Set([
-        ...segments.filter((s) => s.bypassedForOrigin).map((s) => s.checkpoint.code),
-        ...computeBypassedOtherCheckpoints(hw.checkpoints, path, visitedAreas),
-      ])
+      new Set(segments.filter((s) => s.bypassedForOrigin).map((s) => s.checkpoint.code))
     );
     const blockedByCities = citizen
       ? visitedAreas.filter(
@@ -567,6 +676,8 @@ export function findHighwayRoute(
       homeCityExemptCheckpoints,
       openGateCheckpointCodes,
       bypassedCheckpointCodes,
+      bypassChargeEnabledByDefault,
+      bypassChargedTotalIon,
       totalIon,
       visitedAreas,
       includesIntercity:
@@ -582,24 +693,31 @@ export function findHighwayRoute(
     const visitedAreas = [originArea, ...crossPath.map((c) => c.toAreaCode)];
     const selectedLane =
       DEFAULT_HIGHWAY_LANES.find((l) => l.code === laneCode) || fallbackLane;
+    const offPathBypassed = computeBypassedOtherCheckpoints(
+      allCps,
+      crossPath,
+      visitedAreas,
+      undefined
+    );
     const {
       segments,
       homeCityExemptCheckpoints,
       openGateCheckpointCodes,
+      bypassChargeEnabledByDefault,
+      bypassChargedTotalIon,
       totalIon,
     } = buildHighwaySegments(
       crossPath,
+      offPathBypassed,
       selectedLane,
       destinationArea,
       citizen,
       territories,
-      originArea
+      originArea,
+      options?.chargeBypassedCheckpoints
     );
     const bypassedCheckpointCodes = Array.from(
-      new Set([
-        ...segments.filter((s) => s.bypassedForOrigin).map((s) => s.checkpoint.code),
-        ...computeBypassedOtherCheckpoints(allCps, crossPath, visitedAreas),
-      ])
+      new Set(segments.filter((s) => s.bypassedForOrigin).map((s) => s.checkpoint.code))
     );
     const blockedByCities = citizen
       ? visitedAreas.filter(
@@ -615,6 +733,8 @@ export function findHighwayRoute(
       homeCityExemptCheckpoints,
       openGateCheckpointCodes,
       bypassedCheckpointCodes,
+      bypassChargeEnabledByDefault,
+      bypassChargedTotalIon,
       totalIon,
       visitedAreas,
       includesIntercity: !allFreeConnectors && originArea !== destinationArea,
@@ -692,6 +812,390 @@ export function calculateMembershipQuote(
   };
 }
 
+export interface PassClaimEvent {
+  checkpointCode: string;
+  timestamp: string;
+  kind: 'Direct' | 'Bypass' | 'OpenGate' | 'Station' | 'CityEntry';
+  fromArea: string;
+  toArea: string;
+  workerMark: string;
+  detail: string;
+}
+
+export interface PassUsageSummary {
+  isUsed: boolean;
+  usedCount: number;
+  claimedCheckpoints: string[];
+  directClaimedCheckpoints: string[];
+  bypassClaimedCheckpoints: string[];
+  claimEvents: PassClaimEvent[];
+  lastUsedAt?: string;
+  usageLabel: string;
+}
+
+export function isPassReadyForUse(pass: TransitPass): boolean {
+  return pass.readyForUse !== false;
+}
+
+export function getPassUsageSummary(
+  pass: TransitPass,
+  scanLogs?: FinanceRecord[]
+): PassUsageSummary {
+  const claimMap = new Map<string, PassClaimEvent>();
+
+  for (const trip of pass.trips || []) {
+    const isBypass =
+      trip.claimKind === 'Bypass' ||
+      (trip.laneName || '').toLowerCase().includes('bypass');
+    const kind: PassClaimEvent['kind'] = isBypass
+      ? 'Bypass'
+      : trip.claimKind ||
+        (trip.mode === 'train'
+          ? 'Station'
+          : (trip.laneName || '').toLowerCase().includes('open')
+          ? 'OpenGate'
+          : 'Direct');
+    const key = `${trip.checkpointCode.toUpperCase()}_${kind}`;
+    if (!claimMap.has(key)) {
+      claimMap.set(key, {
+        checkpointCode: trip.checkpointCode,
+        timestamp: trip.timestamp,
+        kind,
+        fromArea: trip.fromArea,
+        toArea: trip.toArea,
+        workerMark: trip.workerMark,
+        detail: `${trip.laneName || kind} (${trip.fromArea}→${trip.toArea})`,
+      });
+    }
+  }
+
+  for (const log of scanLogs || []) {
+    if ((log.passCode || '').trim().toUpperCase() !== pass.docId.trim().toUpperCase()) {
+      continue;
+    }
+    const vUpper = (log.verdict || '').toUpperCase();
+    if (!vUpper.startsWith('ALLOW') && !vUpper.startsWith('CLEAR')) {
+      continue;
+    }
+    const cpCode = (log.checkpointCode || '').trim();
+    if (!cpCode) continue;
+    const isBypass =
+      (log.lane || '').toLowerCase().includes('bypass') ||
+      (log.verdict || '').toLowerCase().includes('bypass');
+    const isOpen =
+      (log.lane || '').toLowerCase().includes('open') ||
+      (log.verdict || '').toLowerCase().includes('open gate');
+    const kind: PassClaimEvent['kind'] = isBypass
+      ? 'Bypass'
+      : isOpen
+      ? 'OpenGate'
+      : 'Direct';
+    const key = `${cpCode.toUpperCase()}_${kind}`;
+    if (!claimMap.has(key)) {
+      const rawCreated = (log as { createdAt?: unknown }).createdAt;
+      let tsLabel = 'Logged';
+      if (typeof rawCreated === 'string' && rawCreated.length >= 10) {
+        tsLabel = rawCreated.slice(0, 16).replace('T', ' ');
+      } else if (
+        rawCreated &&
+        typeof rawCreated === 'object' &&
+        'toDate' in rawCreated &&
+        typeof (rawCreated as { toDate?: () => Date }).toDate === 'function'
+      ) {
+        tsLabel = (rawCreated as { toDate: () => Date })
+          .toDate()
+          .toISOString()
+          .slice(0, 16)
+          .replace('T', ' ');
+      }
+      claimMap.set(key, {
+        checkpointCode: cpCode,
+        timestamp: tsLabel,
+        kind,
+        fromArea: log.fromArea || '',
+        toArea: log.toArea || '',
+        workerMark: log.workerMark || log.workerUsername || 'Checker',
+        detail: `${log.lane || kind} · ${log.docId}`,
+      });
+    }
+  }
+
+  const claimEvents = Array.from(claimMap.values());
+  const claimedCheckpoints = Array.from(
+    new Set(claimEvents.map((e) => e.checkpointCode))
+  );
+  const bypassClaimedCheckpoints = Array.from(
+    new Set(claimEvents.filter((e) => e.kind === 'Bypass').map((e) => e.checkpointCode))
+  );
+  const directClaimedCheckpoints = Array.from(
+    new Set(claimEvents.filter((e) => e.kind !== 'Bypass').map((e) => e.checkpointCode))
+  );
+
+  const ticketsUsed = pass.ticketsUsed ?? 0;
+  const isUsed =
+    pass.status === 'Used' ||
+    (pass.kind === 'membership'
+      ? ticketsUsed > 0 || claimEvents.length > 0
+      : claimEvents.length > 0);
+  const usedCount =
+    pass.kind === 'membership'
+      ? Math.max(ticketsUsed, directClaimedCheckpoints.length)
+      : claimEvents.length > 0
+      ? claimEvents.length
+      : pass.status === 'Used'
+      ? 1
+      : 0;
+
+  let usageLabel = 'Unused (Not Used Yet)';
+  if (pass.kind === 'membership') {
+    usageLabel = isUsed
+      ? `${ticketsUsed} / ${pass.totalTickets ?? 0} Ticket(s) Used`
+      : `Unused (0 / ${pass.totalTickets ?? 0} Used)`;
+  } else if (pass.kind === 'postpaid') {
+    usageLabel =
+      claimEvents.length > 0
+        ? `${claimEvents.length} Logged Passage(s)`
+        : 'No Passages Yet';
+  } else if (isUsed) {
+    usageLabel =
+      claimEvents.length === 0
+        ? 'Marked Used'
+        : bypassClaimedCheckpoints.length > 0
+        ? `Used · ${claimedCheckpoints.length} Gate Claim(s) (incl. Bypass)`
+        : `Used · ${claimedCheckpoints.length} Gate Claim(s)`;
+  }
+
+  return {
+    isUsed,
+    usedCount,
+    claimedCheckpoints,
+    directClaimedCheckpoints,
+    bypassClaimedCheckpoints,
+    claimEvents,
+    lastUsedAt: claimEvents[0]?.timestamp,
+    usageLabel,
+  };
+}
+
+export function isPassFullyUsed(
+  pass: TransitPass,
+  scanLogs?: FinanceRecord[],
+  highways?: Highway[]
+): boolean {
+  if (pass.status === 'Used') return true;
+  if (pass.kind === 'postpaid') return false;
+
+  if (pass.kind === 'membership') {
+    const total = pass.totalTickets ?? 0;
+    const used = pass.ticketsUsed ?? 0;
+    return total > 0 && used >= total;
+  }
+
+  // Prepaid pass
+  const summary = getPassUsageSummary(pass, scanLogs);
+  if (!summary.isUsed) return false;
+
+  const covered = pass.coveredCheckpointCodes || [];
+  if (pass.mode === 'train' || covered.length === 0) {
+    return true;
+  }
+
+  const claimedUpper = new Set(summary.claimedCheckpoints.map((c) => c.toUpperCase()));
+  const hwCpLookup = new Map<string, HighwayCheckpoint>();
+  for (const hw of highways || []) {
+    for (const cp of hw.checkpoints) {
+      hwCpLookup.set(cp.code.toUpperCase(), cp);
+    }
+  }
+
+  const remainingDirect = covered.filter((code) => {
+    const upper = code.toUpperCase();
+    if (claimedUpper.has(upper)) return false;
+    const cpObj = hwCpLookup.get(upper);
+    if (cpObj) {
+      const gs = getCheckpointGateStatus(cpObj);
+      if (gs === 'FreeOpen' || gs === 'OffOpen') return false;
+      if (pass.originAreaCode && isCheckpointBypassedForOrigin(cpObj, pass.originAreaCode)) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  // If no direct covered checkpoints remain, or none of the covered checkpoints matched a legacy log:
+  // If any covered checkpoint IS claimed and 0 direct gates remain, it is fully used.
+  const anyCoveredClaimed = covered.some((c) => claimedUpper.has(c.toUpperCase()));
+  return remainingDirect.length === 0 && (anyCoveredClaimed || summary.claimEvents.length > 0);
+}
+
+export function findBypassedCheckpointsForPass(
+  pass: TransitPass | undefined,
+  scannedCheckpointCode: string,
+  highways: Highway[]
+): HighwayCheckpoint[] {
+  if (!pass || (pass.mode !== 'highway' && pass.mode !== 'all')) return [];
+  const scannedUpper = scannedCheckpointCode.trim().toUpperCase();
+  const originArea = pass.originAreaCode || '';
+  const destArea = pass.destinationAreaCode || '';
+  const coveredSet = new Set((pass.coveredCheckpointCodes || []).map((c) => c.toUpperCase()));
+  const visitedSet = new Set(pass.routeStops || []);
+  if (originArea) visitedSet.add(originArea);
+  if (destArea) visitedSet.add(destArea);
+
+  const matched: HighwayCheckpoint[] = [];
+  const seen = new Set<string>();
+
+  for (const hw of highways) {
+    const hasScannedCp = hw.checkpoints.some(
+      (c) => c.code.toUpperCase() === scannedUpper
+    );
+    const sharesPassCp = hw.checkpoints.some((c) =>
+      coveredSet.has(c.code.toUpperCase())
+    );
+    if (!hasScannedCp && !sharesPassCp) continue;
+
+    for (const cp of hw.checkpoints) {
+      const upper = cp.code.toUpperCase();
+      if (upper === scannedUpper || seen.has(upper)) continue;
+      const bypassedForPassOrigin = originArea
+        ? isCheckpointBypassedForOrigin(cp, originArea)
+        : false;
+      const explicitlyCoveredAndBypassed =
+        coveredSet.has(upper) && bypassedForPassOrigin;
+      const onCorridor =
+        Boolean(originArea && destArea) &&
+        bypassedForPassOrigin &&
+        isCheckpointOnCorridorSpan(cp, originArea, destArea, hw.orderedStops, visitedSet);
+      if (explicitlyCoveredAndBypassed || onCorridor) {
+        seen.add(upper);
+        matched.push(cp);
+      }
+    }
+  }
+
+  return matched;
+}
+
+export function buildClaimTripsForScan(params: {
+  pass: TransitPass;
+  scannedCheckpointCode: string;
+  scannedFromArea: string;
+  scannedToArea: string;
+  scanMode: 'train' | 'highway';
+  laneCode: string;
+  laneName: string;
+  claimKind: 'Direct' | 'OpenGate' | 'Station' | 'CityEntry';
+  feeIon: number;
+  settled: boolean;
+  workerUsername: string;
+  workerMark: string;
+  highways: Highway[];
+  timestamp?: string;
+}): {
+  nextTrips: PostpaidTrip[];
+  newlyClaimedBypassCps: HighwayCheckpoint[];
+  shouldMarkPassUsed: boolean;
+} {
+  const {
+    pass,
+    scannedCheckpointCode,
+    scannedFromArea,
+    scannedToArea,
+    scanMode,
+    laneCode,
+    laneName,
+    claimKind,
+    feeIon,
+    settled,
+    workerUsername,
+    workerMark,
+    highways,
+  } = params;
+  const now = params.timestamp || new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const existing = pass.trips || [];
+  const additions: PostpaidTrip[] = [];
+  const tsBase = Date.now();
+
+  const shouldDedupeDirect = pass.kind === 'prepaid';
+  const alreadyHasDirect =
+    shouldDedupeDirect &&
+    existing.some(
+      (t) =>
+        t.checkpointCode.toUpperCase() === scannedCheckpointCode.toUpperCase() &&
+        t.claimKind !== 'Bypass'
+    );
+
+  if (!alreadyHasDirect) {
+    additions.push({
+      id: `trp_${tsBase}`,
+      timestamp: now,
+      mode: scanMode,
+      checkpointCode: scannedCheckpointCode,
+      laneCode,
+      laneName,
+      fromArea: scannedFromArea,
+      toArea: scannedToArea,
+      feeIon,
+      workerUsername,
+      workerMark,
+      settled,
+      claimKind,
+    });
+  }
+
+  const newlyClaimedBypassCps: HighwayCheckpoint[] = [];
+  if (scanMode === 'highway') {
+    const bypassedCps = findBypassedCheckpointsForPass(
+      pass,
+      scannedCheckpointCode,
+      highways
+    );
+    bypassedCps.forEach((cp, idx) => {
+      const alreadyLoggedBypass =
+        pass.kind === 'prepaid' &&
+        existing.some(
+          (t) => t.checkpointCode.toUpperCase() === cp.code.toUpperCase()
+        );
+      if (!alreadyLoggedBypass) {
+        newlyClaimedBypassCps.push(cp);
+        additions.push({
+          id: `trp_${tsBase}_bp_${idx + 1}`,
+          timestamp: now,
+          mode: 'highway',
+          checkpointCode: cp.code,
+          laneCode: pass.laneCode || 'BYPASS',
+          laneName: `Bypass Claim (via ${scannedCheckpointCode})`,
+          fromArea: cp.fromAreaCode,
+          toArea: cp.toAreaCode,
+          feeIon: cp.chargeWhenBypassed === false ? 0 : cp.segmentPriceIon,
+          workerUsername,
+          workerMark,
+          settled: true,
+          claimKind: 'Bypass',
+        });
+      }
+    });
+  }
+
+  const nextTrips = [...additions, ...existing].slice(0, 110);
+
+  let shouldMarkPassUsed = false;
+  if (pass.kind === 'prepaid') {
+    if (scanMode === 'train' || claimKind === 'CityEntry') {
+      shouldMarkPassUsed = true;
+    } else {
+      const simulated: TransitPass = { ...pass, trips: nextTrips };
+      shouldMarkPassUsed = isPassFullyUsed(simulated, undefined, highways);
+    }
+  } else if (pass.kind === 'membership') {
+    const total = pass.totalTickets ?? 0;
+    const nextUsed = (pass.ticketsUsed ?? 0) + 1;
+    shouldMarkPassUsed = total > 0 && nextUsed >= total;
+  }
+
+  return { nextTrips, newlyClaimedBypassCps, shouldMarkPassUsed };
+}
+
 export interface ScopedWorkerVerdict {
   status:
     | 'CLEAR_PREPAID'
@@ -721,6 +1225,7 @@ export interface ScopedWorkerVerdict {
   postpaidFeeIon: number;
   gateStatus?: CheckpointGateStatus;
   matchedPass?: TransitPass;
+  usageSummary?: PassUsageSummary;
 }
 
 function deriveAdjacentContext(
@@ -802,7 +1307,9 @@ function deriveAdjacentContext(
       ? fallbackPrevCp.code
       : 'None (Route Start)';
   const nextCheckpointCode =
-    cpIdx >= 0 && cpIdx < cpSeq.length - 1
+    checkpoint.toAreaCode === lastStop
+      ? 'None (Last Checkpoint)'
+      : cpIdx >= 0 && cpIdx < cpSeq.length - 1
       ? cpSeq[cpIdx + 1]
       : fallbackNextCp
       ? fallbackNextCp.code
@@ -850,7 +1357,7 @@ export function verifyAtCheckpoint(
   citizens: Citizen[],
   passes: TransitPass[],
   territories?: Territory[],
-  options?: { assumeUpstreamHighwayTicket?: boolean }
+  options?: { assumeUpstreamHighwayTicket?: boolean; scanLogs?: FinanceRecord[] }
 ): ScopedWorkerVerdict {
   const baseAdj = deriveAdjacentContext(checkpoint, highway, undefined);
   const gateStatus = getCheckpointGateStatus(checkpoint);
@@ -927,12 +1434,99 @@ export function verifyAtCheckpoint(
     ? passes.filter((p) => p.citizenDocId === citizen.docId)
     : passes.filter((p) => p.citizenUsername.toLowerCase() === q);
 
-  // 2. Check Active Approved Prepaid Pass covering THIS checkpoint
+  const hwArray = highway ? [highway] : undefined;
+
+  // 1.5 Guard direct scan against Used tickets, Already-Claimed gates, or Emergency Hold ("Not To Be Used")
+  if (directPass) {
+    const directAdj = deriveAdjacentContext(checkpoint, highway, directPass);
+    const directUsage = getPassUsageSummary(directPass, options?.scanLogs);
+    if (isPassFullyUsed(directPass, options?.scanLogs, hwArray)) {
+      return {
+        status: 'DENIED_NO_PASS',
+        headline: `DO NOT ALLOW — Ticket Already Used (${directPass.docId})`,
+        detail: `Ticket ${directPass.docId} has already been used${directUsage.lastUsedAt ? ` (${directUsage.lastUsedAt})` : ''} and is archived under Used Tickets.`,
+        travelerUsername,
+        passCode: directPass.docId,
+        fromArea: checkpoint.fromAreaCode,
+        toArea: checkpoint.toAreaCode,
+        ...directAdj,
+        ticketLaneName: directPass.laneName || 'Standard Lane',
+        activeLaneName: activeLane.name,
+        paymentStatus: 'Used Ticket — Denied',
+        postpaidFeeIon,
+        gateStatus,
+        matchedPass: directPass,
+        usageSummary: directUsage,
+      };
+    }
+    if (
+      directPass.status === 'Active' &&
+      directPass.approvalStatus === 'Approved' &&
+      !isPassReadyForUse(directPass)
+    ) {
+      return {
+        status: 'DENIED_NO_PASS',
+        headline: `DO NOT ALLOW — Emergency Hold (Marked 'Not To Be Used')`,
+        detail: `Ticket ${directPass.docId} is Active but locked as 'Not To Be Used' (Emergency Pass). Citizen must mark it 'In Use' before scanning.`,
+        travelerUsername,
+        passCode: directPass.docId,
+        fromArea: checkpoint.fromAreaCode,
+        toArea: checkpoint.toAreaCode,
+        ...directAdj,
+        ticketLaneName: directPass.laneName || 'Standard Lane',
+        activeLaneName: activeLane.name,
+        paymentStatus: "Emergency Hold — 'Not To Be Used'",
+        postpaidFeeIon,
+        gateStatus,
+        matchedPass: directPass,
+        usageSummary: directUsage,
+      };
+    }
+    if (
+      directPass.kind === 'prepaid' &&
+      directUsage.directClaimedCheckpoints.some(
+        (c) => c.toUpperCase() === checkpoint.code.toUpperCase()
+      )
+    ) {
+      return {
+        status: 'DENIED_NO_PASS',
+        headline: `DO NOT ALLOW — Checkpoint ${checkpoint.code} Already Claimed`,
+        detail: `Ticket ${directPass.docId} was already used at ${checkpoint.code}.`,
+        travelerUsername,
+        passCode: directPass.docId,
+        fromArea: checkpoint.fromAreaCode,
+        toArea: checkpoint.toAreaCode,
+        ...directAdj,
+        ticketLaneName: directPass.laneName || 'Standard Lane',
+        activeLaneName: activeLane.name,
+        paymentStatus: 'Gate Already Claimed',
+        postpaidFeeIon,
+        gateStatus,
+        matchedPass: directPass,
+        usageSummary: directUsage,
+      };
+    }
+  }
+
+  const heldSkippedCount = candidatePasses.filter(
+    (p) =>
+      p.status === 'Active' &&
+      p.approvalStatus === 'Approved' &&
+      !isPassReadyForUse(p) &&
+      !isPassFullyUsed(p, options?.scanLogs, hwArray)
+  ).length;
+
+  // 2. Check Active In-Use Approved Prepaid Pass covering THIS checkpoint (exclude Used & Emergency Hold)
   const coveringPrepaid = candidatePasses.filter(
     (p) =>
       p.kind === 'prepaid' &&
       p.status === 'Active' &&
       p.approvalStatus === 'Approved' &&
+      isPassReadyForUse(p) &&
+      !isPassFullyUsed(p, options?.scanLogs, hwArray) &&
+      !getPassUsageSummary(p, options?.scanLogs).directClaimedCheckpoints.some(
+        (c) => c.toUpperCase() === checkpoint.code.toUpperCase()
+      ) &&
       (p.coveredCheckpointCodes?.includes(checkpoint.code) ||
         (p.originAreaCode === checkpoint.fromAreaCode &&
           p.destinationAreaCode === checkpoint.toAreaCode))
@@ -944,6 +1538,7 @@ export function verifyAtCheckpoint(
 
   if (validPrepaid) {
     const adj = deriveAdjacentContext(checkpoint, highway, validPrepaid);
+    const usageSummary = getPassUsageSummary(validPrepaid, options?.scanLogs);
     const isExemptHere =
       validPrepaid.homeCityExemptCheckpoints?.includes(checkpoint.code) ||
       (isHomeCityLastStop && validPrepaid.destinationAreaCode === checkpoint.toAreaCode);
@@ -965,6 +1560,7 @@ export function verifyAtCheckpoint(
         : `Paid (${validPrepaid.paidCurrency})`,
       postpaidFeeIon: 0,
       matchedPass: validPrepaid,
+      usageSummary,
     };
   }
 
@@ -989,12 +1585,13 @@ export function verifyAtCheckpoint(
     };
   }
 
-  // 3. Check Active Recurring Membership covering THIS checkpoint & lane
+  // 3. Check Active In-Use Recurring Membership covering THIS checkpoint & lane
   const coveringMemberships = candidatePasses.filter(
     (p) =>
       p.kind === 'membership' &&
       p.status === 'Active' &&
       p.approvalStatus === 'Approved' &&
+      isPassReadyForUse(p) &&
       (p.totalTickets ?? 0) > (p.ticketsUsed ?? 0) &&
       (p.coveredCheckpointCodes?.includes(checkpoint.code) ||
         (p.originAreaCode === checkpoint.fromAreaCode &&
@@ -1007,6 +1604,7 @@ export function verifyAtCheckpoint(
 
   if (validMembership) {
     const adj = deriveAdjacentContext(checkpoint, highway, validMembership);
+    const usageSummary = getPassUsageSummary(validMembership, options?.scanLogs);
     const remaining = (validMembership.totalTickets ?? 0) - (validMembership.ticketsUsed ?? 0);
     return {
       status: 'CLEAR_MEMBERSHIP',
@@ -1022,6 +1620,7 @@ export function verifyAtCheckpoint(
       paymentStatus: `Paid Membership (${remaining} left)`,
       postpaidFeeIon: 0,
       matchedPass: validMembership,
+      usageSummary,
     };
   }
 
@@ -1101,12 +1700,13 @@ export function verifyAtCheckpoint(
     };
   }
 
-  // 5. Active Approved Postpaid Account (travel anywhere, pay later — works on any lane & bills checkpoint + lane surcharge)
+  // 5. Active Approved In-Use Postpaid Account (travel anywhere, pay later — works on any lane & bills checkpoint + lane surcharge)
   const validPostpaid = candidatePasses.find(
     (p) =>
       p.kind === 'postpaid' &&
       p.status === 'Active' &&
-      p.approvalStatus === 'Approved'
+      p.approvalStatus === 'Approved' &&
+      isPassReadyForUse(p)
   );
 
   if (validPostpaid) {
@@ -1154,7 +1754,7 @@ export function verifyAtCheckpoint(
   }
 
   // 5.5 Off / Open Gate checkpoint ("being on that highway means you had a ticket"):
-  // Allow logging if they hold any active highway pass/membership on this corridor OR if open-gate assumed highway ticket mode is used.
+  // Allow logging if they hold any active In-Use highway pass/membership on this corridor OR if open-gate assumed highway ticket mode is used.
   if (gateStatus === 'OffOpen') {
     const hwCpCodes = new Set((highway?.checkpoints || []).map((c) => c.code));
     const anyHighwayPass = candidatePasses.find(
@@ -1162,6 +1762,8 @@ export function verifyAtCheckpoint(
         (p.kind === 'prepaid' || p.kind === 'membership') &&
         p.status === 'Active' &&
         p.approvalStatus === 'Approved' &&
+        isPassReadyForUse(p) &&
+        !isPassFullyUsed(p, options?.scanLogs, hwArray) &&
         (p.mode === 'highway' || p.mode === 'all') &&
         ((p.coveredCheckpointCodes || []).some((code) => hwCpCodes.has(code)) ||
           (p.routeStops || []).includes(checkpoint.toAreaCode) ||
@@ -1170,6 +1772,9 @@ export function verifyAtCheckpoint(
 
     if (anyHighwayPass || options?.assumeUpstreamHighwayTicket) {
       const adj = deriveAdjacentContext(checkpoint, highway, anyHighwayPass || directPass);
+      const usageSummary = anyHighwayPass
+        ? getPassUsageSummary(anyHighwayPass, options?.scanLogs)
+        : undefined;
       const upstreamRef = checkpoint.assumedTicketFrom || 'Upstream Gate';
       return {
         status: 'CLEAR_OPEN_GATE',
@@ -1194,6 +1799,7 @@ export function verifyAtCheckpoint(
         postpaidFeeIon: 0,
         gateStatus,
         matchedPass: anyHighwayPass,
+        usageSummary,
       };
     }
   }
@@ -1231,9 +1837,12 @@ export function verifyAtCheckpoint(
         ? `OFF / OPEN GATE — No Pass Listed (Can Log Assumed Ticket)`
         : 'DO NOT ALLOW — No Paid Ticket for This Checkpoint',
     detail:
-      gateStatus === 'OffOpen'
+      (gateStatus === 'OffOpen'
         ? `${checkpoint.code} gate is open. No prepaid/postpaid pass matched "${query.trim()}", or use Assumed Highway Ticket log if traveler entered upstream at ${checkpoint.assumedTicketFrom || 'an active highway gate'}.`
-        : `No active paid ticket, membership, or postpaid account found covering ${checkpoint.code} on ${activeLane.name}.`,
+        : `No active In-Use ticket, membership, or postpaid account found covering ${checkpoint.code} on ${activeLane.name}.`) +
+      (heldSkippedCount > 0
+        ? ` (${heldSkippedCount} Emergency Hold / "Not To Be Used" ticket was skipped to prevent accidental use.)`
+        : ''),
     travelerUsername,
     passCode: 'NONE',
     fromArea: checkpoint.fromAreaCode,
@@ -1254,7 +1863,8 @@ export function verifyAtStation(
   citizens: Citizen[],
   passes: TransitPass[],
   territories?: Territory[],
-  tierConfigs?: TierConfig[]
+  tierConfigs?: TierConfig[],
+  scanLogs?: FinanceRecord[]
 ): ScopedWorkerVerdict {
   const servingLines = railLines.filter((l) => l.stationIds.includes(station.id));
   const servingLineIds = new Set(servingLines.map((l) => l.id));
@@ -1330,6 +1940,52 @@ export function verifyAtStation(
     ? passes.filter((p) => p.citizenDocId === citizen.docId)
     : passes.filter((p) => p.citizenUsername.toLowerCase() === q);
 
+  if (directPass) {
+    const directUsage = getPassUsageSummary(directPass, scanLogs);
+    if (isPassFullyUsed(directPass, scanLogs)) {
+      return {
+        status: 'DENIED_NO_PASS',
+        headline: `DO NOT ALLOW — Ticket Already Used (${directPass.docId})`,
+        detail: `Rail ticket ${directPass.docId} has already been used and is in Used Tickets.`,
+        travelerUsername,
+        passCode: directPass.docId,
+        ...baseVerdict,
+        firstStop: directPass.originAreaCode || station.areaCode,
+        lastStop: directPass.destinationAreaCode || station.areaCode,
+        paymentStatus: 'Used Ticket — Denied',
+        matchedPass: directPass,
+        usageSummary: directUsage,
+      };
+    }
+    if (
+      directPass.status === 'Active' &&
+      directPass.approvalStatus === 'Approved' &&
+      !isPassReadyForUse(directPass)
+    ) {
+      return {
+        status: 'DENIED_NO_PASS',
+        headline: `DO NOT ALLOW — Emergency Hold (Marked 'Not To Be Used')`,
+        detail: `Ticket ${directPass.docId} is Active but locked as 'Not To Be Used' (Emergency Pass). Citizen must switch it to 'In Use' before boarding.`,
+        travelerUsername,
+        passCode: directPass.docId,
+        ...baseVerdict,
+        firstStop: directPass.originAreaCode || station.areaCode,
+        lastStop: directPass.destinationAreaCode || station.areaCode,
+        paymentStatus: "Emergency Hold — 'Not To Be Used'",
+        matchedPass: directPass,
+        usageSummary: directUsage,
+      };
+    }
+  }
+
+  const heldSkippedCount = candidatePasses.filter(
+    (p) =>
+      p.status === 'Active' &&
+      p.approvalStatus === 'Approved' &&
+      !isPassReadyForUse(p) &&
+      !isPassFullyUsed(p, scanLogs)
+  ).length;
+
   const coversStation = (p: TransitPass) =>
     (p.mode === 'train' || p.mode === 'all') &&
     ((p.coveredLineIds || []).some((id) => servingLineIds.has(id)) ||
@@ -1342,6 +1998,8 @@ export function verifyAtStation(
       p.kind === 'prepaid' &&
       p.status === 'Active' &&
       p.approvalStatus === 'Approved' &&
+      isPassReadyForUse(p) &&
+      !isPassFullyUsed(p, scanLogs) &&
       coversStation(p)
   );
 
@@ -1361,6 +2019,7 @@ export function verifyAtStation(
       paymentStatus: `Paid (${validPrepaid.paidCurrency})`,
       postpaidFeeIon: 0,
       matchedPass: validPrepaid,
+      usageSummary: getPassUsageSummary(validPrepaid, scanLogs),
     };
   }
 
@@ -1369,6 +2028,7 @@ export function verifyAtStation(
       p.kind === 'membership' &&
       p.status === 'Active' &&
       p.approvalStatus === 'Approved' &&
+      isPassReadyForUse(p) &&
       (p.totalTickets ?? 0) > (p.ticketsUsed ?? 0) &&
       coversStation(p)
   );
@@ -1390,6 +2050,7 @@ export function verifyAtStation(
       paymentStatus: `Paid Membership (${remaining} left)`,
       postpaidFeeIon: 0,
       matchedPass: validMembership,
+      usageSummary: getPassUsageSummary(validMembership, scanLogs),
     };
   }
 
@@ -1410,7 +2071,11 @@ export function verifyAtStation(
   }
 
   const validPostpaid = candidatePasses.find(
-    (p) => p.kind === 'postpaid' && p.status === 'Active' && p.approvalStatus === 'Approved'
+    (p) =>
+      p.kind === 'postpaid' &&
+      p.status === 'Active' &&
+      p.approvalStatus === 'Approved' &&
+      isPassReadyForUse(p)
   );
 
   if (validPostpaid) {
@@ -1467,7 +2132,11 @@ export function verifyAtStation(
   return {
     status: 'DENIED_NO_PASS',
     headline: `DO NOT ALLOW — No Valid Rail Ticket for ${station.code}`,
-    detail: `No active train pass, rail membership, or postpaid account found for station ${station.code}.`,
+    detail:
+      `No active In-Use train pass, rail membership, or postpaid account found for station ${station.code}.` +
+      (heldSkippedCount > 0
+        ? ` (${heldSkippedCount} Emergency Hold / "Not To Be Used" pass was skipped to prevent accidental use.)`
+        : ''),
     travelerUsername,
     passCode: 'NONE',
     ...baseVerdict,
@@ -1481,7 +2150,8 @@ export function verifyCityEntry(
   areaName: string,
   citizens: Citizen[],
   passes: TransitPass[],
-  territories?: Territory[]
+  territories?: Territory[],
+  scanLogs?: FinanceRecord[]
 ): ScopedWorkerVerdict {
   const entryFeeIon = 10;
   const q = query.trim().toLowerCase();
@@ -1562,17 +2232,65 @@ export function verifyCityEntry(
     ? passes.filter((p) => p.citizenDocId === citizen.docId)
     : passes.filter((p) => p.citizenUsername.toLowerCase() === q);
 
+  if (directPass) {
+    const directUsage = getPassUsageSummary(directPass, scanLogs);
+    if (isPassFullyUsed(directPass, scanLogs)) {
+      return {
+        status: 'DENIED_NO_PASS',
+        headline: `DO NOT ALLOW — Ticket Already Used (${directPass.docId})`,
+        detail: `Ticket ${directPass.docId} has already been used and moved to Used Tickets.`,
+        travelerUsername,
+        passCode: directPass.docId,
+        ...baseVerdict,
+        firstStop: directPass.originAreaCode || 'Border Gate',
+        lastStop: directPass.destinationAreaCode || areaCode,
+        paymentStatus: 'Used Ticket — Denied',
+        matchedPass: directPass,
+        usageSummary: directUsage,
+      };
+    }
+    if (
+      directPass.status === 'Active' &&
+      directPass.approvalStatus === 'Approved' &&
+      !isPassReadyForUse(directPass)
+    ) {
+      return {
+        status: 'DENIED_NO_PASS',
+        headline: `DO NOT ALLOW — Emergency Hold (Marked 'Not To Be Used')`,
+        detail: `Ticket ${directPass.docId} is Active but locked as 'Not To Be Used' (Emergency Pass). Citizen must mark it 'In Use' before entering.`,
+        travelerUsername,
+        passCode: directPass.docId,
+        ...baseVerdict,
+        firstStop: directPass.originAreaCode || 'Border Gate',
+        lastStop: directPass.destinationAreaCode || areaCode,
+        paymentStatus: "Emergency Hold — 'Not To Be Used'",
+        matchedPass: directPass,
+        usageSummary: directUsage,
+      };
+    }
+  }
+
+  const heldSkippedCount = candidatePasses.filter(
+    (p) =>
+      p.status === 'Active' &&
+      p.approvalStatus === 'Approved' &&
+      !isPassReadyForUse(p) &&
+      !isPassFullyUsed(p, scanLogs)
+  ).length;
+
   const coversCity = (p: TransitPass) =>
     p.destinationAreaCode === areaCode ||
     (p.routeStops || []).includes(areaCode) ||
     p.originAreaCode === areaCode;
 
-  // 3. Active Approved Prepaid Ticket covering this City
+  // 3. Active In-Use Approved Prepaid Ticket covering this City
   const validPrepaid = candidatePasses.find(
     (p) =>
       p.kind === 'prepaid' &&
       p.status === 'Active' &&
       p.approvalStatus === 'Approved' &&
+      isPassReadyForUse(p) &&
+      !isPassFullyUsed(p, scanLogs) &&
       coversCity(p)
   );
 
@@ -1592,15 +2310,17 @@ export function verifyCityEntry(
       paymentStatus: `Paid (${validPrepaid.paidCurrency})`,
       postpaidFeeIon: 0,
       matchedPass: validPrepaid,
+      usageSummary: getPassUsageSummary(validPrepaid, scanLogs),
     };
   }
 
-  // 4. Active Recurring Membership covering this City
+  // 4. Active In-Use Recurring Membership covering this City
   const validMembership = candidatePasses.find(
     (p) =>
       p.kind === 'membership' &&
       p.status === 'Active' &&
       p.approvalStatus === 'Approved' &&
+      isPassReadyForUse(p) &&
       (p.totalTickets ?? 0) > (p.ticketsUsed ?? 0) &&
       coversCity(p)
   );
@@ -1622,12 +2342,17 @@ export function verifyCityEntry(
       paymentStatus: `Paid Membership (${remaining} left)`,
       postpaidFeeIon: 0,
       matchedPass: validMembership,
+      usageSummary: getPassUsageSummary(validMembership, scanLogs),
     };
   }
 
-  // 5. Active Postpaid Account
+  // 5. Active In-Use Postpaid Account
   const validPostpaid = candidatePasses.find(
-    (p) => p.kind === 'postpaid' && p.status === 'Active' && p.approvalStatus === 'Approved'
+    (p) =>
+      p.kind === 'postpaid' &&
+      p.status === 'Active' &&
+      p.approvalStatus === 'Approved' &&
+      isPassReadyForUse(p)
   );
 
   if (validPostpaid) {
@@ -1664,9 +2389,13 @@ export function verifyCityEntry(
   return {
     status: 'DENIED_NO_PASS',
     headline: `DO NOT ALLOW — No Entry Clearance for ${areaCode}`,
-    detail: citizen
-      ? `${citizen.username} (Home: ${citizen.homeAreaCode}) has no active pass, membership, or postpaid account authorizing entry into ${areaCode}.`
-      : `No registered citizen or active pass found authorizing entry into ${areaCode}.`,
+    detail:
+      (citizen
+        ? `${citizen.username} (Home: ${citizen.homeAreaCode}) has no active In-Use pass, membership, or postpaid account authorizing entry into ${areaCode}.`
+        : `No registered citizen or active pass found authorizing entry into ${areaCode}.`) +
+      (heldSkippedCount > 0
+        ? ` (${heldSkippedCount} Emergency Hold / "Not To Be Used" pass was skipped to prevent accidental use.)`
+        : ''),
     travelerUsername,
     passCode: directPass?.docId || citizen?.docId || 'NONE',
     ...baseVerdict,

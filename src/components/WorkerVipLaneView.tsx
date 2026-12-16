@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import {
+  buildClaimTripsForScan,
   clampScanField,
   DEFAULT_HIGHWAY_LANES,
   formatCheckpointGateLabel,
@@ -252,7 +253,7 @@ export function WorkerVipLaneView() {
         citizens,
         passes,
         territories,
-        { assumeUpstreamHighwayTicket: assumeUpstreamTicket }
+        { assumeUpstreamHighwayTicket: assumeUpstreamTicket, scanLogs }
       );
     }
     if (mode === 'station' && activeStation) {
@@ -263,7 +264,8 @@ export function WorkerVipLaneView() {
         citizens,
         passes,
         territories,
-        registry?.tierConfigs
+        registry?.tierConfigs,
+        scanLogs
       );
     }
     if (mode === 'city_entry' && activeCity) {
@@ -273,7 +275,8 @@ export function WorkerVipLaneView() {
         activeCity.name,
         citizens,
         passes,
-        territories
+        territories,
+        scanLogs
       );
     }
     return null;
@@ -291,6 +294,7 @@ export function WorkerVipLaneView() {
     territories,
     registry?.tierConfigs,
     assumeUpstreamTicket,
+    scanLogs,
   ]);
 
   const postLogs = useMemo(
@@ -343,42 +347,57 @@ export function WorkerVipLaneView() {
     const workerUsername = operatorSession?.username || 'FieldChecker';
     const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
 
-    if (action === 'membership' && verdict.matchedPass) {
+    const matchedPass = verdict.matchedPass;
+    let newlyClaimedBypassCps: { code: string; fromAreaCode: string; toAreaCode: string }[] = [];
+
+    if (action !== 'refusal' && matchedPass) {
+      const scanMode: 'train' | 'highway' = mode === 'station' ? 'train' : 'highway';
+      const claimKind: 'Direct' | 'OpenGate' | 'Station' | 'CityEntry' =
+        action === 'open_gate'
+          ? 'OpenGate'
+          : mode === 'station'
+          ? 'Station'
+          : mode === 'city_entry'
+          ? 'CityEntry'
+          : 'Direct';
+      const { nextTrips, newlyClaimedBypassCps: bypassCps, shouldMarkPassUsed } = buildClaimTripsForScan({
+        pass: matchedPass,
+        scannedCheckpointCode: activePostCode,
+        scannedFromArea: verdict.fromArea,
+        scannedToArea: verdict.toArea,
+        scanMode,
+        laneCode: mode === 'highway' ? activeLane.code : mode === 'station' ? 'RAIL' : 'CITY',
+        laneName:
+          mode === 'highway'
+            ? activeLane.name
+            : mode === 'station'
+            ? `Station ${activeStation?.code || ''}`
+            : `City Entry ${activeCity?.fullCode || ''}`,
+        claimKind,
+        feeIon: action === 'postpaid' ? verdict.postpaidFeeIon : 0,
+        settled: action !== 'postpaid',
+        workerUsername,
+        workerMark,
+        highways,
+        timestamp: now,
+      });
+      newlyClaimedBypassCps = bypassCps;
+
       await upsertDoc(
         'passes',
-        verdict.matchedPass.id,
-        {
-          ticketsUsed: (verdict.matchedPass.ticketsUsed ?? 0) + 1,
-        },
+        matchedPass.id,
+        action === 'membership'
+          ? {
+              ticketsUsed: (matchedPass.ticketsUsed ?? 0) + 1,
+              trips: nextTrips,
+              ...(shouldMarkPassUsed ? { status: 'Used' } : {}),
+            }
+          : {
+              trips: nextTrips,
+              ...(shouldMarkPassUsed ? { status: 'Used' } : {}),
+            },
         false
       );
-    }
-
-    if (action === 'postpaid' && verdict.matchedPass) {
-      const tripMode: 'train' | 'highway' = mode === 'station' ? 'train' : 'highway';
-      const nextTrips = [
-        {
-          id: `trp_${Date.now()}`,
-          timestamp: now,
-          mode: tripMode,
-          checkpointCode: activePostCode,
-          laneCode: mode === 'highway' ? activeLane.code : mode === 'station' ? 'RAIL' : 'CITY',
-          laneName:
-            mode === 'highway'
-              ? activeLane.name
-              : mode === 'station'
-              ? `Station ${activeStation?.code || ''}`
-              : `City Entry ${activeCity?.fullCode || ''}`,
-          fromArea: verdict.fromArea,
-          toArea: verdict.toArea,
-          feeIon: verdict.postpaidFeeIon,
-          workerUsername,
-          workerMark,
-          settled: false,
-        },
-        ...(verdict.matchedPass.trips || []),
-      ].slice(0, 100);
-      await upsertDoc('passes', verdict.matchedPass.id, { trips: nextTrips }, false);
     }
 
     const baseLaneLabel =
@@ -408,7 +427,45 @@ export function WorkerVipLaneView() {
       true
     );
 
+    const loggedExtraCodes = new Set<string>();
     let extraLoggedCount = 0;
+
+    // Auto-log bypassed corridor checkpoints (e.g. MC-01-02) as Claim when pass is used
+    for (let idx = 0; idx < newlyClaimedBypassCps.length; idx++) {
+      const cp = newlyClaimedBypassCps[idx];
+      const alreadyInScans = scanLogs.some(
+        (l) =>
+          (l.checkpointCode || '').toUpperCase() === cp.code.toUpperCase() &&
+          (l.passCode || '').toUpperCase() === verdict.passCode.toUpperCase() &&
+          ((l.verdict || '').toUpperCase().startsWith('ALLOW') ||
+            (l.verdict || '').toUpperCase().startsWith('CLEAR'))
+      );
+      if (alreadyInScans) continue;
+      loggedExtraCodes.add(cp.code.toUpperCase());
+      await upsertDoc(
+        'finance',
+        `fin_sc_${tsBase}_bp_${idx + 1}`,
+        {
+          kind: 'scan',
+          docId: generateDocId('SC', cp.code),
+          checkpointCode: clampScanField(cp.code, 40),
+          lane: clampScanField(`Bypass Claim (via ${activePostCode})`, 60),
+          workerUsername: clampScanField(workerUsername, 40),
+          workerMark: clampScanField(workerMark, 80),
+          travelerUsername: clampScanField(verdict.travelerUsername, 40),
+          passCode: clampScanField(verdict.passCode, 40),
+          fromArea: clampScanField(cp.fromAreaCode, 40),
+          toArea: clampScanField(cp.toAreaCode, 40),
+          verdict: clampScanField(
+            `ALLOW — Bypass Claim (${cp.code}) via ${activePostCode} · Pass Used`,
+            160
+          ),
+        },
+        true
+      );
+      extraLoggedCount += 1;
+    }
+
     if (
       mode === 'highway' &&
       autoLogOpenCorridor &&
@@ -420,10 +477,11 @@ export function WorkerVipLaneView() {
       const routeStopsSet = new Set(verdict.matchedPass?.routeStops || []);
       const matchingOpenCps = downstreamOpenGates.filter(
         (cp) =>
-          coveredSet.has(cp.code) ||
-          (routeStopsSet.size > 0 &&
-            (routeStopsSet.has(cp.fromAreaCode) || routeStopsSet.has(cp.toAreaCode))) ||
-          cp.assumedTicketFrom?.toUpperCase() === activePostCode.toUpperCase()
+          !loggedExtraCodes.has(cp.code.toUpperCase()) &&
+          (coveredSet.has(cp.code) ||
+            (routeStopsSet.size > 0 &&
+              (routeStopsSet.has(cp.fromAreaCode) || routeStopsSet.has(cp.toAreaCode))) ||
+            cp.assumedTicketFrom?.toUpperCase() === activePostCode.toUpperCase())
       );
       for (let idx = 0; idx < matchingOpenCps.length; idx++) {
         const cp = matchingOpenCps[idx];
@@ -458,10 +516,14 @@ export function WorkerVipLaneView() {
       }
     }
 
-    const extraNote =
-      extraLoggedCount > 0
-        ? ` (+${extraLoggedCount} downstream open gate${extraLoggedCount === 1 ? '' : 's'} logged)`
+    const bypassClaimNote =
+      newlyClaimedBypassCps.length > 0
+        ? ` · Bypass Claim logged: ${newlyClaimedBypassCps.map((c) => c.code).join(', ')}`
         : '';
+    const extraNote =
+      extraLoggedCount > 0 && !bypassClaimNote
+        ? ` (+${extraLoggedCount} downstream open gate${extraLoggedCount === 1 ? '' : 's'} logged)`
+        : bypassClaimNote;
 
     notify(
       action === 'postpaid'
@@ -1036,6 +1098,43 @@ export function WorkerVipLaneView() {
                   </p>
                 </div>
               </div>
+
+              {verdict.usageSummary && (
+                <div
+                  className={`mt-4 border rounded-lg px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                    verdict.usageSummary.isUsed
+                      ? 'bg-amber-50 border-amber-200 text-amber-950'
+                      : 'bg-white/80 border-emerald-200 text-emerald-950'
+                  }`}
+                >
+                  <div className="space-y-0.5">
+                    <p className="font-semibold">
+                      Pass Usage Status:{' '}
+                      <span className="font-mono">
+                        {verdict.usageSummary.isUsed ? 'USED / CLAIMED' : 'UNUSED (FRESH)'}
+                      </span>{' '}
+                      — {verdict.usageSummary.usageLabel}
+                    </p>
+                    {verdict.usageSummary.claimEvents.length > 0 && (
+                      <p className="font-mono text-[11px] opacity-85">
+                        Claimed gates:{' '}
+                        {verdict.usageSummary.claimEvents
+                          .map((ev) =>
+                            ev.kind === 'Bypass'
+                              ? `${ev.checkpointCode} (Bypass Claim)`
+                              : `${ev.checkpointCode} (${ev.kind})`
+                          )
+                          .join(', ')}
+                      </p>
+                    )}
+                  </div>
+                  {verdict.usageSummary.lastUsedAt && (
+                    <span className="font-mono text-[11px] text-slate-600">
+                      Last claim: {verdict.usageSummary.lastUsedAt}
+                    </span>
+                  )}
+                </div>
+              )}
 
               <p className="mt-4 text-[11px] text-slate-500 flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-slate-400" />

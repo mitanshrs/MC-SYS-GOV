@@ -6,9 +6,9 @@ import {
   CheckCircle2,
   Copy,
   CreditCard,
+  Hash,
   Landmark,
   Nfc,
-  QrCode,
   Receipt,
   Send,
   ShieldCheck,
@@ -21,9 +21,9 @@ import { BankTransaction, Citizen, FinanceRecord } from '../types/civic';
 import {
   emrToIon,
   formatMat,
+  generateAvailablePaymentNumber,
   generateBankTxId,
   generateDocId,
-  generatePaymentNumber,
   ionToEmr,
 } from '../lib/currency';
 import { verifySecret } from '../lib/security';
@@ -81,6 +81,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     approvals,
     taxBills,
     upsertDoc,
+    removeDoc,
     notify,
   } = useCivic();
 
@@ -561,22 +562,27 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     const threshold = targetBank.bigPaymentAlertEmr ?? 500;
     if (threshold <= 0 || amountEmr < threshold) return;
     const alrDocId = generateDocId('ALR', targetBank.branchCode || 'BNK');
-    await upsertDoc('finance', `alr_${alrDocId.toLowerCase()}`, {
-      kind: 'bank_alert',
-      docId: alrDocId.slice(0, 40),
-      citizenDocId: (targetBank.citizenDocId || citizen.docId).slice(0, 40),
-      bankAccountId: targetBank.id.slice(0, 128),
-      bankDocId: targetBank.docId.slice(0, 40),
-      branchCode: (targetBank.branchCode || 'BR-MAIN').slice(0, 32),
-      alertType: 'BigPayment',
-      severity: 'high',
-      title: title.slice(0, 120),
-      message: message.slice(0, 320),
-      amountEmr,
-      read: false,
-      status: 'Active',
-      madeByMark: `CZ:${citizen.username}`.slice(0, 80),
-    });
+    await upsertDoc(
+      'finance',
+      `alr_${alrDocId.toLowerCase()}`,
+      {
+        kind: 'bank_alert',
+        docId: alrDocId.slice(0, 40),
+        citizenDocId: (targetBank.citizenDocId || citizen.docId).slice(0, 40),
+        bankAccountId: targetBank.id.slice(0, 128),
+        bankDocId: targetBank.docId.slice(0, 40),
+        branchCode: (targetBank.branchCode || 'BR-MAIN').slice(0, 32),
+        alertType: 'BigPayment',
+        severity: 'high',
+        title: title.slice(0, 120),
+        message: message.slice(0, 320),
+        amountEmr,
+        read: false,
+        status: 'Active',
+        madeByMark: `CZ:${citizen.username}`.slice(0, 80),
+      },
+      true
+    );
   };
 
   const requestAuthOrRun = (
@@ -1071,19 +1077,25 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           }
         }
 
-        await upsertDoc('finance', matchedPayRequest.id, {
-          status: 'Paid',
-          paidByCitizenDocId: citizen.docId.slice(0, 40),
-          paidByName: citizen.username.slice(0, 80),
-          ...(sourceCheck.kind === 'bank'
-            ? { paidByBankDocId: sourceCheck.bank.docId.slice(0, 40) }
-            : {}),
-          ...(sourceCheck.kind === 'rupay' && sourceCheck.card.cardLast4
-            ? { paidByCardLast4: sourceCheck.card.cardLast4.slice(0, 8) }
-            : {}),
-          paidMethod: sourceCheck.methodLabel.slice(0, 40),
-          paidTxId: txId.slice(0, 40),
-        });
+        if (matchedPayRequest.branchCode === 'GOV-CHECKOUT') {
+          // Keep Paid state momentarily until the checkout form finishes & deletes the record
+          await upsertDoc('finance', matchedPayRequest.id, {
+            status: 'Paid',
+            paidByCitizenDocId: citizen.docId.slice(0, 40),
+            paidByName: citizen.username.slice(0, 80),
+            ...(sourceCheck.kind === 'bank'
+              ? { paidByBankDocId: sourceCheck.bank.docId.slice(0, 40) }
+              : {}),
+            ...(sourceCheck.kind === 'rupay' && sourceCheck.card.cardLast4
+              ? { paidByCardLast4: sourceCheck.card.cardLast4.slice(0, 8) }
+              : {}),
+            paidMethod: sourceCheck.methodLabel.slice(0, 40),
+            paidTxId: txId.slice(0, 40),
+          });
+        } else {
+          // Direct Seller / Citizen / Agent payment number: do NOT store after completion; free number immediately
+          await removeDoc('finance', matchedPayRequest.id);
+        }
 
         setReceipt({
           txId,
@@ -1143,7 +1155,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       : targetInput || undefined;
     const requestedFromCitizenDocId = resolvedCreateTarget?.citizen?.docId;
 
-    const paymentNumber = generatePaymentNumber();
+    const paymentNumber = generateAvailablePaymentNumber(
+      paymentRequests.map((p) => p.paymentNumber || '')
+    );
     const docId = `PN-${paymentNumber}`;
     const recordId = `pn_${paymentNumber}_${Date.now()}`;
     const linkedMerchant = merchants.find(
@@ -1202,8 +1216,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
               branchCode: (resolvedCreateTarget.bank.branchCode || 'BR-MAIN').slice(0, 32),
               alertType: 'PaymentRequest',
               severity: 'warning',
-              title: `Payment Request ${formatPaymentNumberDisplay(paymentNumber)} (${amt.toLocaleString()} EMR)`,
-              message: `${payeeName} requested ${amt.toLocaleString()} EMR${noteClean ? ` for "${noteClean}"` : ''}. Pay with Payment # ${paymentNumber}.`,
+              title: `Payment Request ${formatPaymentNumberDisplay(paymentNumber)} (${amt.toLocaleString()} EMR)`.slice(0, 120),
+              message: `${payeeName} requested ${amt.toLocaleString()} EMR${noteClean ? ` for "${noteClean}"` : ''}. Pay with Payment # ${paymentNumber}.`.slice(0, 320),
               amountEmr: amt,
               read: false,
               status: 'Active',
@@ -1236,8 +1250,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     if (busy || req.status !== 'Pending') return;
     setBusy(true);
     try {
-      await upsertDoc('finance', req.id, { status: 'Cancelled' });
-      notify(`Cancelled Payment # ${formatPaymentNumberDisplay(req.paymentNumber || req.docId)}.`, 'info');
+      await removeDoc('finance', req.id);
+      notify(`Cancelled and freed Payment # ${formatPaymentNumberDisplay(req.paymentNumber || req.docId)}.`, 'info');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not cancel request.', 'error');
     } finally {
@@ -1292,6 +1306,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         const debitRes = await executeFlexibleDebit({
           plan,
           upsertDoc,
+          removeDoc,
           txPrefix: 'CC',
           txType: 'CreditCardBill',
           counterparty: `${card.cardNetwork} •••• ${card.cardLast4}`,
@@ -1383,6 +1398,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         const debitRes = await executeFlexibleDebit({
           plan,
           upsertDoc,
+          removeDoc,
           txPrefix: 'UP',
           txType: 'TaxPayment',
           counterparty: `Federal Treasury (${tax.category || 'Civic'} Tax)`,
@@ -1478,6 +1494,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         const debitRes = await executeFlexibleDebit({
           plan,
           upsertDoc,
+          removeDoc,
           txPrefix: 'PR',
           txType: 'PriorityFee',
           counterparty: `Priority Approval Queue (${targetBoostApproval.targetDocId})`,
@@ -1746,7 +1763,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
             }`}
           >
-            <QrCode className="w-3.5 h-3.5" />
+            <Hash className="w-3.5 h-3.5" />
             <span>Pay #{incomingPayRequests.length > 0 ? ` (${incomingPayRequests.length})` : ''}</span>
           </button>
           <button
@@ -2051,7 +2068,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                 <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-5 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <QrCode className="w-4 h-4 text-amber-800" />
+                      <Hash className="w-4 h-4 text-amber-800" />
                       <h2 className="text-sm font-bold text-amber-950">
                         Incoming UPI Payment Requests ({incomingPayRequests.length})
                       </h2>
@@ -2092,11 +2109,11 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                 </div>
               )}
 
-              {/* Pay by Payment Number / Dynamic QR */}
+              {/* Pay by Payment Number */}
               <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
                 <div>
                   <h2 className="text-sm font-bold text-slate-900">
-                    Pay a Payment Number &amp; Dynamic UPI Request
+                    Pay a Payment Number &amp; UPI Request
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
                     Enter the seller or Government Agent&apos;s random 8-digit Payment Number (or PN- code) to verify amount &amp; note, then pay from Bank Account or RuPay Credit UPI
@@ -2139,7 +2156,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                           disabled={busy || !pnPreviewSource?.ok}
                           className="w-full min-h-[48px] px-5 py-3 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
                         >
-                          <QrCode className="w-4 h-4" />
+                          <Hash className="w-4 h-4" />
                           <span>
                             {busy
                               ? 'Paying Request...'
@@ -2157,10 +2174,10 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                 <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
                   <div>
                     <h2 className="text-sm font-bold text-slate-900">
-                      Create Payment Number &amp; Request Money (Dynamic QR)
+                      Create Payment Number &amp; Request Money
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Generate a random Payment Number with your fixed amount &amp; note, and optionally push it to a buyer&apos;s UPI ID
+                      Generate a random Payment Number with your fixed amount &amp; note, and optionally push it to a buyer&apos;s UPI ID (released once paid or cancelled)
                     </p>
                   </div>
 
@@ -2233,8 +2250,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                       disabled={busy || !(Number(pnCreateAmount) > 0)}
                       className="w-full min-h-[44px] px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
                     >
-                      <QrCode className="w-4 h-4" />
-                      <span>Generate Payment Number &amp; Dynamic UPI QR</span>
+                      <Hash className="w-4 h-4" />
+                      <span>Generate Payment Number</span>
                     </button>
                   </form>
 
