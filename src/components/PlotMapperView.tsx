@@ -43,8 +43,9 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
 
   const emrPerIon = registry?.emrPerIon ?? 1;
   const areas = territories.filter((t) => t.kind === 'city' || t.kind === 'special');
+  const effectiveReadOnly = readOnly || !operatorSession;
   const canDeletePlot =
-    !readOnly &&
+    !effectiveReadOnly &&
     !scopedCitizenDocId &&
     Boolean(operatorSession?.canDeleteOrTransfer) &&
     operatorSession?.type !== 'agent';
@@ -185,7 +186,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
 
   const handleCreatePlot = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || effectiveReadOnly) return;
     const x1 = Math.min(minX, maxX);
     const x2 = Math.max(minX, maxX);
     const z1 = Math.min(minZ, maxZ);
@@ -442,7 +443,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
             Track every single purchased block coordinate, per-block ION/EMR pricing, and live Y-layer map.
           </p>
         </div>
-        {!readOnly && (
+        {!effectiveReadOnly && (
           <button
             onClick={() => setShowNew((v) => !v)}
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors cursor-pointer whitespace-nowrap"
@@ -453,7 +454,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
         )}
       </div>
 
-      {showNew && (
+      {!effectiveReadOnly && showNew && (
         <form
           onSubmit={(e) => void handleCreatePlot(e)}
           className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
@@ -545,7 +546,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
                 orderLabel={`Plot Claim ${newName.trim() || newAreaCode}`}
                 title={
                   operatorSession?.type === 'agent'
-                    ? 'Agent Checkout Payment Method (Cash, Quick Pay, Charge Card, Pay # / QR, Bank, or MAT)'
+                    ? 'Agent Checkout Payment Method (Cash, Quick Pay, Charge Card, Pay #, Bank, or MAT)'
                     : 'Plot Claim Payment Method (Bank Account, MAT Vault, or Agent Cash)'
                 }
               />
@@ -697,7 +698,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
               <p className="text-xs text-slate-500 mt-1">
                 {plotFind.trim()
                   ? 'Try another plot ID, area code, owner CZ, or clear the find bar.'
-                  : readOnly
+                  : effectiveReadOnly
                   ? 'Visit a Government Doc Office or Authorized Agent Shop to claim land plots.'
                   : 'Claim a plot with X, Y, Z coordinates to record block ownership and rates.'}
               </p>
@@ -896,7 +897,7 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
               )}
 
               {/* Add single individual coordinate block */}
-              {!readOnly && !scopedCitizenDocId && (
+              {!effectiveReadOnly && !scopedCitizenDocId && (
                 <form
                   onSubmit={(e) => void handleAddSingleBlock(e)}
                   className="grid grid-cols-2 sm:grid-cols-5 gap-2 items-end"

@@ -1111,13 +1111,13 @@ export function CitizenPortal() {
           )}
 
           {tab === 'routes' && (
-            <RoutePlannerView scopedCitizenDocId={activeCitizen.docId} />
+            <RoutePlannerView scopedCitizenDocId={activeCitizen.docId} readOnly />
           )}
           {tab === 'plots' && (
-            <PlotMapperView scopedCitizenDocId={activeCitizen.docId} />
+            <PlotMapperView scopedCitizenDocId={activeCitizen.docId} readOnly />
           )}
           {tab === 'passes' && (
-            <PassesPostpaidMembershipView scopedCitizenDocId={activeCitizen.docId} />
+            <PassesPostpaidMembershipView scopedCitizenDocId={activeCitizen.docId} readOnly />
           )}
           {tab === 'bank' && (
             <CivicBankView scopedCitizenDocId={activeCitizen.docId} readOnly />

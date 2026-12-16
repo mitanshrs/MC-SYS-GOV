@@ -69,6 +69,7 @@ export function PassesPostpaidMembershipView({
   } = useCivic();
 
   const emrPerIon = registry?.emrPerIon ?? 1;
+  const effectiveReadOnly = readOnly || !operatorSession;
   const discountConfig = registry?.discountConfig || DEFAULT_DISCOUNT_CONFIG;
   const areas = territories.filter((t) => t.kind === 'city' || t.kind === 'special');
 
@@ -209,8 +210,11 @@ export function PassesPostpaidMembershipView({
     [activeMembershipList, passFind, scanLogs, highways]
   );
 
+  const canTogglePassUse = (pass: TransitPass) =>
+    !effectiveReadOnly || Boolean(scopedCitizenDocId && pass.citizenDocId === scopedCitizenDocId);
+
   const handleToggleReadyForUse = async (pass: TransitPass) => {
-    if (busy || readOnly) return;
+    if (busy || !canTogglePassUse(pass)) return;
     if (pass.status !== 'Active' || pass.approvalStatus !== 'Approved') {
       notify('Only Active, Approved passes can toggle In Use vs Emergency Hold.', 'error');
       return;
@@ -543,7 +547,7 @@ export function PassesPostpaidMembershipView({
 
   const handleCreateMembership = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || effectiveReadOnly) return;
     const cz = citizens.find((c) => c.docId === (scopedCitizenDocId || mbCitizenDocId));
     if (!cz) {
       notify('Enter a valid Citizen CZ ID or exact MC username.', 'error');
@@ -734,7 +738,7 @@ export function PassesPostpaidMembershipView({
 
   const handleEnrollPostpaid = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || effectiveReadOnly) return;
     const cz = citizens.find((c) => c.docId === (scopedCitizenDocId || ppCitizenDocId));
     if (!cz) {
       notify('Enter a valid Citizen CZ ID or exact MC username.', 'error');
@@ -1088,7 +1092,7 @@ export function PassesPostpaidMembershipView({
             <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
               {passFind.trim() || prepaidSubFilter !== 'all'
                 ? 'No active prepaid passes match the current filter.'
-                : readOnly
+                : effectiveReadOnly
                 ? 'No active prepaid passes on file. Visit a Government Doc Office or Authorized Agent Shop to purchase a TR, HW, or IC pass.'
                 : 'No active prepaid passes found. Use Route & Fare Planner or Agent/Gov Desk to issue a TR, HW, or IC pass.'}
             </div>
@@ -1206,7 +1210,7 @@ export function PassesPostpaidMembershipView({
                         {p.status}
                       </strong>
                     </p>
-                    {!readOnly && isLiveActive && (
+                    {canTogglePassUse(p) && isLiveActive && (
                       <button
                         type="button"
                         disabled={busy}
@@ -1342,7 +1346,7 @@ export function PassesPostpaidMembershipView({
       {/* POSTPAID TAB */}
       {tab === 'postpaid' && (
         <div className="space-y-6">
-          {!readOnly ? (
+          {!effectiveReadOnly ? (
             <form
               onSubmit={(e) => void handleEnrollPostpaid(e)}
               className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
@@ -1396,7 +1400,7 @@ export function PassesPostpaidMembershipView({
                     orderLabel="Postpaid Enrollment (50 ION)"
                     title={
                       operatorSession?.type === 'agent'
-                        ? 'Agent Checkout Payment Method (Cash, Quick Pay, Charge Card, Pay # / QR, Bank, or MAT)'
+                        ? 'Agent Checkout Payment Method (Cash, Quick Pay, Charge Card, Pay #, Bank, or MAT)'
                         : 'Postpaid Enrollment Payment (50 ION) — Bank Account, MAT Vault, or Cash'
                     }
                   />
@@ -1472,7 +1476,7 @@ export function PassesPostpaidMembershipView({
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
-                    {!readOnly && ppLiveActive && (
+                    {canTogglePassUse(pp) && ppLiveActive && (
                       <button
                         type="button"
                         disabled={busy}
@@ -1500,7 +1504,7 @@ export function PassesPostpaidMembershipView({
                       <p className="text-[11px] text-slate-500">Unpaid Balance</p>
                       <DualCurrencyDisplay ion={unpaidIon} emrPerIon={emrPerIon} />
                     </div>
-                    {!readOnly && unpaidIon > 0 && (
+                    {!effectiveReadOnly && unpaidIon > 0 && (
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
@@ -1532,7 +1536,7 @@ export function PassesPostpaidMembershipView({
                   </div>
                 </div>
 
-                {!readOnly && unpaidIon > 0 && ppSettleExpandedId === pp.id && (() => {
+                {!effectiveReadOnly && unpaidIon > 0 && ppSettleExpandedId === pp.id && (() => {
                   const ppOwner = citizens.find((c) => c.docId === pp.citizenDocId) || null;
                   return (
                     <div className="space-y-3 bg-emerald-50/40 border border-emerald-200 rounded-xl p-4">
@@ -1633,7 +1637,7 @@ export function PassesPostpaidMembershipView({
       {/* MEMBERSHIP TAB */}
       {tab === 'membership' && (
         <div className="space-y-6">
-          {!readOnly ? (
+          {!effectiveReadOnly ? (
           <form
             onSubmit={(e) => void handleCreateMembership(e)}
             className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
@@ -1820,7 +1824,7 @@ export function PassesPostpaidMembershipView({
                   orderLabel={`Membership ${mbOrigin} -> ${mbDest}`}
                   title={
                     operatorSession?.type === 'agent'
-                      ? 'Agent Checkout Payment Method (Cash, Quick Pay, Charge Card, Pay # / QR, Bank, or MAT)'
+                      ? 'Agent Checkout Payment Method (Cash, Quick Pay, Charge Card, Pay #, Bank, or MAT)'
                       : 'Membership Payment Source (Bank Account, MAT Vault, or Agent Cash)'
                   }
                 />
@@ -1974,7 +1978,7 @@ export function PassesPostpaidMembershipView({
                   </div>
                   <div className="text-right space-y-2">
                     <DualCurrencyDisplay ion={m.priceIon} emrPerIon={emrPerIon} />
-                    {!readOnly && isLiveActive && (
+                    {canTogglePassUse(m) && isLiveActive && (
                       <button
                         type="button"
                         disabled={busy}

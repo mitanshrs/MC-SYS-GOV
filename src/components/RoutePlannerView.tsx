@@ -127,12 +127,15 @@ export function RoutePlannerView({
     [highwayRoute.highway]
   );
 
+  const effectiveReadOnly = readOnly || !operatorSession;
+
   const canSubmitForCitizen =
+    !effectiveReadOnly &&
     Boolean(selectedCitizen) &&
     (Boolean(scopedCitizenDocId) || operatorSession?.type !== 'agent' || agentAuthorized);
 
   const issuePassFromRoute = async (mode: 'train' | 'highway') => {
-    if (submitting) return;
+    if (submitting || effectiveReadOnly) return;
     if (!selectedCitizen) {
       notify('Type a valid Citizen CZ ID or exact MC username first.', 'error');
       return;
@@ -408,7 +411,7 @@ export function RoutePlannerView({
               />
               <span>Include Digging lines</span>
             </label>
-            {!readOnly && (
+            {!effectiveReadOnly && (
               <select
                 value={payCurrency}
                 onChange={(e) => setPayCurrency(e.target.value as 'EMR' | 'MAT')}
@@ -434,7 +437,7 @@ export function RoutePlannerView({
           />
         )}
 
-        {!readOnly && selectedCitizen && (
+        {!effectiveReadOnly && selectedCitizen && (
           <div className="space-y-3 pt-1">
             <FlexiblePaymentSelector
               subjectCitizen={selectedCitizen}
@@ -458,7 +461,7 @@ export function RoutePlannerView({
               orderLabel={`Transit Pass ${originArea} -> ${destArea}`}
               title={
                 operatorSession?.type === 'agent'
-                  ? 'Agent Checkout Payment Method (Cash, Quick Pay, Charge Card, Pay # / QR, Bank, or MAT)'
+                  ? 'Agent Checkout Payment Method (Cash, Quick Pay, Charge Card, Pay #, Bank, or MAT)'
                   : operatorSession
                     ? 'Operator Checkout Payment Method (POS, Bank Account, MAT Vault, or Cash)'
                     : 'Payment Source (Bank Account or MAT Vault)'
@@ -587,7 +590,7 @@ export function RoutePlannerView({
               <span className="text-xs text-slate-500">
                 Highest Tier: <strong className="text-slate-800">{trainRoute.highestTier}</strong>
               </span>
-              {readOnly ? (
+              {effectiveReadOnly ? (
                 <span className="text-xs text-slate-500">
                   Visit a Gov Doc Office or Agent Shop to purchase this pass
                 </span>
@@ -842,7 +845,7 @@ export function RoutePlannerView({
                   : ''}{' '}
                 · {highwayRoute.selectedLane.code}
               </span>
-              {readOnly ? (
+              {effectiveReadOnly ? (
                 <span className="text-xs text-slate-500">
                   Visit a Gov Doc Office or Agent Shop to purchase this pass
                 </span>
