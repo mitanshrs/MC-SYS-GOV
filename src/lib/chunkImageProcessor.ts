@@ -577,3 +577,315 @@ export async function splitOverlappingMultiChunkOverlay(
 
   return { needsSplitOrRemove: true, remainingTiles };
 }
+
+export interface SmartChunkGridDetection {
+  srcWidth: number;
+  srcHeight: number;
+  pxPerBlock: number;
+  chunkPx: number;
+  imgOriginX: number;
+  imgOriginY: number;
+  maxPanPx: number;
+  cameraCenterX: number;
+  cameraCenterZ: number;
+  baseChunkSpan: number;
+  plannedChunks: number;
+  minChunkX: number;
+  maxChunkX: number;
+  minChunkZ: number;
+  maxChunkZ: number;
+  cols: number;
+  rows: number;
+  totalChunks: number;
+  canCaptureMore: boolean;
+  wasCapped: boolean;
+  gridLeftPx: number;
+  gridTopPx: number;
+  gridWidthPx: number;
+  gridHeightPx: number;
+  minWorldX: number;
+  maxWorldX: number;
+  minWorldZ: number;
+  maxWorldZ: number;
+  aspectLabel: string;
+}
+
+/**
+ * Inspects an overhead screenshot of ANY resolution/aspect ratio and auto-detects the
+ * largest rectangular grid of full 16x16 Minecraft chunks visible inside the frame.
+ * If more chunks fit than the user's selected span (e.g. a 1x1 target photo actually captures
+ * 17x9 chunks), `canCaptureMore` is true so all fitting 1x1 tiles can be harvested at once.
+ */
+export function detectMaxChunkGridFromPhoto(
+  srcWidth: number,
+  srcHeight: number,
+  opts: {
+    targetChunkX: number;
+    targetChunkZ: number;
+    baseChunkSpan: number;
+    cameraCenterX: number;
+    cameraCenterZ: number;
+    heightToAdd: number;
+    fovDeg: number;
+    fovScaleMultiplier?: number;
+    zoomMultiplier?: number;
+    normOffsetX?: number;
+    normOffsetY?: number;
+    minChunkPx?: number;
+    maxTotalChunks?: number;
+  }
+): SmartChunkGridDetection {
+  const w = Math.max(1, Math.round(srcWidth));
+  const h = Math.max(1, Math.round(srcHeight));
+  const aspect = describeImageAspect(w, h);
+  const safeBaseSpan = Math.max(1, Math.min(16, Math.round(opts.baseChunkSpan || 1)));
+  const plannedChunks = safeBaseSpan * safeBaseSpan;
+
+  const clampedFov = clampNum(Number(opts.fovDeg) || 30, 30, 110);
+  const halfFovRad = ((clampedFov / 2) * Math.PI) / 180;
+  const safeScale = clampNum(Number(opts.fovScaleMultiplier) || 1, 0.75, 1.5);
+  const visibleVerticalBlocks = Math.max(
+    1,
+    2 * Math.max(16, opts.heightToAdd) * Math.tan(halfFovRad) * safeScale
+  );
+
+  const basePxPerBlock = h / visibleVerticalBlocks;
+  const zoomMul = clampNum(Number(opts.zoomMultiplier) || 1, 0.35, 3);
+  const pxPerBlock = basePxPerBlock / zoomMul;
+  const chunkPx = 16 * pxPerBlock;
+
+  const maxPanPx = Math.max(chunkPx, Math.min(w, h) * 0.25);
+  const panPxX = clampNum(Number(opts.normOffsetX) || 0, -1, 1) * maxPanPx;
+  const panPxY = clampNum(Number(opts.normOffsetY) || 0, -1, 1) * maxPanPx;
+  const imgOriginX = w / 2 + panPxX;
+  const imgOriginY = h / 2 + panPxY;
+
+  const minChunkPxThreshold = opts.minChunkPx ?? 14;
+  if (!Number.isFinite(chunkPx) || chunkPx < minChunkPxThreshold) {
+    const fallbackBounds = chunkBounds(opts.targetChunkX, opts.targetChunkZ, safeBaseSpan);
+    return {
+      srcWidth: w,
+      srcHeight: h,
+      pxPerBlock,
+      chunkPx,
+      imgOriginX,
+      imgOriginY,
+      maxPanPx,
+      cameraCenterX: opts.cameraCenterX,
+      cameraCenterZ: opts.cameraCenterZ,
+      baseChunkSpan: safeBaseSpan,
+      plannedChunks,
+      minChunkX: opts.targetChunkX,
+      maxChunkX: opts.targetChunkX + safeBaseSpan - 1,
+      minChunkZ: opts.targetChunkZ,
+      maxChunkZ: opts.targetChunkZ + safeBaseSpan - 1,
+      cols: 0,
+      rows: 0,
+      totalChunks: 0,
+      canCaptureMore: false,
+      wasCapped: false,
+      gridLeftPx: 0,
+      gridTopPx: 0,
+      gridWidthPx: 0,
+      gridHeightPx: 0,
+      minWorldX: fallbackBounds.minX,
+      maxWorldX: fallbackBounds.maxX,
+      minWorldZ: fallbackBounds.minZ,
+      maxWorldZ: fallbackBounds.maxZ,
+      aspectLabel: aspect.label,
+    };
+  }
+
+  const photoMinX = opts.cameraCenterX + (0 - imgOriginX) / pxPerBlock;
+  const photoMaxX = opts.cameraCenterX + (w - imgOriginX) / pxPerBlock;
+  const photoMinZ = opts.cameraCenterZ + (0 - imgOriginY) / pxPerBlock;
+  const photoMaxZ = opts.cameraCenterZ + (h - imgOriginY) / pxPerBlock;
+
+  const epsBlocks = 0.08;
+  let minChunkX = Math.ceil((photoMinX - epsBlocks) / 16);
+  let maxChunkX = Math.floor((photoMaxX + epsBlocks) / 16) - 1;
+  let minChunkZ = Math.ceil((photoMinZ - epsBlocks) / 16);
+  let maxChunkZ = Math.floor((photoMaxZ + epsBlocks) / 16) - 1;
+
+  if (maxChunkX < minChunkX || maxChunkZ < minChunkZ) {
+    const fallbackBounds = chunkBounds(opts.targetChunkX, opts.targetChunkZ, safeBaseSpan);
+    return {
+      srcWidth: w,
+      srcHeight: h,
+      pxPerBlock,
+      chunkPx,
+      imgOriginX,
+      imgOriginY,
+      maxPanPx,
+      cameraCenterX: opts.cameraCenterX,
+      cameraCenterZ: opts.cameraCenterZ,
+      baseChunkSpan: safeBaseSpan,
+      plannedChunks,
+      minChunkX: opts.targetChunkX,
+      maxChunkX: opts.targetChunkX + safeBaseSpan - 1,
+      minChunkZ: opts.targetChunkZ,
+      maxChunkZ: opts.targetChunkZ + safeBaseSpan - 1,
+      cols: 0,
+      rows: 0,
+      totalChunks: 0,
+      canCaptureMore: false,
+      wasCapped: false,
+      gridLeftPx: 0,
+      gridTopPx: 0,
+      gridWidthPx: 0,
+      gridHeightPx: 0,
+      minWorldX: fallbackBounds.minX,
+      maxWorldX: fallbackBounds.maxX,
+      minWorldZ: fallbackBounds.minZ,
+      maxWorldZ: fallbackBounds.maxZ,
+      aspectLabel: aspect.label,
+    };
+  }
+
+  // Safety cap so ultra-wide/high-FOV captures stay fast in browser memory & IndexedDB
+  const maxTotal = Math.max(16, opts.maxTotalChunks ?? 320);
+  let wasCapped = false;
+  while ((maxChunkX - minChunkX + 1) * (maxChunkZ - minChunkZ + 1) > maxTotal) {
+    wasCapped = true;
+    const colsNow = maxChunkX - minChunkX + 1;
+    const rowsNow = maxChunkZ - minChunkZ + 1;
+    if (colsNow >= rowsNow && colsNow > 1) {
+      if (colsNow % 2 === 0) minChunkX += 1;
+      else maxChunkX -= 1;
+    } else if (rowsNow > 1) {
+      if (rowsNow % 2 === 0) minChunkZ += 1;
+      else maxChunkZ -= 1;
+    } else {
+      break;
+    }
+  }
+
+  const cols = maxChunkX - minChunkX + 1;
+  const rows = maxChunkZ - minChunkZ + 1;
+  const totalChunks = cols * rows;
+  const canCaptureMore = totalChunks > plannedChunks;
+
+  const rawLeftPx = imgOriginX + (minChunkX * 16 - opts.cameraCenterX) * pxPerBlock;
+  const rawTopPx = imgOriginY + (minChunkZ * 16 - opts.cameraCenterZ) * pxPerBlock;
+  const rawRightPx = imgOriginX + ((maxChunkX + 1) * 16 - opts.cameraCenterX) * pxPerBlock;
+  const rawBottomPx = imgOriginY + ((maxChunkZ + 1) * 16 - opts.cameraCenterZ) * pxPerBlock;
+
+  const gridLeftPx = clampNum(rawLeftPx, 0, w);
+  const gridTopPx = clampNum(rawTopPx, 0, h);
+  const gridRightPx = clampNum(rawRightPx, gridLeftPx, w);
+  const gridBottomPx = clampNum(rawBottomPx, gridTopPx, h);
+
+  return {
+    srcWidth: w,
+    srcHeight: h,
+    pxPerBlock,
+    chunkPx,
+    imgOriginX,
+    imgOriginY,
+    maxPanPx,
+    cameraCenterX: opts.cameraCenterX,
+    cameraCenterZ: opts.cameraCenterZ,
+    baseChunkSpan: safeBaseSpan,
+    plannedChunks,
+    minChunkX,
+    maxChunkX,
+    minChunkZ,
+    maxChunkZ,
+    cols,
+    rows,
+    totalChunks,
+    canCaptureMore,
+    wasCapped,
+    gridLeftPx,
+    gridTopPx,
+    gridWidthPx: Math.max(0, gridRightPx - gridLeftPx),
+    gridHeightPx: Math.max(0, gridBottomPx - gridTopPx),
+    minWorldX: minChunkX * 16,
+    maxWorldX: (maxChunkX + 1) * 16 - 1,
+    minWorldZ: minChunkZ * 16,
+    maxWorldZ: (maxChunkZ + 1) * 16 - 1,
+    aspectLabel: aspect.label,
+  };
+}
+
+/**
+ * Extracts every detected 1x1 chunk directly from the full native-resolution photo so no usable
+ * neighboring chunk pixels are wasted.
+ */
+export async function sliceSmartMaxChunksFromPhoto(
+  imageDataUrl: string,
+  grid: SmartChunkGridDetection,
+  meta: {
+    labelPrefix: string;
+    batchId: string;
+    tallestY: number;
+    recommendedCameraY: number;
+    fovUsed: number;
+    opacity: number;
+    createdAt: string;
+    seedUsed: string;
+    versionUsed: string;
+    naturalPeakY: number;
+    usedNaturalPeak: boolean;
+    croppedFrom?: string;
+  }
+): Promise<MapOverlayImage[]> {
+  if (grid.totalChunks <= 0) return [];
+  const img = await loadHtmlImage(imageDataUrl);
+  const tilePx = Math.min(384, Math.max(96, Math.round(grid.chunkPx)));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = tilePx;
+  canvas.height = tilePx;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return [];
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const tiles: MapOverlayImage[] = [];
+  for (let cz = grid.minChunkZ; cz <= grid.maxChunkZ; cz++) {
+    const syRaw = grid.imgOriginY + (cz * 16 - grid.cameraCenterZ) * grid.pxPerBlock;
+    const sy = Math.max(0, Math.min(grid.srcHeight - 1, syRaw));
+    const sh = Math.max(1, Math.min(grid.srcHeight - sy, syRaw + grid.chunkPx - sy));
+
+    for (let cx = grid.minChunkX; cx <= grid.maxChunkX; cx++) {
+      const sxRaw = grid.imgOriginX + (cx * 16 - grid.cameraCenterX) * grid.pxPerBlock;
+      const sx = Math.max(0, Math.min(grid.srcWidth - 1, sxRaw));
+      const sw = Math.max(1, Math.min(grid.srcWidth - sx, sxRaw + grid.chunkPx - sx));
+
+      ctx.clearRect(0, 0, tilePx, tilePx);
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, tilePx, tilePx);
+
+      const b = chunkBounds(cx, cz, 1);
+      tiles.push({
+        id: `ov_${meta.batchId}_${cx}_${cz}`,
+        label: `${meta.labelPrefix} · (${cx}, ${cz})`,
+        imageDataUrl: canvas.toDataURL('image/png'),
+        minX: b.minX,
+        maxX: b.maxX,
+        minZ: b.minZ,
+        maxZ: b.maxZ,
+        tallestY: meta.tallestY,
+        recommendedCameraY: meta.recommendedCameraY,
+        fovUsed: meta.fovUsed,
+        opacity: meta.opacity,
+        visible: true,
+        createdAt: meta.createdAt,
+        isChunkBased: true,
+        chunkX: cx,
+        chunkZ: cz,
+        chunkSpan: 1,
+        seedUsed: meta.seedUsed,
+        versionUsed: meta.versionUsed,
+        naturalPeakY: meta.naturalPeakY,
+        usedNaturalPeak: meta.usedNaturalPeak,
+        batchId: meta.batchId,
+        batchLabel: meta.labelPrefix,
+        croppedFrom: meta.croppedFrom,
+      });
+    }
+  }
+
+  return tiles;
+}
