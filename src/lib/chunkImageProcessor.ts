@@ -654,7 +654,7 @@ export function detectMaxChunkGridFromPhoto(
   const pxPerBlock = basePxPerBlock / zoomMul;
   const chunkPx = 16 * pxPerBlock;
 
-  const maxPanPx = Math.max(chunkPx, Math.min(w, h) * 0.25);
+  const maxPanPx = Math.max(chunkPx * 3, Math.min(w, h) * 0.45);
   const panPxX = clampNum(Number(opts.normOffsetX) || 0, -1, 1) * maxPanPx;
   const panPxY = clampNum(Number(opts.normOffsetY) || 0, -1, 1) * maxPanPx;
   const imgOriginX = w / 2 + panPxX;

@@ -16,7 +16,8 @@ import {
   verifyFlexiblePlanInline,
 } from '../lib/flexiblePayment';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
-import { Plot, PlotAddressCategory, PlotBlock, PlotType } from '../types/civic';
+import { MapFeature, Plot, PlotAddressCategory, PlotBlock, PlotType } from '../types/civic';
+import { CascadingLocationFields, QuickAddSubParcelHint } from './CascadingLocationFields';
 import { CitizenCodeInput } from './CitizenCodeInput';
 import { FindBar } from './FindBar';
 import { FlexiblePaymentSelector, PriorityTierPicker } from './FlexiblePaymentSelector';
@@ -25,15 +26,21 @@ export const PLOT_TYPE_LABELS: Record<PlotType, string> = {
   general: 'General Land Plot',
   house: 'House Plot',
   apt_building: 'Apt / Building Plot',
-  shop: 'Shop / Commercial Plot',
+  shop: 'Shop Owner Plot',
+  bank: 'Bank Branch / Finance Plot',
+  agent: 'Agent Counter / Broker Plot',
+  office: 'Office / Complex Builder Plot',
+  commercial: 'Commercial Sub-Parcel (Section Bit)',
   port: 'Port / Dock Plot',
 };
 
 export const PLOT_ADDRESS_CATEGORY_LABELS: Record<PlotAddressCategory, string> = {
   house: 'House Address',
   shop: 'Shop / Store Address',
+  bank: 'Bank / Financial Branch',
   apartment: 'Apartment / Building Unit',
   office: 'Government / Office',
+  commercial: 'Commercial / Section Sub-Lot',
   land: 'General Land Parcel',
 };
 
@@ -81,6 +88,7 @@ export function PlotMapperView({
     territories,
     citizens,
     plots,
+    mapFeatures,
     bankAccounts,
     bankCards,
     quickPayCodes,
@@ -182,6 +190,7 @@ export function PlotMapperView({
   const [newCitizenDocId, setNewCitizenDocId] = useState(scopedCitizenDocId || '');
   const [newAgentAuthorized, setNewAgentAuthorized] = useState(true);
   const [newAreaCode, setNewAreaCode] = useState(areas[0]?.fullCode || 'MC-02');
+  const [selectedSectionRef, setSelectedSectionRef] = useState<MapFeature | undefined>(undefined);
   const [minX, setMinX] = useState(20);
   const [maxX, setMaxX] = useState(22);
   const [minYLevel, setMinYLevel] = useState(64);
@@ -220,6 +229,14 @@ export function PlotMapperView({
     setNewAddressCategory(
       prefillClaim.addressCategory ||
         (pt === 'shop'
+          ? 'shop'
+          : pt === 'bank'
+          ? 'bank'
+          : pt === 'office'
+          ? 'office'
+          : pt === 'commercial'
+          ? 'commercial'
+          : pt === 'agent'
           ? 'shop'
           : pt === 'apt_building'
           ? 'apartment'
@@ -745,7 +762,7 @@ export function PlotMapperView({
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Plot Type</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Plot / Claim Role Type</label>
               <select
                 value={newPlotType}
                 onChange={(e) => {
@@ -753,7 +770,10 @@ export function PlotMapperView({
                   setNewPlotType(pt);
                   if (pt === 'house') setNewAddressCategory('house');
                   else if (pt === 'apt_building') setNewAddressCategory('apartment');
-                  else if (pt === 'shop') setNewAddressCategory('shop');
+                  else if (pt === 'shop' || pt === 'agent') setNewAddressCategory('shop');
+                  else if (pt === 'bank') setNewAddressCategory('bank');
+                  else if (pt === 'office') setNewAddressCategory('office');
+                  else if (pt === 'commercial') setNewAddressCategory('commercial');
                   else setNewAddressCategory('land');
                 }}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
@@ -761,7 +781,11 @@ export function PlotMapperView({
                 <option value="general">General Land Plot</option>
                 <option value="house">House Plot</option>
                 <option value="apt_building">Apt / Building Plot</option>
-                <option value="shop">Shop / Commercial Plot</option>
+                <option value="commercial">Commercial Sub-Parcel (Section Bit)</option>
+                <option value="shop">Shop Owner Plot</option>
+                <option value="bank">Bank Branch / Finance Plot</option>
+                <option value="agent">Agent Counter / Broker Plot</option>
+                <option value="office">Office / Complex Builder Plot</option>
                 <option value="port">Port / Dock Plot</option>
               </select>
             </div>
@@ -772,12 +796,12 @@ export function PlotMapperView({
                 required
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder="e.g. Oakridge House Lot 4 or Emerald Apt 3B"
+                placeholder="e.g. MC03-001 East Bank Bit or Emerald Apt 3B"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Area Code</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Area / City Code</label>
               <select
                 value={newAreaCode}
                 onChange={(e) => setNewAreaCode(e.target.value)}
@@ -796,10 +820,10 @@ export function PlotMapperView({
             <label className="flex items-center justify-between gap-3 cursor-pointer">
               <div>
                 <span className="text-xs font-semibold text-slate-900">
-                  Full Address System (House / Shop / Apt) — Optional
+                  Cascading Location &amp; Section Address System (Optional)
                 </span>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Turn on to attach District, Section, Road, Street Address, Building &amp; Unit details just like Shops and Houses.
+                  Pick City → District → Street → Section (e.g. MC03-001) → Building (auto-filtered by Section) + Full Street Address.
                 </p>
               </div>
               <input
@@ -811,95 +835,73 @@ export function PlotMapperView({
             </label>
 
             {includeFullAddress && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-200">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Address Category
-                  </label>
-                  <select
-                    value={newAddressCategory}
-                    onChange={(e) => setNewAddressCategory(e.target.value as PlotAddressCategory)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                  >
-                    <option value="house">House Address</option>
-                    <option value="shop">Shop / Store Address</option>
-                    <option value="apartment">Apartment / Building Unit</option>
-                    <option value="office">Government / Office</option>
-                    <option value="land">General Land Parcel</option>
-                  </select>
+              <div className="space-y-3 pt-2 border-t border-slate-200">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Address Category
+                    </label>
+                    <select
+                      value={newAddressCategory}
+                      onChange={(e) => setNewAddressCategory(e.target.value as PlotAddressCategory)}
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                    >
+                      <option value="house">House Address</option>
+                      <option value="shop">Shop / Store Address</option>
+                      <option value="bank">Bank / Financial Branch</option>
+                      <option value="apartment">Apartment / Building Unit</option>
+                      <option value="office">Government / Office</option>
+                      <option value="commercial">Commercial / Section Sub-Lot</option>
+                      <option value="land">General Land Parcel</option>
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    District Name
-                  </label>
-                  <input
-                    type="text"
-                    value={newDistrictName}
-                    onChange={(e) => setNewDistrictName(e.target.value)}
-                    placeholder="e.g. North Market"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Section / Sector
-                  </label>
-                  <input
-                    type="text"
-                    value={newSectionName}
-                    onChange={(e) => setNewSectionName(e.target.value)}
-                    placeholder="e.g. Sector B-2"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Road / Street Name
-                  </label>
-                  <input
-                    type="text"
-                    value={newRoadName}
-                    onChange={(e) => setNewRoadName(e.target.value)}
-                    placeholder="e.g. Oakridge Avenue"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Street Address / Lot Number
-                  </label>
-                  <input
-                    type="text"
-                    value={newAddressLine}
-                    onChange={(e) => setNewAddressLine(e.target.value)}
-                    placeholder="e.g. 104 Oakridge Ave, Plot #4"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Building / Complex
-                  </label>
-                  <input
-                    type="text"
-                    value={newBuildingName}
-                    onChange={(e) => setNewBuildingName(e.target.value)}
-                    placeholder="e.g. Emerald Heights Tower"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Floor / Unit Label
-                  </label>
-                  <input
-                    type="text"
-                    value={newStackLabel}
-                    onChange={(e) => setNewStackLabel(e.target.value)}
-                    placeholder="e.g. Floor 3 · Unit 3B"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                  />
-                </div>
+
+                <CascadingLocationFields
+                  territories={territories}
+                  mapFeatures={mapFeatures}
+                  plots={plots}
+                  areaCode={newAreaCode}
+                  onChangeAreaCode={setNewAreaCode}
+                  districtName={newDistrictName}
+                  onChangeDistrictName={setNewDistrictName}
+                  roadName={newRoadName}
+                  onChangeRoadName={setNewRoadName}
+                  sectionName={newSectionName}
+                  onChangeSectionName={setNewSectionName}
+                  buildingName={newBuildingName}
+                  onChangeBuildingName={setNewBuildingName}
+                  streetAddress={newAddressLine}
+                  onChangeStreetAddress={setNewAddressLine}
+                  floorOrUnit={newStackLabel}
+                  onChangeFloorOrUnit={setNewStackLabel}
+                  hideAreaCode
+                  onSelectSectionFeature={(sec) => {
+                    setSelectedSectionRef(sec);
+                    if (sec.districtName && !newDistrictName) setNewDistrictName(sec.districtName);
+                    if (sec.roadName && !newRoadName) setNewRoadName(sec.roadName);
+                  }}
+                />
+
+                <QuickAddSubParcelHint
+                  sectionFeature={
+                    selectedSectionRef ||
+                    mapFeatures.find(
+                      (mf) =>
+                        mf.kind === 'section' &&
+                        mf.name.toLowerCase() === newSectionName.trim().toLowerCase()
+                    )
+                  }
+                  onUseSectionBounds={(b) => {
+                    setMinX(b.minX);
+                    setMaxX(b.maxX);
+                    setMinYLevel(b.minY);
+                    setMaxYLevel(b.maxY);
+                    setMinZ(b.minZ);
+                    setMaxZ(b.maxZ);
+                    notify('Snapped starter parcel inside Section bounds — adjust corners to claim your exact slice.', 'info');
+                  }}
+                />
               </div>
             )}
           </div>

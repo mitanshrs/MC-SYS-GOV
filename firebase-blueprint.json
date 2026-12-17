@@ -114,8 +114,8 @@
         "citizenDocId": { "type": "string", "minLength": 3, "maxLength": 40 },
         "areaCode": { "type": "string", "minLength": 1, "maxLength": 40 },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "plotType": { "type": "string", "enum": ["general", "house", "apt_building", "shop", "port"] },
-        "addressCategory": { "type": "string", "enum": ["house", "shop", "apartment", "office", "land"] },
+        "plotType": { "type": "string", "enum": ["general", "house", "apt_building", "shop", "bank", "agent", "office", "commercial", "port"] },
+        "addressCategory": { "type": "string", "enum": ["house", "shop", "bank", "apartment", "office", "commercial", "land"] },
         "districtName": { "type": "string", "maxLength": 80 },
         "sectionName": { "type": "string", "maxLength": 80 },
         "roadName": { "type": "string", "maxLength": 100 },
@@ -464,10 +464,10 @@
         "kind": {
           "type": "string",
           "enum": [
-            "highway", "road", "district", "section", "store", "agent_shop", "gov_office",
-            "housing_area", "apartment", "address",
+            "highway", "road", "district", "section", "store", "bank", "agent_shop", "gov_office",
+            "housing_area", "apartment", "office_building", "address",
             "no_info", "non_render", "under_render",
-            "ready_to_claim_plot", "ready_house_plot", "ready_apt_building_plot", "claimable_port",
+            "ready_to_claim_plot", "ready_house_plot", "ready_apt_building_plot", "ready_commercial_plot", "ready_office_plot", "claimable_port",
             "taken_plot", "gov_land", "private_land", "border", "checkpoint",
             "city_boundary", "landmark", "building"
           ]
@@ -484,6 +484,7 @@
         "pinCode": { "type": "string", "maxLength": 24 },
         "merchantDocId": { "type": "string", "maxLength": 40 },
         "staffDocId": { "type": "string", "maxLength": 40 },
+        "branchCode": { "type": "string", "maxLength": 40 },
         "status": { "type": "string", "maxLength": 40 },
         "ownerCitizenDocId": { "type": "string", "maxLength": 40 },
         "claimPriceIon": { "type": "number" },

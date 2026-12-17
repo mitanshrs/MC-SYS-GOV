@@ -11,6 +11,7 @@ import {
   Copy,
   Crop,
   Crosshair,
+  Download,
   Eye,
   EyeOff,
   FileCode2,
@@ -31,6 +32,7 @@ import {
   Save,
   Scissors,
   Search,
+  Share2,
   Shield,
   Sparkles,
   Store,
@@ -101,6 +103,16 @@ import {
   parsePointsText3D,
 } from '../lib/mapBorderTools';
 import { ChunkSelectorPreview } from './ChunkSelectorPreview';
+import { CascadingLocationFields, QuickAddSubParcelHint } from './CascadingLocationFields';
+import {
+  buildChunkPhotosJsonBlob,
+  buildChunkPhotosZipBlob,
+  ChunkImportMergeMode,
+  mergeImportedChunkOverlays,
+  parseChunkPhotosImportFile,
+  shareChunkPhotosBundle,
+  triggerBlobDownload,
+} from '../lib/chunkPhotoShare';
 
 type EditorMenuGroup = 'road' | 'plot' | 'store' | 'housing' | 'zone';
 
@@ -116,13 +128,15 @@ type KindFilterOption =
 function matchesKindFilter(kind: MapFeatureKind, filter: KindFilterOption): boolean {
   if (filter === 'ALL') return true;
   if (filter === 'GROUP_STORES') {
-    return kind === 'store' || kind === 'agent_shop' || kind === 'gov_office';
+    return kind === 'store' || kind === 'bank' || kind === 'agent_shop' || kind === 'gov_office';
   }
   if (filter === 'GROUP_PLOTS') {
     return (
       kind === 'ready_to_claim_plot' ||
       kind === 'ready_house_plot' ||
       kind === 'ready_apt_building_plot' ||
+      kind === 'ready_commercial_plot' ||
+      kind === 'ready_office_plot' ||
       kind === 'claimable_port' ||
       kind === 'taken_plot' ||
       kind === 'gov_land' ||
@@ -139,6 +153,7 @@ function matchesKindFilter(kind: MapFeatureKind, filter: KindFilterOption): bool
     return (
       kind === 'housing_area' ||
       kind === 'apartment' ||
+      kind === 'office_building' ||
       kind === 'address' ||
       kind === 'ready_house_plot' ||
       kind === 'ready_apt_building_plot'
@@ -153,6 +168,8 @@ function kindToMenuGroup(kind: MapFeatureKind): EditorMenuGroup {
     kind === 'ready_to_claim_plot' ||
     kind === 'ready_house_plot' ||
     kind === 'ready_apt_building_plot' ||
+    kind === 'ready_commercial_plot' ||
+    kind === 'ready_office_plot' ||
     kind === 'claimable_port' ||
     kind === 'taken_plot' ||
     kind === 'gov_land' ||
@@ -160,8 +177,15 @@ function kindToMenuGroup(kind: MapFeatureKind): EditorMenuGroup {
   ) {
     return 'plot';
   }
-  if (kind === 'store' || kind === 'agent_shop' || kind === 'gov_office') return 'store';
-  if (kind === 'housing_area' || kind === 'apartment' || kind === 'address') {
+  if (kind === 'store' || kind === 'bank' || kind === 'agent_shop' || kind === 'gov_office') {
+    return 'store';
+  }
+  if (
+    kind === 'housing_area' ||
+    kind === 'apartment' ||
+    kind === 'office_building' ||
+    kind === 'address'
+  ) {
     return 'housing';
   }
   return 'zone';
@@ -208,6 +232,15 @@ export const MAP_KIND_META: Record<MapFeatureKind, KindMeta> = {
     text: '#9f1239',
     badgeClass: 'bg-rose-50 text-rose-800 border-rose-200',
   },
+  bank: {
+    kind: 'bank',
+    label: 'Bank / Civic Bank Branch',
+    shortLabel: 'Bank',
+    fill: 'rgba(5, 150, 105, 0.22)',
+    stroke: '#047857',
+    text: '#064e3b',
+    badgeClass: 'bg-emerald-50 text-emerald-900 border-emerald-300',
+  },
   agent_shop: {
     kind: 'agent_shop',
     label: 'Agent Shop (Official Broker)',
@@ -243,6 +276,15 @@ export const MAP_KIND_META: Record<MapFeatureKind, KindMeta> = {
     stroke: '#c2410c',
     text: '#7c2d12',
     badgeClass: 'bg-orange-50 text-orange-800 border-orange-200',
+  },
+  office_building: {
+    kind: 'office_building',
+    label: 'Office Building / Complex',
+    shortLabel: 'Office Bldg',
+    fill: 'rgba(67, 56, 202, 0.16)',
+    stroke: '#4338ca',
+    text: '#312e81',
+    badgeClass: 'bg-indigo-50 text-indigo-900 border-indigo-300',
   },
   address: {
     kind: 'address',
@@ -307,6 +349,24 @@ export const MAP_KIND_META: Record<MapFeatureKind, KindMeta> = {
     stroke: '#ea580c',
     text: '#7c2d12',
     badgeClass: 'bg-orange-50 text-orange-900 border-orange-300',
+  },
+  ready_commercial_plot: {
+    kind: 'ready_commercial_plot',
+    label: 'Ready-to-Claim Commercial / Section Sub-Lot',
+    shortLabel: 'Ready Commercial',
+    fill: 'rgba(217, 70, 239, 0.18)',
+    stroke: '#a21caf',
+    text: '#701a75',
+    badgeClass: 'bg-fuchsia-50 text-fuchsia-900 border-fuchsia-300',
+  },
+  ready_office_plot: {
+    kind: 'ready_office_plot',
+    label: 'Ready-to-Claim Office / Complex Plot',
+    shortLabel: 'Ready Office',
+    fill: 'rgba(79, 70, 229, 0.18)',
+    stroke: '#4338ca',
+    text: '#312e81',
+    badgeClass: 'bg-indigo-50 text-indigo-900 border-indigo-300',
   },
   claimable_port: {
     kind: 'claimable_port',
@@ -417,6 +477,8 @@ function kindIcon(kind: MapFeatureKind) {
   switch (kind) {
     case 'store':
       return Store;
+    case 'bank':
+      return Landmark;
     case 'agent_shop':
       return Briefcase;
     case 'gov_office':
@@ -426,7 +488,11 @@ function kindIcon(kind: MapFeatureKind) {
     case 'ready_house_plot':
       return Home;
     case 'ready_apt_building_plot':
+    case 'office_building':
+    case 'ready_office_plot':
       return Building2;
+    case 'ready_commercial_plot':
+      return Briefcase;
     case 'address':
       return MapPin;
     case 'highway':
@@ -535,6 +601,7 @@ export function WorldMapView({
     merchants,
     shops,
     buildings,
+    branches,
     activeCitizen,
     upsertDoc,
     removeDoc,
@@ -658,6 +725,7 @@ export function WorldMapView({
   const [fFloorOrUnit, setFFloorOrUnit] = useState('');
   const [fMerchantDocId, setFMerchantDocId] = useState('');
   const [fStaffDocId, setFStaffDocId] = useState('');
+  const [fBranchCode, setFBranchCode] = useState('');
   const [fPlotIncludeAddress, setFPlotIncludeAddress] = useState(false);
   const [fStatus, setFStatus] = useState('Mapped');
   const [fOwnerCz, setFOwnerCz] = useState('');
@@ -713,6 +781,12 @@ export function WorldMapView({
   const [cropZoomMul, setCropZoomMul] = useState<number>(1);
   const [cropOffsetX, setCropOffsetX] = useState<number>(0);
   const [cropOffsetY, setCropOffsetY] = useState<number>(0);
+  const [previewShowVectors, setPreviewShowVectors] = useState<boolean>(true);
+  const [alignToolMode, setAlignToolMode] = useState<'none' | 'snap_1pt' | 'cal_2pt_a' | 'cal_2pt_b'>('none');
+  const [alignAnchorKey, setAlignAnchorKey] = useState<string>('custom');
+  const [alignTargetX, setAlignTargetX] = useState<string>('0');
+  const [alignTargetZ, setAlignTargetZ] = useState<string>('0');
+  const [calPtAImg, setCalPtAImg] = useState<{ px: number; py: number; wx: number; wz: number } | null>(null);
   const cropPreviewContainerRef = useRef<HTMLDivElement | null>(null);
   const cropDragStateRef = useRef<{
     startX: number;
@@ -726,6 +800,8 @@ export function WorldMapView({
   >([]);
   const [worldfileSummary, setWorldfileSummary] = useState<string>('');
   const [worldfileBusy, setWorldfileBusy] = useState(false);
+  const [chunkShareBusy, setChunkShareBusy] = useState(false);
+  const [chunkImportMode, setChunkImportMode] = useState<ChunkImportMergeMode>('replace_matching');
 
   // Close Full Map View cleanly on Escape key
   useEffect(() => {
@@ -971,9 +1047,15 @@ export function WorldMapView({
         hits.find((h) => h.kind === 'road' || h.kind === 'highway')?.name ||
         hits.find((h) => h.roadName)?.roadName ||
         plotHits.find((p) => p.roadName)?.roadName;
-      const housing = hits.find((h) => h.kind === 'housing_area' || h.kind === 'apartment')?.name;
+      const housing = hits.find(
+        (h) => h.kind === 'housing_area' || h.kind === 'apartment' || h.kind === 'office_building'
+      )?.name;
       const store = hits.find(
-        (h) => h.kind === 'store' || h.kind === 'agent_shop' || h.kind === 'gov_office'
+        (h) =>
+          h.kind === 'store' ||
+          h.kind === 'bank' ||
+          h.kind === 'agent_shop' ||
+          h.kind === 'gov_office'
       )?.name;
       const addr =
         hits.find((h) => h.kind === 'address')?.name ||
@@ -1124,6 +1206,156 @@ export function WorldMapView({
       ),
     [seedViewDisabledForEveryone, chunkNaturalInfo.naturalMedianY]
   );
+
+  // Detect Ground/Road Surface Y from already-mapped roads, stores, and plots near the capture region
+  const nearbyFeatureYEstimate = useMemo(() => {
+    const pad = 96;
+    const minX = targetChunkBounds.minX - pad;
+    const maxX = targetChunkBounds.maxX + pad;
+    const minZ = targetChunkBounds.minZ - pad;
+    const maxZ = targetChunkBounds.maxZ + pad;
+    const samples: number[] = [];
+    const labels: string[] = [];
+
+    for (const mf of mapFeatures) {
+      const fMinX = Math.min(mf.minX, mf.maxX);
+      const fMaxX = Math.max(mf.minX, mf.maxX);
+      const fMinZ = Math.min(mf.minZ, mf.maxZ);
+      const fMaxZ = Math.max(mf.minZ, mf.maxZ);
+      if (fMaxX < minX || fMinX > maxX || fMaxZ < minZ || fMinZ > maxZ) continue;
+      const isSurfaceFeature =
+        mf.kind === 'road' ||
+        mf.kind === 'highway' ||
+        mf.kind === 'store' ||
+        mf.kind === 'bank' ||
+        mf.kind === 'agent_shop' ||
+        mf.kind === 'gov_office' ||
+        mf.kind === 'office_building' ||
+        mf.kind === 'address';
+      if (!isSurfaceFeature) continue;
+
+      let addedForMf = false;
+      if (mf.points && mf.points.length > 0) {
+        for (const pt of mf.points) {
+          if (Number.isFinite(pt.y) && pt.y >= -64 && pt.y <= 320) {
+            samples.push(Math.round(pt.y));
+            addedForMf = true;
+          }
+        }
+      }
+      if (!addedForMf && Math.abs(mf.maxY - mf.minY) <= 40) {
+        const yVal =
+          mf.kind === 'road' || mf.kind === 'highway'
+            ? Math.round((mf.minY + mf.maxY) / 2)
+            : Math.round(mf.minY);
+        if (Number.isFinite(yVal) && yVal >= -64 && yVal <= 320) {
+          samples.push(yVal);
+          addedForMf = true;
+        }
+      }
+      if (addedForMf && mf.name && !labels.includes(mf.name)) {
+        labels.push(mf.name);
+      }
+    }
+
+    for (const pl of plots) {
+      const pMinX = Math.min(pl.minX, pl.maxX);
+      const pMaxX = Math.max(pl.minX, pl.maxX);
+      const pMinZ = Math.min(pl.minZ, pl.maxZ);
+      const pMaxZ = Math.max(pl.minZ, pl.maxZ);
+      if (pMaxX < minX || pMinX > maxX || pMaxZ < minZ || pMinZ > maxZ) continue;
+      if (Number.isFinite(pl.minY) && Math.abs(pl.maxY - pl.minY) <= 40) {
+        samples.push(Math.round(pl.minY));
+        if (pl.name && !labels.includes(pl.name)) {
+          labels.push(pl.name);
+        }
+      }
+    }
+
+    if (samples.length === 0) return null;
+    const sorted = [...samples].sort((a, b) => a - b);
+    const medianY = sorted[Math.floor(sorted.length / 2)];
+    const sampleLabel =
+      labels.slice(0, 2).join(', ') + (labels.length > 2 ? ` +${labels.length - 2}` : '');
+    return {
+      medianY,
+      sampleCount: samples.length,
+      sampleLabel: sampleLabel || 'Mapped features',
+    };
+  }, [mapFeatures, plots, targetChunkBounds]);
+
+  // Quick landmark coordinates from mapped features/plots for 1-Point Snap & 2-Point Calibration
+  const cropLandmarkOptions = useMemo(() => {
+    const cx = (targetChunkBounds.minX + targetChunkBounds.maxX + 1) / 2;
+    const cz = (targetChunkBounds.minZ + targetChunkBounds.maxZ + 1) / 2;
+    const items: Array<{ key: string; label: string; x: number; z: number; dist: number }> = [];
+
+    for (const mf of mapFeatures) {
+      const centroid =
+        mf.points && mf.points.length >= 2
+          ? computePolygonCentroid(mf.points)
+          : {
+              x: Math.round((mf.minX + mf.maxX) / 2),
+              z: Math.round((mf.minZ + mf.maxZ) / 2),
+            };
+      const dist = Math.hypot(centroid.x - cx, centroid.z - cz);
+      if (dist > 320) continue;
+      items.push({
+        key: `feat_center_${mf.id}`,
+        label: `${mf.name} · Center (${centroid.x}, ${centroid.z})`,
+        x: centroid.x,
+        z: centroid.z,
+        dist,
+      });
+      if (mf.points && mf.points.length >= 2) {
+        const first = mf.points[0];
+        const last = mf.points[mf.points.length - 1];
+        items.push({
+          key: `feat_start_${mf.id}`,
+          label: `${mf.name} · Start (${first.x}, ${first.z})`,
+          x: first.x,
+          z: first.z,
+          dist: Math.hypot(first.x - cx, first.z - cz),
+        });
+        if (last.x !== first.x || last.z !== first.z) {
+          items.push({
+            key: `feat_end_${mf.id}`,
+            label: `${mf.name} · End (${last.x}, ${last.z})`,
+            x: last.x,
+            z: last.z,
+            dist: Math.hypot(last.x - cx, last.z - cz),
+          });
+        }
+        const midIdx = Math.floor(mf.points.length / 2);
+        const mid = mf.points[midIdx];
+        if (mid && (mid.x !== first.x || mid.z !== first.z) && (mid.x !== last.x || mid.z !== last.z)) {
+          items.push({
+            key: `feat_mid_${mf.id}`,
+            label: `${mf.name} · Bend (${mid.x}, ${mid.z})`,
+            x: mid.x,
+            z: mid.z,
+            dist: Math.hypot(mid.x - cx, mid.z - cz),
+          });
+        }
+      }
+    }
+
+    for (const pl of plots) {
+      const px = Math.round((pl.minX + pl.maxX) / 2);
+      const pz = Math.round((pl.minZ + pl.maxZ) / 2);
+      const dist = Math.hypot(px - cx, pz - cz);
+      if (dist > 320) continue;
+      items.push({
+        key: `plot_${pl.id}`,
+        label: `Plot ${pl.name || pl.docId} (${px}, ${pz})`,
+        x: px,
+        z: pz,
+        dist,
+      });
+    }
+
+    return items.sort((a, b) => a.dist - b.dist).slice(0, 40);
+  }, [mapFeatures, plots, targetChunkBounds]);
 
   const effectiveTallestY = useNaturalPeak
     ? regionHeightAllowance.referencePlaneY
@@ -1296,6 +1528,7 @@ export function WorldMapView({
       storeCategory?: string;
       merchantDocId?: string;
       staffDocId?: string;
+      branchCode?: string;
       ownerCz?: string;
     }
   ) => {
@@ -1313,14 +1546,18 @@ export function WorldMapView({
     setFFloorOrUnit('');
     setFMerchantDocId(prefill?.merchantDocId || '');
     setFStaffDocId(prefill?.staffDocId || '');
+    setFBranchCode(prefill?.branchCode || '');
     setFPlotIncludeAddress(false);
     setFStatus(
       presetKind === 'ready_to_claim_plot' ||
         presetKind === 'ready_house_plot' ||
         presetKind === 'ready_apt_building_plot' ||
+        presetKind === 'ready_commercial_plot' ||
+        presetKind === 'ready_office_plot' ||
         presetKind === 'claimable_port'
         ? 'Claimable'
         : presetKind === 'store' ||
+          presetKind === 'bank' ||
           presetKind === 'agent_shop' ||
           presetKind === 'gov_office'
         ? 'Open Now'
@@ -1335,9 +1572,13 @@ export function WorldMapView({
         ? 40
         : presetKind === 'section' || presetKind === 'housing_area'
         ? 20
-        : presetKind === 'ready_house_plot' || presetKind === 'ready_apt_building_plot'
+        : presetKind === 'ready_house_plot' ||
+          presetKind === 'ready_apt_building_plot' ||
+          presetKind === 'ready_commercial_plot' ||
+          presetKind === 'ready_office_plot'
         ? 4
         : presetKind === 'store' ||
+          presetKind === 'bank' ||
           presetKind === 'agent_shop' ||
           presetKind === 'gov_office' ||
           presetKind === 'address'
@@ -1374,6 +1615,7 @@ export function WorldMapView({
     setFFloorOrUnit(mf.floorOrUnit || '');
     setFMerchantDocId(mf.merchantDocId || '');
     setFStaffDocId(mf.staffDocId || '');
+    setFBranchCode(mf.branchCode || '');
     setFPlotIncludeAddress(
       Boolean(
         mf.districtName ||
@@ -1539,7 +1781,7 @@ export function WorldMapView({
 
     if (mapToolMode === 'pick_pin') {
       const defaultR =
-        fKind === 'store' || fKind === 'agent_shop' || fKind === 'gov_office'
+        fKind === 'store' || fKind === 'bank' || fKind === 'agent_shop' || fKind === 'gov_office'
           ? Number(storeRadius) || 3
           : 1;
       const r = Math.max(0, Math.round(defaultR));
@@ -1613,6 +1855,10 @@ export function WorldMapView({
         canEdit && (resolvedKind === 'agent_shop' || resolvedKind === 'gov_office')
           ? fStaffDocId.trim().slice(0, 40) || undefined
           : undefined;
+      const resolvedBranchCode =
+        canEdit && resolvedKind === 'bank'
+          ? fBranchCode.trim().slice(0, 40) || undefined
+          : undefined;
       const includeAddressFields = !(canEdit && editorMenuGroup === 'plot' && !fPlotIncludeAddress);
 
       const autoPin = deriveBoxPinInfo(minX, maxX, minZ, maxZ);
@@ -1632,6 +1878,7 @@ export function WorldMapView({
         pinCode: autoPin.primaryPin.slice(0, 24),
         merchantDocId: resolvedMerchantDocId,
         staffDocId: resolvedStaffDocId,
+        branchCode: resolvedBranchCode,
         status: fStatus.trim().slice(0, 40) || undefined,
         ownerCitizenDocId: resolvedOwnerCz,
         claimPriceIon: canEdit ? priceVal : existing?.claimPriceIon,
@@ -1983,6 +2230,14 @@ export function WorldMapView({
       setCropZoomMul(1);
       setCropOffsetX(0);
       setCropOffsetY(0);
+      setAlignToolMode('none');
+      setCalPtAImg(null);
+      if (cropLandmarkOptions.length > 0 && alignAnchorKey === 'custom') {
+        const firstLandmark = cropLandmarkOptions[0];
+        setAlignAnchorKey(firstLandmark.key);
+        setAlignTargetX(String(firstLandmark.x));
+        setAlignTargetZ(String(firstLandmark.z));
+      }
       setPendingScreenshot({
         dataUrl: rawDataUrl,
         srcWidth,
@@ -2335,6 +2590,92 @@ export function WorldMapView({
     }
   };
 
+  const handleExportChunkPhotosZip = async () => {
+    if (overlays.length === 0) {
+      notify('No chunk photos uploaded yet to export.', 'info');
+      return;
+    }
+    setChunkShareBusy(true);
+    try {
+      const { blob, fileName, tileCount } = await buildChunkPhotosZipBlob(overlays, {
+        seedUsed: worldSeed,
+        versionUsed: worldVersion,
+      });
+      triggerBlobDownload(blob, fileName);
+      notify(`Downloaded ${tileCount} chunk photo tile(s) as ${fileName}`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to export chunk photos', 'error');
+    } finally {
+      setChunkShareBusy(false);
+    }
+  };
+
+  const handleExportChunkPhotosJson = () => {
+    if (overlays.length === 0) {
+      notify('No chunk photos uploaded yet to export.', 'info');
+      return;
+    }
+    const { blob, fileName, tileCount } = buildChunkPhotosJsonBlob(overlays, {
+      seedUsed: worldSeed,
+      versionUsed: worldVersion,
+    });
+    triggerBlobDownload(blob, fileName);
+    notify(`Downloaded ${tileCount} chunk photo tile(s) as ${fileName}`, 'success');
+  };
+
+  const handleShareChunkPhotos = async () => {
+    if (overlays.length === 0) {
+      notify('No chunk photos uploaded yet to share.', 'info');
+      return;
+    }
+    setChunkShareBusy(true);
+    try {
+      const res = await shareChunkPhotosBundle(overlays, {
+        seedUsed: worldSeed,
+        versionUsed: worldVersion,
+      });
+      notify(
+        res.method === 'web_share'
+          ? `Shared ${res.tileCount} chunk photo tile(s) (${res.fileName})`
+          : `Device share sheet unavailable — downloaded ${res.tileCount} tile(s) (${res.fileName}) to transfer to another device.`,
+        'success'
+      );
+    } catch (err) {
+      if (!(err instanceof Error && err.name === 'AbortError')) {
+        notify(err instanceof Error ? err.message : 'Failed to share chunk photos', 'error');
+      }
+    } finally {
+      setChunkShareBusy(false);
+    }
+  };
+
+  const handleImportChunkPhotosFile = async (file: File | null) => {
+    if (!file) return;
+    setChunkShareBusy(true);
+    try {
+      const parsed = await parseChunkPhotosImportFile(file);
+      if (parsed.tiles.length === 0) {
+        notify('No valid chunk photo tiles found in the selected file.', 'error');
+        return;
+      }
+      const res = await mergeImportedChunkOverlays(parsed.tiles, chunkImportMode);
+      setOverlays(res.allOverlays);
+      setShowOverlaysLayer(true);
+      const latest = parsed.tiles[0];
+      if (latest) {
+        focusBox(latest.minX, latest.maxX, latest.minZ, latest.maxZ);
+      }
+      notify(
+        `Imported ${res.savedCount} chunk tile(s)${res.replacedCount > 0 ? ` (${res.replacedCount} replaced)` : ''}${res.skippedCount > 0 ? ` (${res.skippedCount} skipped)` : ''}.`,
+        'success'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to import chunk photo bundle', 'error');
+    } finally {
+      setChunkShareBusy(false);
+    }
+  };
+
   return (
     <div
       className={
@@ -2495,11 +2836,19 @@ export function WorldMapView({
                   </button>
                   <button
                     type="button"
+                    onClick={() => openNewFeatureForm('bank')}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-950 bg-emerald-50 border border-emerald-300 rounded-lg hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+                  >
+                    <Landmark className="w-3.5 h-3.5" />
+                    <span>+ Bank</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => openNewFeatureForm('housing_area')}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 cursor-pointer whitespace-nowrap"
                   >
                     <Home className="w-3.5 h-3.5" />
-                    <span>+ Housing / Apt</span>
+                    <span>+ Housing / Bldg</span>
                   </button>
                   <button
                     type="button"
@@ -2553,9 +2902,9 @@ export function WorldMapView({
               >
                 <option value="ALL">All Map Types ({mapFeatures.length + plots.length})</option>
                 <optgroup label="Category Groups">
-                  <option value="GROUP_STORES">Shops, Agent Shops &amp; Gov Offices</option>
+                  <option value="GROUP_STORES">Shops, Banks, Agent Shops &amp; Gov Offices</option>
                   <option value="GROUP_PLOTS">All Plots &amp; Claimable Lots</option>
-                  <option value="GROUP_HOUSING">Housing, Apts &amp; House Plots</option>
+                  <option value="GROUP_HOUSING">Housing, Offices, Apts &amp; Lots</option>
                   <option value="GROUP_ROADS">Roads &amp; Highways</option>
                   <option value="GROUP_DISTRICTS">Districts &amp; Sections</option>
                 </optgroup>
@@ -3059,25 +3408,55 @@ export function WorldMapView({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-emerald-200/80">
-              <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-900">
-                <input
-                  type="checkbox"
-                  checked={useNaturalPeak}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setUseNaturalPeak(checked);
-                    if (!checked) {
-                      setCustomTallestY(String(regionHeightAllowance.referencePlaneY));
-                    }
-                  }}
-                  className="rounded border-slate-400"
-                />
-                <span>
-                  {regionHeightAllowance.isTallRegion
-                    ? `Tall Region (Ground Median Y=${chunkNaturalInfo.naturalMedianY} > 100 · Max Build Y=${regionHeightAllowance.maxBuildingY} [+100 above ground]) · Align Plane Y=${regionHeightAllowance.referencePlaneY}`
-                    : `Base Level Zone (≤ 100 · Max Build Y=73) · Align Plane Y=73`}
-                </span>
-              </label>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-900">
+                  <input
+                    type="checkbox"
+                    checked={useNaturalPeak}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setUseNaturalPeak(checked);
+                      if (!checked) {
+                        setCustomTallestY(
+                          String(nearbyFeatureYEstimate?.medianY ?? regionHeightAllowance.referencePlaneY)
+                        );
+                      }
+                    }}
+                    className="rounded border-slate-400"
+                  />
+                  <span>
+                    {regionHeightAllowance.isTallRegion
+                      ? `Tall Region (Ground Median Y=${chunkNaturalInfo.naturalMedianY} > 100 · Max Build Y=${regionHeightAllowance.maxBuildingY} [+100 above ground]) · Align Plane Y=${regionHeightAllowance.referencePlaneY}`
+                      : `Base Level Zone (≤ 100 · Max Build Y=73) · Align Plane Y=73`}
+                  </span>
+                </label>
+
+                {nearbyFeatureYEstimate && effectiveTallestY !== nearbyFeatureYEstimate.medianY && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUseNaturalPeak(false);
+                      setCustomTallestY(String(nearbyFeatureYEstimate.medianY));
+                      notify(
+                        `Align Plane Y set to ${nearbyFeatureYEstimate.medianY} from nearby mapped ${nearbyFeatureYEstimate.sampleLabel}.`,
+                        'success'
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-400 rounded-md cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3 text-amber-700" />
+                    <span>
+                      Use Nearby Feature Y={nearbyFeatureYEstimate.medianY} ({nearbyFeatureYEstimate.sampleLabel})
+                    </span>
+                  </button>
+                )}
+                {nearbyFeatureYEstimate && effectiveTallestY === nearbyFeatureYEstimate.medianY && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-emerald-100 text-emerald-900 border border-emerald-300 rounded">
+                    <Check className="w-3 h-3" />
+                    <span>Matched Nearby Y={nearbyFeatureYEstimate.medianY}</span>
+                  </span>
+                )}
+              </div>
 
               {!useNaturalPeak && (
                 <div className="flex items-center gap-2">
@@ -3262,6 +3641,73 @@ export function WorldMapView({
             </span>
           </div>
 
+          {/* Cross-Device Chunk Photo File System: Export / Download / Share / Import */}
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <div className="space-y-0.5">
+              <p className="font-semibold text-slate-900 flex items-center gap-1.5">
+                <Share2 className="w-3.5 h-3.5 text-emerald-700" />
+                <span>Cross-Device Chunk Photo File Transfer ({overlays.length} local tile{overlays.length === 1 ? '' : 's'})</span>
+              </p>
+              <p className="text-[11px] text-slate-600">
+                Chunk photos stay in this device&apos;s IndexedDB. Export or Share a bundle to copy them onto another phone or PC.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={chunkShareBusy || overlays.length === 0}
+                onClick={() => void handleExportChunkPhotosZip()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-blue-700" />
+                <span>Download .zip</span>
+              </button>
+              <button
+                type="button"
+                disabled={chunkShareBusy || overlays.length === 0}
+                onClick={handleExportChunkPhotosJson}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+              >
+                <FileCode2 className="w-3.5 h-3.5 text-slate-700" />
+                <span>.json</span>
+              </button>
+              <button
+                type="button"
+                disabled={chunkShareBusy || overlays.length === 0}
+                onClick={() => void handleShareChunkPhotos()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50 cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share</span>
+              </button>
+              <select
+                value={chunkImportMode}
+                onChange={(e) => setChunkImportMode(e.target.value as ChunkImportMergeMode)}
+                className="px-2 py-1.5 text-[11px] bg-white border border-slate-300 rounded-md"
+                title="How imported chunk tiles merge with local tiles"
+              >
+                <option value="replace_matching">Merge: Replace Matching</option>
+                <option value="keep_existing">Merge: Keep Existing</option>
+                <option value="replace_all">Merge: Replace All</option>
+              </select>
+              <label className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                <span>{chunkShareBusy ? 'Working...' : 'Import Bundle'}</span>
+                <input
+                  type="file"
+                  accept=".zip,.json,.civicchunks.zip,.civicchunks.json,application/zip,application/json"
+                  disabled={chunkShareBusy}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    e.target.value = '';
+                    void handleImportChunkPhotosFile(f);
+                  }}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+          </div>
+
           {/* Interactive Aspect-Ratio Crop Preview & Smart Max-Chunks Detector */}
           {pendingScreenshot && pendingCropBox && (() => {
             const smartHarvestActive = Boolean(
@@ -3280,6 +3726,170 @@ export function WorldMapView({
               ? pendingSmartGrid.gridHeightPx
               : pendingCropBox.cropSize;
 
+            // Exact World <-> Image Pixel projection for live vector verification & landmark alignment
+            const projPpb =
+              smartHarvestActive && pendingSmartGrid
+                ? pendingSmartGrid.pxPerBlock
+                : f2CropMode !== 'none'
+                ? pendingCropBox.cropSize / (chunkSpan * 16)
+                : Math.min(pendingScreenshot.srcWidth, pendingScreenshot.srcHeight) / (chunkSpan * 16);
+            const projCamCX =
+              smartHarvestActive && pendingSmartGrid
+                ? pendingSmartGrid.cameraCenterX
+                : cameraPlan.centerX;
+            const projCamCZ =
+              smartHarvestActive && pendingSmartGrid
+                ? pendingSmartGrid.cameraCenterZ
+                : cameraPlan.centerZ;
+            const projOriginX =
+              smartHarvestActive && pendingSmartGrid
+                ? pendingSmartGrid.imgOriginX
+                : f2CropMode !== 'none'
+                ? pendingCropBox.cropX + pendingCropBox.cropSize / 2
+                : pendingScreenshot.srcWidth / 2;
+            const projOriginY =
+              smartHarvestActive && pendingSmartGrid
+                ? pendingSmartGrid.imgOriginY
+                : f2CropMode !== 'none'
+                ? pendingCropBox.cropY + pendingCropBox.cropSize / 2
+                : pendingScreenshot.srcHeight / 2;
+
+            const worldToImgX = (wx: number) => projOriginX + (wx - projCamCX) * projPpb;
+            const worldToImgY = (wz: number) => projOriginY + (wz - projCamCZ) * projPpb;
+
+            const handleCropClickForAlign = (e: React.PointerEvent<HTMLDivElement>) => {
+              if (alignToolMode === 'none') return false;
+              const boxEl = cropPreviewContainerRef.current;
+              if (!boxEl) return false;
+              const rect = boxEl.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) return false;
+
+              const clickPx = ((e.clientX - rect.left) / rect.width) * pendingScreenshot.srcWidth;
+              const clickPy = ((e.clientY - rect.top) / rect.height) * pendingScreenshot.srcHeight;
+              const wx = Number(alignTargetX) || 0;
+              const wz = Number(alignTargetZ) || 0;
+
+              if (alignToolMode === 'snap_1pt') {
+                const desOriginX = clickPx - (wx - projCamCX) * projPpb;
+                const desOriginY = clickPy - (wz - projCamCZ) * projPpb;
+
+                if (smartHarvestActive && pendingSmartGrid && pendingSmartGrid.maxPanPx > 0) {
+                  const rawNx = (desOriginX - pendingScreenshot.srcWidth / 2) / pendingSmartGrid.maxPanPx;
+                  const rawNy = (desOriginY - pendingScreenshot.srcHeight / 2) / pendingSmartGrid.maxPanPx;
+                  setCropOffsetX(Number(Math.max(-1, Math.min(1, rawNx)).toFixed(3)));
+                  setCropOffsetY(Number(Math.max(-1, Math.min(1, rawNy)).toFixed(3)));
+                } else {
+                  const slackX = pendingScreenshot.srcWidth - pendingCropBox.cropSize;
+                  const slackY = pendingScreenshot.srcHeight - pendingCropBox.cropSize;
+                  if (slackX > 0) {
+                    const nx = ((desOriginX - pendingScreenshot.srcWidth / 2) * 2) / slackX;
+                    setCropOffsetX(Number(Math.max(-1, Math.min(1, nx)).toFixed(3)));
+                  }
+                  if (slackY > 0) {
+                    const ny = ((desOriginY - pendingScreenshot.srcHeight / 2) * 2) / slackY;
+                    setCropOffsetY(Number(Math.max(-1, Math.min(1, ny)).toFixed(3)));
+                  }
+                }
+                setAlignToolMode('none');
+                notify(`Snapped map (${wx}, ${wz}) directly onto screenshot pixel (${Math.round(clickPx)}, ${Math.round(clickPy)})`, 'success');
+                return true;
+              }
+
+              if (alignToolMode === 'cal_2pt_a') {
+                setCalPtAImg({ px: clickPx, py: clickPy, wx, wz });
+                if (cropLandmarkOptions.length > 1 && alignAnchorKey === cropLandmarkOptions[0]?.key) {
+                  const second = cropLandmarkOptions[1];
+                  setAlignAnchorKey(second.key);
+                  setAlignTargetX(String(second.x));
+                  setAlignTargetZ(String(second.z));
+                }
+                setAlignToolMode('cal_2pt_b');
+                notify(`Point A saved (${wx}, ${wz}). Now select Landmark B and click its spot on the photo.`, 'info');
+                return true;
+              }
+
+              if (alignToolMode === 'cal_2pt_b' && calPtAImg) {
+                const worldDist = Math.hypot(wx - calPtAImg.wx, wz - calPtAImg.wz);
+                const pxDist = Math.hypot(clickPx - calPtAImg.px, clickPy - calPtAImg.py);
+                if (worldDist < 2 || pxDist < 6) {
+                  notify('Pick two separate landmarks at least a few blocks apart for 2-point calibration.', 'error');
+                  return true;
+                }
+
+                const targetPpb = pxDist / worldDist;
+                const clampedFov = Math.min(110, Math.max(30, cameraPlan.fovDeg || 30));
+                const halfFovRad = ((clampedFov / 2) * Math.PI) / 180;
+                const denom = 2 * Math.tan(halfFovRad) * cameraPlan.fovScaleMultiplier;
+                const solvedEyeDist = denom > 0 ? pendingScreenshot.srcHeight / (targetPpb * denom) : cameraPlan.effectiveEyeDistance;
+                const solvedGroundY = Math.round(cameraPlan.recommendedCameraY + 1.62 - solvedEyeDist);
+
+                let usedZoomMul = 1;
+                if (useFixedCameraHeight && solvedGroundY >= -64 && solvedGroundY <= 320) {
+                  setUseNaturalPeak(false);
+                  setCustomTallestY(String(solvedGroundY));
+                  setCropZoomMul(1);
+                } else {
+                  const visV = Math.max(1, 2 * Math.max(16, cameraPlan.effectiveEyeDistance) * Math.tan(halfFovRad) * cameraPlan.fovScaleMultiplier);
+                  const basePpb = pendingScreenshot.srcHeight / visV;
+                  if (smartHarvestActive) {
+                    usedZoomMul = Math.max(0.35, Math.min(2.5, basePpb / targetPpb));
+                  } else {
+                    usedZoomMul = Math.max(0.25, Math.min(4, (targetPpb * chunkSpan * 16) / Math.max(16, pendingCropBox.cropSize / cropZoomMul)));
+                  }
+                  setCropZoomMul(Number(usedZoomMul.toFixed(3)));
+                }
+
+                const desOriginX =
+                  (calPtAImg.px - (calPtAImg.wx - projCamCX) * targetPpb +
+                    (clickPx - (wx - projCamCX) * targetPpb)) /
+                  2;
+                const desOriginY =
+                  (calPtAImg.py - (calPtAImg.wz - projCamCZ) * targetPpb +
+                    (clickPy - (wz - projCamCZ) * targetPpb)) /
+                  2;
+
+                if (smartHarvestActive) {
+                  const nextChunkPx = 16 * targetPpb;
+                  const nextMaxPan = Math.max(
+                    nextChunkPx * 3,
+                    Math.min(pendingScreenshot.srcWidth, pendingScreenshot.srcHeight) * 0.45
+                  );
+                  const nextOffX = (desOriginX - pendingScreenshot.srcWidth / 2) / nextMaxPan;
+                  const nextOffY = (desOriginY - pendingScreenshot.srcHeight / 2) / nextMaxPan;
+                  setCropOffsetX(Number(Math.max(-1, Math.min(1, nextOffX)).toFixed(3)));
+                  setCropOffsetY(Number(Math.max(-1, Math.min(1, nextOffY)).toFixed(3)));
+                } else {
+                  const newCropSize = Math.min(
+                    pendingCropBox.maxSquare,
+                    Math.max(16, Math.round(targetPpb * chunkSpan * 16))
+                  );
+                  const slackX = pendingScreenshot.srcWidth - newCropSize;
+                  const slackY = pendingScreenshot.srcHeight - newCropSize;
+                  if (slackX > 0) {
+                    setCropOffsetX(
+                      Number(Math.max(-1, Math.min(1, ((desOriginX - pendingScreenshot.srcWidth / 2) * 2) / slackX)).toFixed(3))
+                    );
+                  }
+                  if (slackY > 0) {
+                    setCropOffsetY(
+                      Number(Math.max(-1, Math.min(1, ((desOriginY - pendingScreenshot.srcHeight / 2) * 2) / slackY)).toFixed(3))
+                    );
+                  }
+                }
+
+                setCalPtAImg(null);
+                setAlignToolMode('none');
+                notify(
+                  useFixedCameraHeight && solvedGroundY >= -64 && solvedGroundY <= 320
+                    ? `2-Point Calibrated: solved Surface Plane Y=${solvedGroundY} (${targetPpb.toFixed(2)} px/blk) and centered vectors!`
+                    : `2-Point Calibrated scale (${targetPpb.toFixed(2)} px/blk) and centered vectors!`,
+                  'success'
+                );
+                return true;
+              }
+              return false;
+            };
+
             return (
               <div className="bg-slate-900 text-white rounded-xl p-4 space-y-3 border border-slate-700">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3296,7 +3906,7 @@ export function WorldMapView({
                       ) : smartMaxChunks && pendingSmartGrid ? (
                         pendingSmartGrid.canCaptureMore ? (
                           <span className="text-emerald-300 font-semibold">
-                            Smart Detect: {pendingSmartGrid.cols}×{pendingSmartGrid.rows} = {pendingSmartGrid.totalChunks} chunks fit (taking +{pendingSmartGrid.totalChunks - pendingSmartGrid.plannedChunks} bonus chunks · {Math.round(pendingSmartGrid.chunkPx)}px/chunk)
+                            Smart Detect: {pendingSmartGrid.cols}×{pendingSmartGrid.rows} = {pendingSmartGrid.totalChunks} chunks fit (taking +{pendingSmartGrid.totalChunks - pendingSmartGrid.plannedChunks} bonus chunks · {Math.round(pendingSmartGrid.chunkPx)}px/chunk · Align Y={effectiveTallestY})
                             {pendingSmartGrid.wasCapped ? ' · capped at 320 chunks' : ''}
                           </span>
                         ) : (
@@ -3304,7 +3914,7 @@ export function WorldMapView({
                         )
                       ) : (
                         <>
-                          Crop box: {pendingCropBox.cropSize}×{pendingCropBox.cropSize} px at ({pendingCropBox.cropX}, {pendingCropBox.cropY}) · {Math.round(pendingCropBox.fovFraction * 100)}% vertical FOV match
+                          Crop box: {pendingCropBox.cropSize}×{pendingCropBox.cropSize} px at ({pendingCropBox.cropX}, {pendingCropBox.cropY}) · Align Y={effectiveTallestY}
                         </>
                       )}
                       {!smartHarvestActive && pendingCropBox.clippedByWidth && (
@@ -3313,6 +3923,18 @@ export function WorldMapView({
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewShowVectors((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded border cursor-pointer ${
+                        previewShowVectors
+                          ? 'bg-sky-600 text-white border-sky-500 hover:bg-sky-500'
+                          : 'bg-slate-800 text-slate-300 border-slate-600 hover:bg-slate-700'
+                      }`}
+                    >
+                      <Layers className="w-3 h-3" />
+                      <span>Map Vectors: {previewShowVectors ? 'ON' : 'OFF'}</span>
+                    </button>
                     {f2CropMode !== 'none' && (
                       <button
                         type="button"
@@ -3333,6 +3955,8 @@ export function WorldMapView({
                         setCropZoomMul(1);
                         setCropOffsetX(0);
                         setCropOffsetY(0);
+                        setAlignToolMode('none');
+                        setCalPtAImg(null);
                       }}
                       className="px-2.5 py-1 text-[11px] font-medium bg-slate-800 hover:bg-slate-700 rounded border border-slate-600 cursor-pointer"
                     >
@@ -3363,7 +3987,11 @@ export function WorldMapView({
                     )}
                     <button
                       type="button"
-                      onClick={() => setPendingScreenshot(null)}
+                      onClick={() => {
+                        setPendingScreenshot(null);
+                        setAlignToolMode('none');
+                        setCalPtAImg(null);
+                      }}
                       className="p-1 text-slate-400 hover:text-white cursor-pointer"
                       title="Discard screenshot"
                     >
@@ -3372,16 +4000,91 @@ export function WorldMapView({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
-                  <div className="lg:col-span-8 flex justify-center bg-black/50 rounded-lg p-2 border border-slate-700 overflow-hidden">
+                {/* Live Nearby Feature Surface Y Detector + Quick Align Plane Y Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-800/80 border border-slate-700 rounded-lg px-3 py-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-slate-200 mr-1">Surface / Ground Align Y:</span>
+                    <input
+                      type="number"
+                      min={-64}
+                      max={320}
+                      value={effectiveTallestY}
+                      onChange={(e) => {
+                        setUseNaturalPeak(false);
+                        setCustomTallestY(e.target.value);
+                      }}
+                      className="w-16 px-2 py-0.5 text-xs font-mono bg-slate-950 text-emerald-300 border border-slate-600 rounded tabular-nums"
+                    />
+                    {([73, 100, 115, 123, 140] as const).map((presetY) => (
+                      <button
+                        key={presetY}
+                        type="button"
+                        onClick={() => {
+                          setUseNaturalPeak(false);
+                          setCustomTallestY(String(presetY));
+                        }}
+                        className={`px-2 py-0.5 font-mono rounded border cursor-pointer ${
+                          !useNaturalPeak && effectiveTallestY === presetY
+                            ? 'bg-emerald-500 text-slate-950 border-emerald-400 font-bold'
+                            : 'bg-slate-900 text-slate-300 border-slate-600 hover:bg-slate-700'
+                        }`}
+                      >
+                        Y={presetY}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setUseNaturalPeak(true)}
+                      className={`px-2 py-0.5 rounded border cursor-pointer ${
+                        useNaturalPeak
+                          ? 'bg-blue-600 text-white border-blue-500 font-semibold'
+                          : 'bg-slate-900 text-slate-300 border-slate-600 hover:bg-slate-700'
+                      }`}
+                    >
+                      Auto ({regionHeightAllowance.referencePlaneY})
+                    </button>
+                  </div>
+
+                  {nearbyFeatureYEstimate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUseNaturalPeak(false);
+                        setCustomTallestY(String(nearbyFeatureYEstimate.medianY));
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border font-semibold cursor-pointer ${
+                        effectiveTallestY === nearbyFeatureYEstimate.medianY
+                          ? 'bg-emerald-600/30 text-emerald-300 border-emerald-500/60'
+                          : 'bg-amber-400 text-slate-950 border-amber-300 hover:bg-amber-300'
+                      }`}
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>
+                        {effectiveTallestY === nearbyFeatureYEstimate.medianY
+                          ? `Aligned to Nearby ${nearbyFeatureYEstimate.sampleLabel} (Y=${nearbyFeatureYEstimate.medianY})`
+                          : `Apply Nearby Feature Y=${nearbyFeatureYEstimate.medianY} (${nearbyFeatureYEstimate.sampleLabel})`}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                  <div className="lg:col-span-8 flex flex-col gap-2 bg-black/50 rounded-lg p-2 border border-slate-700 overflow-hidden">
                     <div
                       ref={cropPreviewContainerRef}
-                      className="relative inline-block select-none touch-none max-h-[340px]"
+                      className={`relative mx-auto inline-block select-none touch-none max-h-[380px] ${
+                        alignToolMode !== 'none' ? 'cursor-crosshair ring-2 ring-amber-400' : ''
+                      }`}
                       style={{
                         aspectRatio: `${pendingScreenshot.srcWidth} / ${pendingScreenshot.srcHeight}`,
                         maxWidth: '100%',
                       }}
                       onPointerDown={(e) => {
+                        if (alignToolMode !== 'none') {
+                          e.preventDefault();
+                          handleCropClickForAlign(e);
+                          return;
+                        }
                         if (f2CropMode === 'none') return;
                         e.currentTarget.setPointerCapture(e.pointerId);
                         cropDragStateRef.current = {
@@ -3394,7 +4097,7 @@ export function WorldMapView({
                       onPointerMove={(e) => {
                         const drag = cropDragStateRef.current;
                         const boxEl = cropPreviewContainerRef.current;
-                        if (!drag || !boxEl || !pendingCropBox) return;
+                        if (!drag || !boxEl || !pendingCropBox || alignToolMode !== 'none') return;
                         const rect = boxEl.getBoundingClientRect();
                         if (rect.width <= 0 || rect.height <= 0) return;
                         const dxImg = ((e.clientX - drag.startX) / rect.width) * pendingScreenshot.srcWidth;
@@ -3429,8 +4132,171 @@ export function WorldMapView({
                       <img
                         src={pendingScreenshot.dataUrl}
                         alt="Screenshot crop preview"
-                        className="block w-full h-full object-contain max-h-[340px] pointer-events-none rounded"
+                        className="block w-full h-full object-contain max-h-[380px] pointer-events-none rounded"
                       />
+
+                      {/* Live Map Vector Verification Overlay inside Crop Preview */}
+                      {previewShowVectors && projPpb > 0 && (
+                        <svg
+                          viewBox={`0 0 ${pendingScreenshot.srcWidth} ${pendingScreenshot.srcHeight}`}
+                          className="absolute inset-0 w-full h-full pointer-events-none z-10"
+                        >
+                          {plots.map((pl) => {
+                            const x1 = worldToImgX(Math.min(pl.minX, pl.maxX));
+                            const y1 = worldToImgY(Math.min(pl.minZ, pl.maxZ));
+                            const x2 = worldToImgX(Math.max(pl.minX, pl.maxX) + 1);
+                            const y2 = worldToImgY(Math.max(pl.minZ, pl.maxZ) + 1);
+                            if (
+                              x2 < -40 ||
+                              x1 > pendingScreenshot.srcWidth + 40 ||
+                              y2 < -40 ||
+                              y1 > pendingScreenshot.srcHeight + 40
+                            ) {
+                              return null;
+                            }
+                            return (
+                              <g key={`cprev_pl_${pl.id}`}>
+                                <rect
+                                  x={x1}
+                                  y={y1}
+                                  width={Math.max(4, x2 - x1)}
+                                  height={Math.max(4, y2 - y1)}
+                                  fill="rgba(245, 158, 11, 0.2)"
+                                  stroke="#fbbf24"
+                                  strokeWidth={2}
+                                />
+                              </g>
+                            );
+                          })}
+                          {mapFeatures.map((mf) => {
+                            const meta = MAP_KIND_META[mf.kind] || MAP_KIND_META.no_info;
+                            const hasPoly = Boolean(mf.points && mf.points.length >= 2);
+                            const closedPoly = isClosedPolygonPoints(mf.points);
+                            const ptsStr = hasPoly
+                              ? mf.points!
+                                  .map((p) => `${worldToImgX(p.x + 0.5)},${worldToImgY(p.z + 0.5)}`)
+                                  .join(' ')
+                              : '';
+                            const x1 = worldToImgX(Math.min(mf.minX, mf.maxX));
+                            const y1 = worldToImgY(Math.min(mf.minZ, mf.maxZ));
+                            const x2 = worldToImgX(Math.max(mf.minX, mf.maxX) + 1);
+                            const y2 = worldToImgY(Math.max(mf.minZ, mf.maxZ) + 1);
+                            if (
+                              x2 < -60 ||
+                              x1 > pendingScreenshot.srcWidth + 60 ||
+                              y2 < -60 ||
+                              y1 > pendingScreenshot.srcHeight + 60
+                            ) {
+                              return null;
+                            }
+                            const centroid = hasPoly
+                              ? computePolygonCentroid(mf.points!)
+                              : {
+                                  x: (Math.min(mf.minX, mf.maxX) + Math.max(mf.minX, mf.maxX) + 1) / 2,
+                                  z: (Math.min(mf.minZ, mf.maxZ) + Math.max(mf.minZ, mf.maxZ) + 1) / 2,
+                                };
+                            const isPin =
+                              mf.kind === 'store' ||
+                              mf.kind === 'bank' ||
+                              mf.kind === 'agent_shop' ||
+                              mf.kind === 'gov_office' ||
+                              mf.kind === 'address';
+                            const strokeCol =
+                              mf.kind === 'highway' || mf.kind === 'road'
+                                ? '#38bdf8'
+                                : mf.kind === 'store' ||
+                                  mf.kind === 'bank' ||
+                                  mf.kind === 'agent_shop' ||
+                                  mf.kind === 'gov_office'
+                                ? '#fb7185'
+                                : meta.stroke;
+
+                            return (
+                              <g key={`cprev_mf_${mf.id}`}>
+                                {closedPoly ? (
+                                  <polygon
+                                    points={ptsStr}
+                                    fill="rgba(56, 189, 248, 0.14)"
+                                    stroke={strokeCol}
+                                    strokeWidth={2.5}
+                                    strokeLinejoin="round"
+                                  />
+                                ) : hasPoly ? (
+                                  <polyline
+                                    points={ptsStr}
+                                    fill="none"
+                                    stroke={strokeCol}
+                                    strokeWidth={3}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  />
+                                ) : (
+                                  <rect
+                                    x={x1}
+                                    y={y1}
+                                    width={Math.max(4, x2 - x1)}
+                                    height={Math.max(4, y2 - y1)}
+                                    fill="none"
+                                    stroke={strokeCol}
+                                    strokeWidth={2}
+                                    strokeDasharray={meta.dashed ? '6 4' : undefined}
+                                  />
+                                )}
+                                {isPin && (
+                                  <circle
+                                    cx={worldToImgX(centroid.x)}
+                                    cy={worldToImgY(centroid.z)}
+                                    r={7}
+                                    fill={strokeCol}
+                                    stroke="#ffffff"
+                                    strokeWidth={2}
+                                  />
+                                )}
+                                {(isPin || hasPoly) && (
+                                  <text
+                                    x={worldToImgX(centroid.x)}
+                                    y={worldToImgY(centroid.z) - 12}
+                                    textAnchor="middle"
+                                    fontSize={16}
+                                    fontWeight={700}
+                                    fill="#ffffff"
+                                    stroke="#0f172a"
+                                    strokeWidth={4}
+                                    style={{ paintOrder: 'stroke' }}
+                                  >
+                                    {mf.name}
+                                  </text>
+                                )}
+                              </g>
+                            );
+                          })}
+                          {calPtAImg && (
+                            <g>
+                              <circle
+                                cx={calPtAImg.px}
+                                cy={calPtAImg.py}
+                                r={9}
+                                fill="#f59e0b"
+                                stroke="#ffffff"
+                                strokeWidth={2.5}
+                              />
+                              <text
+                                x={calPtAImg.px}
+                                y={calPtAImg.py - 14}
+                                textAnchor="middle"
+                                fontSize={15}
+                                fontWeight={700}
+                                fill="#fde68a"
+                                stroke="#0f172a"
+                                strokeWidth={3.5}
+                                style={{ paintOrder: 'stroke' }}
+                              >
+                                A ({calPtAImg.wx}, {calPtAImg.wz})
+                              </text>
+                            </g>
+                          )}
+                        </svg>
+                      )}
 
                       {f2CropMode !== 'none' && activeWidthPx > 0 && activeHeightPx > 0 && (
                         <>
@@ -3466,7 +4332,7 @@ export function WorldMapView({
 
                           {/* Active Capture Box + Chunk Grid Lines */}
                           <div
-                            className="absolute border-2 border-emerald-400 cursor-move"
+                            className={`absolute border-2 border-emerald-400 pointer-events-none`}
                             style={{
                               left: `${(activeLeftPx / pendingScreenshot.srcWidth) * 100}%`,
                               top: `${(activeTopPx / pendingScreenshot.srcHeight) * 100}%`,
@@ -3529,9 +4395,117 @@ export function WorldMapView({
                         </>
                       )}
                     </div>
+
+                    {alignToolMode !== 'none' && (
+                      <div className="flex items-center justify-between gap-2 bg-amber-400/20 border border-amber-400/60 text-amber-200 rounded px-3 py-1.5 text-[11px] font-medium">
+                        <span>
+                          {alignToolMode === 'snap_1pt'
+                            ? `Click directly on (${alignTargetX}, ${alignTargetZ}) in the screenshot above to snap map vectors cleanly.`
+                            : alignToolMode === 'cal_2pt_a'
+                            ? `Step 1/2: Click Point A (${alignTargetX}, ${alignTargetZ}) on the screenshot.`
+                            : `Step 2/2: Pick Landmark B on the right, then click Point B (${alignTargetX}, ${alignTargetZ}) on the screenshot.`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAlignToolMode('none');
+                            setCalPtAImg(null);
+                          }}
+                          className="px-2 py-0.5 bg-slate-900 text-white rounded border border-slate-600 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="lg:col-span-4 space-y-3 text-xs">
+                    {/* Landmark Snap & 2-Point Calibration Controls */}
+                    <div className="bg-slate-800/90 border border-slate-700 rounded-lg p-2.5 space-y-2">
+                      <p className="text-[11px] font-bold text-sky-300 flex items-center gap-1.5">
+                        <Crosshair className="w-3.5 h-3.5" />
+                        <span>Click-to-Align Landmark Calibration</span>
+                      </p>
+                      <select
+                        value={alignAnchorKey}
+                        onChange={(e) => {
+                          const key = e.target.value;
+                          setAlignAnchorKey(key);
+                          const found = cropLandmarkOptions.find((o) => o.key === key);
+                          if (found) {
+                            setAlignTargetX(String(found.x));
+                            setAlignTargetZ(String(found.z));
+                          }
+                        }}
+                        className="w-full px-2 py-1 text-[11px] bg-slate-950 text-slate-100 border border-slate-600 rounded"
+                      >
+                        <option value="custom">Manual World Coords (X, Z)</option>
+                        {cropLandmarkOptions.map((opt) => (
+                          <option key={opt.key} value={opt.key}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <label className="flex items-center gap-1 text-[11px] font-mono bg-slate-950 border border-slate-700 rounded px-2 py-0.5">
+                          <span className="text-slate-400">X:</span>
+                          <input
+                            type="number"
+                            value={alignTargetX}
+                            onChange={(e) => {
+                              setAlignAnchorKey('custom');
+                              setAlignTargetX(e.target.value);
+                            }}
+                            className="w-full bg-transparent text-white outline-none tabular-nums"
+                          />
+                        </label>
+                        <label className="flex items-center gap-1 text-[11px] font-mono bg-slate-950 border border-slate-700 rounded px-2 py-0.5">
+                          <span className="text-slate-400">Z:</span>
+                          <input
+                            type="number"
+                            value={alignTargetZ}
+                            onChange={(e) => {
+                              setAlignAnchorKey('custom');
+                              setAlignTargetZ(e.target.value);
+                            }}
+                            className="w-full bg-transparent text-white outline-none tabular-nums"
+                          />
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCalPtAImg(null);
+                            setAlignToolMode((m) => (m === 'snap_1pt' ? 'none' : 'snap_1pt'));
+                          }}
+                          className={`px-2 py-1.5 text-[11px] font-semibold rounded border cursor-pointer ${
+                            alignToolMode === 'snap_1pt'
+                              ? 'bg-amber-400 text-slate-950 border-amber-300'
+                              : 'bg-slate-900 hover:bg-slate-700 text-sky-200 border-slate-600'
+                          }`}
+                        >
+                          1-Pt Snap Position
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCalPtAImg(null);
+                            setAlignToolMode((m) =>
+                              m === 'cal_2pt_a' || m === 'cal_2pt_b' ? 'none' : 'cal_2pt_a'
+                            );
+                          }}
+                          className={`px-2 py-1.5 text-[11px] font-semibold rounded border cursor-pointer ${
+                            alignToolMode === 'cal_2pt_a' || alignToolMode === 'cal_2pt_b'
+                              ? 'bg-amber-400 text-slate-950 border-amber-300'
+                              : 'bg-slate-900 hover:bg-slate-700 text-emerald-300 border-slate-600'
+                          }`}
+                        >
+                          2-Pt Scale + Snap
+                        </button>
+                      </div>
+                    </div>
+
                     {f2CropMode !== 'none' && (
                       <>
                         <label className="block space-y-1">
@@ -3545,10 +4519,10 @@ export function WorldMapView({
                           </span>
                           <input
                             type="range"
-                            min={smartHarvestActive ? 0.5 : 0.25}
+                            min={smartHarvestActive ? 0.35 : 0.25}
                             max={
                               smartHarvestActive
-                                ? 2
+                                ? 2.5
                                 : f2CropMode === 'center_square'
                                 ? 1
                                 : Math.max(
@@ -3600,7 +4574,7 @@ export function WorldMapView({
                               type="range"
                               min={-1}
                               max={1}
-                              step={0.01}
+                              step={0.005}
                               value={cropOffsetX}
                               onChange={(e) => setCropOffsetX(Number(e.target.value))}
                               className="w-full accent-emerald-400"
@@ -3622,7 +4596,7 @@ export function WorldMapView({
                               type="range"
                               min={-1}
                               max={1}
-                              step={0.01}
+                              step={0.005}
                               value={cropOffsetY}
                               onChange={(e) => setCropOffsetY(Number(e.target.value))}
                               className="w-full accent-emerald-400"
@@ -3632,8 +4606,8 @@ export function WorldMapView({
 
                         <p className="text-[11px] text-slate-400">
                           {smartHarvestActive && pendingSmartGrid
-                            ? `Amber box marks target Chunk (${selectedChunkX}, ${selectedChunkZ}); dashed green lines show all ${pendingSmartGrid.totalChunks} extra chunks that will be cut automatically.`
-                            : `Drag inside the image or use the sliders to fine-tune the ${chunkSpan}×${chunkSpan} chunk alignment for ${pendingScreenshot.srcWidth}×${pendingScreenshot.srcHeight}.`}
+                            ? `Amber box marks target Chunk (${selectedChunkX}, ${selectedChunkZ}); cyan/red vector lines preview your live mapped roads, stores, and plots right on the photo.`
+                            : `Drag inside the image, pick Surface Y, or use Landmark Calibration to align the ${chunkSpan}×${chunkSpan} chunk cut cleanly.`}
                         </p>
                       </>
                     )}
@@ -3666,7 +4640,11 @@ export function WorldMapView({
                       <button
                         type="button"
                         disabled={shotBusy}
-                        onClick={() => setPendingScreenshot(null)}
+                        onClick={() => {
+                          setPendingScreenshot(null);
+                          setAlignToolMode('none');
+                          setCalPtAImg(null);
+                        }}
                         className="px-3 py-2 text-xs font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-600 cursor-pointer"
                       >
                         Cancel
@@ -3921,7 +4899,7 @@ export function WorldMapView({
             const isClosed = isClosedPolygonPoints(parsedPts);
             return (
               <div className="space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">Road Type</label>
                     <select
@@ -3948,16 +4926,6 @@ export function WorldMapView({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">District / Area (Optional)</label>
-                    <input
-                      type="text"
-                      value={fDistrictName}
-                      onChange={(e) => setFDistrictName(e.target.value)}
-                      placeholder="e.g. Spawn North"
-                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                    />
-                  </div>
-                  <div>
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">Status</label>
                     <input
                       type="text"
@@ -3968,6 +4936,26 @@ export function WorldMapView({
                     />
                   </div>
                 </div>
+                <CascadingLocationFields
+                  compact
+                  territories={territories}
+                  mapFeatures={mapFeatures}
+                  plots={plots}
+                  areaCode={fAreaCode}
+                  onChangeAreaCode={setFAreaCode}
+                  districtName={fDistrictName}
+                  onChangeDistrictName={setFDistrictName}
+                  roadName={fRoadName}
+                  onChangeRoadName={setFRoadName}
+                  sectionName={fSectionName}
+                  onChangeSectionName={setFSectionName}
+                  buildingName={fBuildingOrComplex}
+                  onChangeBuildingName={setFBuildingOrComplex}
+                  hideRoadName
+                  hideBuildingName
+                  hideStreetAddress
+                  hideFloorOrUnit
+                />
 
                 <div className="bg-sky-50/70 border border-sky-200 rounded-lg p-3.5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4117,6 +5105,8 @@ export function WorldMapView({
                         (nextKind === 'ready_to_claim_plot' ||
                           nextKind === 'ready_house_plot' ||
                           nextKind === 'ready_apt_building_plot' ||
+                          nextKind === 'ready_commercial_plot' ||
+                          nextKind === 'ready_office_plot' ||
                           nextKind === 'claimable_port') &&
                         (!fStatus || fStatus === 'Mapped')
                       ) {
@@ -4128,6 +5118,8 @@ export function WorldMapView({
                     <option value="ready_to_claim_plot">Ready to Claim Plot (General)</option>
                     <option value="ready_house_plot">Ready to Claim House Plot</option>
                     <option value="ready_apt_building_plot">Ready to Claim Apt / Building Plot</option>
+                    <option value="ready_commercial_plot">Ready to Claim Commercial / Shop Bit</option>
+                    <option value="ready_office_plot">Ready to Claim Office / Complex Bit</option>
                     <option value="claimable_port">Claimable Port / Dock</option>
                     <option value="taken_plot">Taken Plot</option>
                     <option value="gov_land">Gov Land</option>
@@ -4141,7 +5133,7 @@ export function WorldMapView({
                     required
                     value={fName}
                     onChange={(e) => setFName(e.target.value)}
-                    placeholder="e.g. Lot A-12, Villa Plot 4, or Tower B Lot"
+                    placeholder="e.g. Lot A-12, Villa Plot 4, or MC03-001 Lot 2"
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   />
                 </div>
@@ -4168,95 +5160,79 @@ export function WorldMapView({
                 </div>
               </div>
 
-              {/* Optional Full Address System for Plots (House / Shop / Apt) */}
+              {/* Optional Full Address System for Plots (House / Shop / Bank / Commercial / Apt) */}
               <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5 text-xs">
-                <label className="inline-flex items-center gap-2 font-semibold text-slate-800 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={fPlotIncludeAddress}
-                    onChange={(e) => setFPlotIncludeAddress(e.target.checked)}
-                    className="rounded border-slate-300 text-blue-700"
-                  />
-                  <span>Full Address System (House / Shop / Apt) — Optional</span>
-                </label>
-                {fPlotIncludeAddress && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1 border-t border-slate-200">
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Address Category</label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 font-semibold text-slate-800 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={fPlotIncludeAddress}
+                      onChange={(e) => setFPlotIncludeAddress(e.target.checked)}
+                      className="rounded border-slate-300 text-blue-700"
+                    />
+                    <span>Full Address System (City → District → Street → Section → Building + Address) — Optional</span>
+                  </label>
+                  {fPlotIncludeAddress && (
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] text-slate-600">Category:</span>
                       <select
                         value={fStoreCategory}
                         onChange={(e) => setFStoreCategory(e.target.value)}
-                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                        className="px-2 py-1 text-xs bg-white border border-slate-300 rounded-md"
                       >
                         <option value="">General Plot</option>
                         <option value="House">House / Residence</option>
                         <option value="Shop">Shop / Retail Lot</option>
+                        <option value="Commercial">Commercial Sub-Lot</option>
+                        <option value="Bank">Bank / Finance Lot</option>
                         <option value="Apartment">Apartment / Multi-Unit</option>
                         <option value="Gov Office">Gov Office / Public</option>
                       </select>
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Street Address / Door #</label>
-                      <input
-                        type="text"
-                        value={fStreetAddress}
-                        onChange={(e) => setFStreetAddress(e.target.value)}
-                        placeholder="e.g. 24 Maple Lane"
-                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Road / Street Name</label>
-                      <input
-                        type="text"
-                        value={fRoadName}
-                        onChange={(e) => setFRoadName(e.target.value)}
-                        placeholder="Maple Lane"
-                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Building / Complex (Optional)</label>
-                      <input
-                        type="text"
-                        value={fBuildingOrComplex}
-                        onChange={(e) => setFBuildingOrComplex(e.target.value)}
-                        placeholder="Horizon Residences"
-                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Floor / Unit / Stack</label>
-                      <input
-                        type="text"
-                        value={fFloorOrUnit}
-                        onChange={(e) => setFFloorOrUnit(e.target.value)}
-                        placeholder="Ground Lot / Unit 2A"
-                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">Section</label>
-                        <input
-                          type="text"
-                          value={fSectionName}
-                          onChange={(e) => setFSectionName(e.target.value)}
-                          placeholder="Sec A"
-                          className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">District</label>
-                        <input
-                          type="text"
-                          value={fDistrictName}
-                          onChange={(e) => setFDistrictName(e.target.value)}
-                          placeholder="West End"
-                          className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                        />
-                      </div>
-                    </div>
+                  )}
+                </div>
+                {fPlotIncludeAddress && (
+                  <div className="pt-2 border-t border-slate-200 space-y-2.5">
+                    <CascadingLocationFields
+                      compact
+                      territories={territories}
+                      mapFeatures={mapFeatures}
+                      plots={plots}
+                      areaCode={fAreaCode}
+                      onChangeAreaCode={setFAreaCode}
+                      districtName={fDistrictName}
+                      onChangeDistrictName={setFDistrictName}
+                      roadName={fRoadName}
+                      onChangeRoadName={setFRoadName}
+                      sectionName={fSectionName}
+                      onChangeSectionName={setFSectionName}
+                      buildingName={fBuildingOrComplex}
+                      onChangeBuildingName={setFBuildingOrComplex}
+                      streetAddress={fStreetAddress}
+                      onChangeStreetAddress={setFStreetAddress}
+                      floorOrUnit={fFloorOrUnit}
+                      onChangeFloorOrUnit={setFFloorOrUnit}
+                      onSelectSectionFeature={(sec) => {
+                        if (!fAreaCode && sec.areaCode) setFAreaCode(sec.areaCode);
+                        if (!fDistrictName && sec.districtName) setFDistrictName(sec.districtName);
+                      }}
+                    />
+                    <QuickAddSubParcelHint
+                      sectionFeature={mapFeatures.find(
+                        (mf) =>
+                          mf.kind === 'section' &&
+                          mf.name.trim().toLowerCase() === fSectionName.trim().toLowerCase()
+                      )}
+                      onUseSectionBounds={(b) => {
+                        setFMinX(String(b.minX));
+                        setFMaxX(String(b.maxX));
+                        setFMinY(String(b.minY));
+                        setFMaxY(String(b.maxY));
+                        setFMinZ(String(b.minZ));
+                        setFMaxZ(String(b.maxZ));
+                        notify(`Snapped starter sub-parcel inside ${fSectionName}`, 'success');
+                      }}
+                    />
                   </div>
                 )}
               </div>
@@ -4327,7 +5303,7 @@ export function WorldMapView({
             </div>
           )}
 
-          {/* 3. STORES, AGENT SHOPS & GOV OFFICES MENU (also used for Shop Owners when !canEdit) */}
+          {/* 3. STORES, BANKS, AGENT SHOPS & GOV OFFICES MENU (also used for Shop Owners when !canEdit) */}
           {(editorMenuGroup === 'store' || !canEdit) && (
             <div className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
@@ -4336,17 +5312,21 @@ export function WorldMapView({
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">Place Type *</label>
                     <select
                       value={
-                        fKind === 'agent_shop' || fKind === 'gov_office' ? fKind : 'store'
+                        fKind === 'bank' || fKind === 'agent_shop' || fKind === 'gov_office'
+                          ? fKind
+                          : 'store'
                       }
                       onChange={(e) => {
                         const k = e.target.value as MapFeatureKind;
                         setFKind(k);
                         if (k !== 'store') setFMerchantDocId('');
-                        if (k === 'store') setFStaffDocId('');
+                        if (k !== 'agent_shop' && k !== 'gov_office') setFStaffDocId('');
+                        if (k !== 'bank') setFBranchCode('');
                       }}
                       className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                     >
                       <option value="store">Retail Store / Merchant Shop</option>
+                      <option value="bank">Bank / Civic Bank Branch (BR-)</option>
                       <option value="agent_shop">Agent Shop (Gov Agent SH-)</option>
                       <option value="gov_office">Government Office / Building (GO-)</option>
                     </select>
@@ -4354,7 +5334,9 @@ export function WorldMapView({
                 )}
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                    {fKind === 'agent_shop' && canEdit
+                    {fKind === 'bank' && canEdit
+                      ? 'Bank / Branch Name *'
+                      : fKind === 'agent_shop' && canEdit
                       ? 'Agent Shop Name *'
                       : fKind === 'gov_office' && canEdit
                       ? 'Gov Office Name *'
@@ -4366,7 +5348,9 @@ export function WorldMapView({
                     value={fName}
                     onChange={(e) => setFName(e.target.value)}
                     placeholder={
-                      fKind === 'gov_office' && canEdit
+                      fKind === 'bank' && canEdit
+                        ? 'e.g. Civic Reserve Central Vault'
+                        : fKind === 'gov_office' && canEdit
                         ? 'e.g. Central Registry D3'
                         : fKind === 'agent_shop' && canEdit
                         ? 'e.g. Apex Transit & Doc Counter'
@@ -4382,11 +5366,13 @@ export function WorldMapView({
                     value={fStoreCategory}
                     onChange={(e) => setFStoreCategory(e.target.value)}
                     placeholder={
-                      fKind === 'gov_office' && canEdit
+                      fKind === 'bank' && canEdit
+                        ? 'e.g. Exchange, Vault, ATM'
+                        : fKind === 'gov_office' && canEdit
                         ? 'e.g. Docs, Tax, Customs'
                         : fKind === 'agent_shop' && canEdit
                         ? 'e.g. Passes, Permits, Cash Desk'
-                        : 'e.g. Food, Armor, Bank'
+                        : 'e.g. Food, Armor, Trade'
                     }
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   />
@@ -4401,8 +5387,36 @@ export function WorldMapView({
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   />
                 </div>
-                {canEdit && fKind === 'agent_shop' ? (
-                  <div>
+                {canEdit && fKind === 'bank' ? (
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Linked Civic Bank Branch (BR-)</label>
+                    <select
+                      value={fBranchCode}
+                      onChange={(e) => {
+                        const code = e.target.value;
+                        setFBranchCode(code);
+                        const match = branches.find((br) => (br.branchCode || br.docId) === code);
+                        if (match) {
+                          if (!fName.trim()) setFName(match.branchName || match.docId);
+                          if (!fAreaCode.trim() && match.areaCode) setFAreaCode(match.areaCode);
+                          if (!fStoreCategory.trim()) setFStoreCategory('Civic Bank Branch');
+                        }
+                      }}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                    >
+                      <option value="">None / Standalone Bank Building</option>
+                      {branches.map((br) => {
+                        const code = br.branchCode || br.docId;
+                        return (
+                          <option key={br.id} value={code}>
+                            {code} — {br.branchName || 'Civic Bank'} ({br.areaCode || 'All'})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                ) : canEdit && fKind === 'agent_shop' ? (
+                  <div className="sm:col-span-2">
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">Linked Agent Shop (SH- ID)</label>
                     <select
                       value={fStaffDocId}
@@ -4428,7 +5442,7 @@ export function WorldMapView({
                     </select>
                   </div>
                 ) : canEdit && fKind === 'gov_office' ? (
-                  <div>
+                  <div className="sm:col-span-2">
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">Linked Gov Office (GO- ID)</label>
                     <select
                       value={fStaffDocId}
@@ -4453,7 +5467,7 @@ export function WorldMapView({
                     </select>
                   </div>
                 ) : (
-                  <div>
+                  <div className="sm:col-span-2">
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">Linked Merchant (MR- ID)</label>
                     <select
                       value={fMerchantDocId}
@@ -4469,64 +5483,49 @@ export function WorldMapView({
                     </select>
                   </div>
                 )}
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Street Address</label>
-                  <input
-                    type="text"
-                    value={fStreetAddress}
-                    onChange={(e) => setFStreetAddress(e.target.value)}
-                    placeholder="e.g. 104 Oakridge Ave"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Road / Street</label>
-                  <input
-                    type="text"
-                    value={fRoadName}
-                    onChange={(e) => setFRoadName(e.target.value)}
-                    placeholder="Oakridge Avenue"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Building / Floor / Unit</label>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <input
-                      type="text"
-                      value={fBuildingOrComplex}
-                      onChange={(e) => setFBuildingOrComplex(e.target.value)}
-                      placeholder="Complex"
-                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                    />
-                    <input
-                      type="text"
-                      value={fFloorOrUnit}
-                      onChange={(e) => setFFloorOrUnit(e.target.value)}
-                      placeholder="Suite B"
-                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Section &amp; District</label>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <input
-                      type="text"
-                      value={fSectionName}
-                      onChange={(e) => setFSectionName(e.target.value)}
-                      placeholder="Sec 1"
-                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                    />
-                    <input
-                      type="text"
-                      value={fDistrictName}
-                      onChange={(e) => setFDistrictName(e.target.value)}
-                      placeholder="North Market"
-                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                    />
-                  </div>
-                </div>
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5">
+                <CascadingLocationFields
+                  compact
+                  territories={territories}
+                  mapFeatures={mapFeatures}
+                  plots={plots}
+                  areaCode={fAreaCode}
+                  onChangeAreaCode={setFAreaCode}
+                  districtName={fDistrictName}
+                  onChangeDistrictName={setFDistrictName}
+                  roadName={fRoadName}
+                  onChangeRoadName={setFRoadName}
+                  sectionName={fSectionName}
+                  onChangeSectionName={setFSectionName}
+                  buildingName={fBuildingOrComplex}
+                  onChangeBuildingName={setFBuildingOrComplex}
+                  streetAddress={fStreetAddress}
+                  onChangeStreetAddress={setFStreetAddress}
+                  floorOrUnit={fFloorOrUnit}
+                  onChangeFloorOrUnit={setFFloorOrUnit}
+                  onSelectSectionFeature={(sec) => {
+                    if (!fAreaCode && sec.areaCode) setFAreaCode(sec.areaCode);
+                    if (!fDistrictName && sec.districtName) setFDistrictName(sec.districtName);
+                  }}
+                />
+                <QuickAddSubParcelHint
+                  sectionFeature={mapFeatures.find(
+                    (mf) =>
+                      mf.kind === 'section' &&
+                      mf.name.trim().toLowerCase() === fSectionName.trim().toLowerCase()
+                  )}
+                  onUseSectionBounds={(b) => {
+                    setFMinX(String(b.minX));
+                    setFMaxX(String(b.maxX));
+                    setFMinY(String(b.minY));
+                    setFMaxY(String(b.maxY));
+                    setFMinZ(String(b.minZ));
+                    setFMaxZ(String(b.maxZ));
+                    notify(`Snapped starter bit inside ${fSectionName}`, 'success');
+                  }}
+                />
               </div>
 
               <div className="bg-rose-50/70 border border-rose-200 rounded-lg p-3 flex flex-wrap items-end justify-between gap-3 text-xs">
@@ -4580,12 +5579,12 @@ export function WorldMapView({
             </div>
           )}
 
-          {/* 4. HOUSING & ADDRESSES MENU */}
+          {/* 4. HOUSING, OFFICE BUILDINGS & ADDRESSES MENU */}
           {canEdit && editorMenuGroup === 'housing' && (
             <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Housing / Address Type</label>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Building / Housing Type</label>
                   <select
                     value={fKind}
                     onChange={(e) => setFKind(e.target.value as MapFeatureKind)}
@@ -4593,60 +5592,68 @@ export function WorldMapView({
                   >
                     <option value="housing_area">Housing Area / Subdivision</option>
                     <option value="apartment">Apartment Building / Complex</option>
+                    <option value="office_building">Office Building / Commercial Complex</option>
                     <option value="address">Street Address Pin</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Place / Address Name *</label>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Place / Building Name *</label>
                   <input
                     type="text"
                     required
                     value={fName}
-                    onChange={(e) => setFName(e.target.value)}
-                    placeholder="e.g. Emerald Heights or 204 Pine Rd"
+                    onChange={(e) => {
+                      setFName(e.target.value);
+                      if (fKind === 'apartment' || fKind === 'office_building') {
+                        setFBuildingOrComplex(e.target.value);
+                      }
+                    }}
+                    placeholder="e.g. Emerald Heights Apts or MC03 Commerce Tower"
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   />
                 </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Building / Complex Name</label>
-                  <input
-                    type="text"
-                    value={fBuildingOrComplex}
-                    onChange={(e) => setFBuildingOrComplex(e.target.value)}
-                    placeholder="e.g. Emerald Heights Apts"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Floor / Unit #</label>
-                  <input
-                    type="text"
-                    value={fFloorOrUnit}
-                    onChange={(e) => setFFloorOrUnit(e.target.value)}
-                    placeholder="Floor 3 · Apt 3B"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Road / Street Name</label>
-                  <input
-                    type="text"
-                    value={fRoadName}
-                    onChange={(e) => setFRoadName(e.target.value)}
-                    placeholder="Oakridge Avenue"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Street Address / District</label>
-                  <input
-                    type="text"
-                    value={fStreetAddress}
-                    onChange={(e) => setFStreetAddress(e.target.value)}
-                    placeholder="104 Oakridge Ave"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                  />
-                </div>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5">
+                <CascadingLocationFields
+                  compact
+                  territories={territories}
+                  mapFeatures={mapFeatures}
+                  plots={plots}
+                  areaCode={fAreaCode}
+                  onChangeAreaCode={setFAreaCode}
+                  districtName={fDistrictName}
+                  onChangeDistrictName={setFDistrictName}
+                  roadName={fRoadName}
+                  onChangeRoadName={setFRoadName}
+                  sectionName={fSectionName}
+                  onChangeSectionName={setFSectionName}
+                  buildingName={fBuildingOrComplex}
+                  onChangeBuildingName={setFBuildingOrComplex}
+                  streetAddress={fStreetAddress}
+                  onChangeStreetAddress={setFStreetAddress}
+                  floorOrUnit={fFloorOrUnit}
+                  onChangeFloorOrUnit={setFFloorOrUnit}
+                  onSelectSectionFeature={(sec) => {
+                    if (!fAreaCode && sec.areaCode) setFAreaCode(sec.areaCode);
+                    if (!fDistrictName && sec.districtName) setFDistrictName(sec.districtName);
+                  }}
+                />
+                <QuickAddSubParcelHint
+                  sectionFeature={mapFeatures.find(
+                    (mf) =>
+                      mf.kind === 'section' &&
+                      mf.name.trim().toLowerCase() === fSectionName.trim().toLowerCase()
+                  )}
+                  onUseSectionBounds={(b) => {
+                    setFMinX(String(b.minX));
+                    setFMaxX(String(b.maxX));
+                    setFMinY(String(b.minY));
+                    setFMaxY(String(b.maxY));
+                    setFMinZ(String(b.minZ));
+                    setFMaxZ(String(b.maxZ));
+                    notify(`Snapped starter bit inside ${fSectionName}`, 'success');
+                  }}
+                />
               </div>
 
               <div className="bg-orange-50/70 border border-orange-200 rounded-lg p-3 flex flex-wrap items-end justify-between gap-3 text-xs">
@@ -4695,7 +5702,7 @@ export function WorldMapView({
           {/* 5. DISTRICTS, BORDERS & CHECKPOINTS MENU */}
           {canEdit && editorMenuGroup === 'zone' && (
             <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">Zone / Border Type</label>
                   <select
@@ -4704,7 +5711,7 @@ export function WorldMapView({
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   >
                     <option value="district">District / Area Name</option>
-                    <option value="section">Section / Sector</option>
+                    <option value="section">Section / Claimable Plot Area (e.g. MC03-001)</option>
                     <option value="city_boundary">City / Town Boundary</option>
                     <option value="border">Border / Wall</option>
                     <option value="checkpoint">Checkpoint / Toll Gate</option>
@@ -4714,24 +5721,24 @@ export function WorldMapView({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Zone / Label Name *</label>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    {fKind === 'section' ? 'Section Code / Name * (e.g. MC03-001)' : 'Zone / Label Name *'}
+                  </label>
                   <input
                     type="text"
                     required
                     value={fName}
-                    onChange={(e) => setFName(e.target.value)}
-                    placeholder="e.g. North Market District, Sector B-2"
+                    onChange={(e) => {
+                      setFName(e.target.value);
+                      if (fKind === 'section') setFSectionName(e.target.value);
+                      if (fKind === 'district') setFDistrictName(e.target.value);
+                    }}
+                    placeholder={
+                      fKind === 'section'
+                        ? 'e.g. MC03-001'
+                        : 'e.g. North Market District, Sector B-2'
+                    }
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Area / City Code</label>
-                  <input
-                    type="text"
-                    value={fAreaCode}
-                    onChange={(e) => setFAreaCode(e.target.value)}
-                    placeholder="MC-01"
-                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
                   />
                 </div>
                 <div>
@@ -4740,11 +5747,31 @@ export function WorldMapView({
                     type="text"
                     value={fStatus}
                     onChange={(e) => setFStatus(e.target.value)}
-                    placeholder="Mapped / Restricted"
+                    placeholder="Mapped / Claimable / Restricted"
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   />
                 </div>
               </div>
+              <CascadingLocationFields
+                compact
+                territories={territories}
+                mapFeatures={mapFeatures}
+                plots={plots}
+                areaCode={fAreaCode}
+                onChangeAreaCode={setFAreaCode}
+                districtName={fDistrictName}
+                onChangeDistrictName={setFDistrictName}
+                roadName={fRoadName}
+                onChangeRoadName={setFRoadName}
+                sectionName={fSectionName}
+                onChangeSectionName={setFSectionName}
+                buildingName={fBuildingOrComplex}
+                onChangeBuildingName={setFBuildingOrComplex}
+                hideStreetAddress
+                hideFloorOrUnit
+                hideBuildingName={fKind === 'district' || fKind === 'city_boundary' || fKind === 'section'}
+                hideSectionName={fKind === 'district' || fKind === 'city_boundary' || fKind === 'section'}
+              />
 
               <div className="bg-indigo-50/70 border border-indigo-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
@@ -5203,10 +6230,10 @@ export function WorldMapView({
                     {(
                       [
                         { id: 'ALL', label: 'All' },
-                        { id: 'GROUP_STORES', label: 'Shops & Offices' },
+                        { id: 'GROUP_STORES', label: 'Shops, Banks & Offices' },
                         { id: 'GROUP_DISTRICTS', label: 'Districts' },
                         { id: 'GROUP_ROADS', label: 'Roads' },
-                        { id: 'GROUP_HOUSING', label: 'Housing' },
+                        { id: 'GROUP_HOUSING', label: 'Housing & Bldgs' },
                         { id: 'GROUP_PLOTS', label: 'Plots' },
                       ] as const
                     ).map((cat) => {
@@ -5768,6 +6795,10 @@ export function WorldMapView({
                           fontSize={10 / zoom}
                           fontWeight={600}
                           fill="#78350f"
+                          stroke="#ffffff"
+                          strokeWidth={2.5 / zoom}
+                          strokeLinejoin="round"
+                          style={{ paintOrder: 'stroke' }}
                         >
                           {pl.docId}
                           {stackCount > 1 ? ` (×${stackCount}Y)` : ''}
@@ -5792,6 +6823,7 @@ export function WorldMapView({
                     mf.kind === 'district' || mf.kind === 'city_boundary' || mf.kind === 'section';
                   const isPinMarker =
                     mf.kind === 'store' ||
+                    mf.kind === 'bank' ||
                     mf.kind === 'agent_shop' ||
                     mf.kind === 'gov_office' ||
                     mf.kind === 'address' ||
@@ -5869,7 +6901,11 @@ export function WorldMapView({
                           fontWeight={700}
                           letterSpacing={1.2 / zoom}
                           fill={meta.text}
-                          opacity={0.85}
+                          stroke="#ffffff"
+                          strokeWidth={3 / zoom}
+                          strokeLinejoin="round"
+                          style={{ paintOrder: 'stroke' }}
+                          opacity={0.92}
                         >
                           {displayName.toUpperCase()}
                         </text>
@@ -5884,12 +6920,16 @@ export function WorldMapView({
                           mf.kind === 'housing_area') && (
                           <text
                             x={centroid.x}
-                            y={isPinMarker ? centroid.z - 7 / zoom : centroid.z}
+                            y={isPinMarker ? centroid.z - 8.5 / zoom : centroid.z}
                             textAnchor="middle"
                             dominantBaseline="middle"
                             fontSize={10 / zoom}
                             fontWeight={600}
                             fill={meta.text}
+                            stroke="#ffffff"
+                            strokeWidth={2.6 / zoom}
+                            strokeLinejoin="round"
+                            style={{ paintOrder: 'stroke' }}
                           >
                             {displayName.length > 24 ? `${displayName.slice(0, 22)}…` : displayName}
                           </text>
@@ -5986,13 +7026,17 @@ export function WorldMapView({
                     'highway',
                     'road',
                     'store',
+                    'bank',
                     'agent_shop',
                     'gov_office',
                     'housing_area',
                     'apartment',
+                    'office_building',
                     'ready_to_claim_plot',
                     'ready_house_plot',
                     'ready_apt_building_plot',
+                    'ready_commercial_plot',
+                    'ready_office_plot',
                     'taken_plot',
                     'gov_land',
                     'no_info',
@@ -6090,10 +7134,12 @@ export function WorldMapView({
                     </p>
                     {(selected.item.storeCategory ||
                       selected.item.merchantDocId ||
-                      selected.item.staffDocId) && (
+                      selected.item.staffDocId ||
+                      selected.item.branchCode) && (
                       <p className="font-sans text-rose-800 font-semibold">
                         {[
                           selected.item.storeCategory && `Category: ${selected.item.storeCategory}`,
+                          selected.item.branchCode && `Bank Branch ${selected.item.branchCode}`,
                           selected.item.merchantDocId && `Merchant ${selected.item.merchantDocId}`,
                           selected.item.staffDocId && `Registry ${selected.item.staffDocId}`,
                         ]
@@ -6151,6 +7197,10 @@ export function WorldMapView({
                       (selected.item.kind === 'ready_to_claim_plot' ||
                         selected.item.kind === 'ready_house_plot' ||
                         selected.item.kind === 'ready_apt_building_plot' ||
+                        selected.item.kind === 'ready_commercial_plot' ||
+                        selected.item.kind === 'ready_office_plot' ||
+                        selected.item.kind === 'office_building' ||
+                        selected.item.kind === 'bank' ||
                         selected.item.kind === 'claimable_port' ||
                         selected.item.kind === 'apartment' ||
                         selected.item.kind === 'housing_area' ||
@@ -6172,6 +7222,14 @@ export function WorldMapView({
                                   item.kind === 'apartment' ||
                                   item.storeCategory === 'Apartment'
                                 ? 'apt_building'
+                                : item.kind === 'ready_office_plot' ||
+                                  item.kind === 'office_building' ||
+                                  item.storeCategory === 'Gov Office'
+                                ? 'office'
+                                : item.kind === 'bank' || item.storeCategory === 'Bank'
+                                ? 'bank'
+                                : item.kind === 'ready_commercial_plot' || item.storeCategory === 'Commercial'
+                                ? 'commercial'
                                 : item.kind === 'claimable_port'
                                 ? 'port'
                                 : item.storeCategory === 'Shop'
@@ -6184,7 +7242,11 @@ export function WorldMapView({
                                 ? 'apartment'
                                 : inferredPlotType === 'shop'
                                 ? 'shop'
-                                : item.storeCategory === 'Gov Office'
+                                : inferredPlotType === 'bank'
+                                ? 'bank'
+                                : inferredPlotType === 'commercial'
+                                ? 'commercial'
+                                : inferredPlotType === 'office'
                                 ? 'office'
                                 : 'land';
                             onClaimAreaFromMap({
@@ -6206,7 +7268,10 @@ export function WorldMapView({
                               addressLine: item.streetAddress || item.roadName,
                               buildingName:
                                 item.buildingOrComplex ||
-                                (item.kind === 'apartment' || item.kind === 'ready_apt_building_plot'
+                                (item.kind === 'apartment' ||
+                                item.kind === 'office_building' ||
+                                item.kind === 'ready_apt_building_plot' ||
+                                item.kind === 'ready_office_plot'
                                   ? item.name
                                   : undefined),
                               stackLabel: item.floorOrUnit,
@@ -6218,29 +7283,169 @@ export function WorldMapView({
                           <span>Claim Plot Here</span>
                         </button>
                       )}
-                    {(canEdit || isOwnedStoreFeature(selected.item)) && (
-                      <>
+                  </div>
+
+                  {/* Section Plot Area Sub-Parcel Claims (e.g., MC03-001 pieces claimable by Shop / Bank / Agent / Office Builder) */}
+                  {selected.item.kind === 'section' && (() => {
+                    const sec = selected.item;
+                    const secKey = sec.name.trim().toLowerCase();
+                    const secW = Math.abs(sec.maxX - sec.minX) + 1;
+                    const secL = Math.abs(sec.maxZ - sec.minZ) + 1;
+                    const overlapsSection = (box: { minX: number; maxX: number; minZ: number; maxZ: number }) =>
+                      Math.min(box.minX, box.maxX) <= Math.max(sec.minX, sec.maxX) &&
+                      Math.max(box.minX, box.maxX) >= Math.min(sec.minX, sec.maxX) &&
+                      Math.min(box.minZ, box.maxZ) <= Math.max(sec.minZ, sec.maxZ) &&
+                      Math.max(box.minZ, box.maxZ) >= Math.min(sec.minZ, sec.maxZ);
+                    const claimedPlotsInSection = plots.filter(
+                      (p) => (p.sectionName || '').trim().toLowerCase() === secKey || overlapsSection(p)
+                    );
+                    const mappedInsideSection = mapFeatures.filter(
+                      (f) =>
+                        f.id !== sec.id &&
+                        ((f.sectionName || '').trim().toLowerCase() === secKey ||
+                          (overlapsSection(f) &&
+                            (f.kind === 'store' ||
+                              f.kind === 'bank' ||
+                              f.kind === 'agent_shop' ||
+                              f.kind === 'gov_office' ||
+                              f.kind === 'office_building' ||
+                              f.kind === 'apartment' ||
+                              f.kind === 'ready_commercial_plot' ||
+                              f.kind === 'ready_office_plot')))
+                    );
+
+                    const launchSubParcelClaim = (
+                      roleLabel: string,
+                      plotType: PlotType,
+                      addressCategory: PlotAddressCategory
+                    ) => {
+                      if (!onClaimAreaFromMap) return;
+                      const subMaxX = Math.min(sec.maxX, sec.minX + Math.min(9, secW - 1));
+                      const subMaxZ = Math.min(sec.maxZ, sec.minZ + Math.min(9, secL - 1));
+                      onClaimAreaFromMap({
+                        name: `${sec.name} — ${roleLabel} Lot`,
+                        areaCode: sec.areaCode || 'MC-01',
+                        plotType,
+                        addressCategory,
+                        minX: sec.minX,
+                        maxX: subMaxX,
+                        yLevel: sec.minY,
+                        maxYLevel: sec.maxY,
+                        minZ: sec.minZ,
+                        maxZ: subMaxZ,
+                        districtName: sec.districtName,
+                        sectionName: sec.name,
+                        roadName: sec.roadName,
+                      });
+                    };
+
+                    return (
+                      <div className="border-t border-slate-200 pt-3 space-y-2.5">
+                        <div>
+                          <p className="text-xs font-bold text-cyan-950 flex items-center gap-1.5">
+                            <Layers className="w-3.5 h-3.5 text-cyan-700" />
+                            <span>Section {sec.name} · Claim Commercial / Office Bits</span>
+                          </p>
+                          <p className="text-[11px] text-slate-600 mt-0.5">
+                            {secW}×{secL} blocks · {claimedPlotsInSection.length} claimed plot(s) · {mappedInsideSection.length} commercial/office feature(s)
+                          </p>
+                        </div>
+
+                        {onClaimAreaFromMap && (
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => launchSubParcelClaim('Shop Owner', 'shop', 'shop')}
+                              className="px-2 py-1.5 text-[11px] font-semibold text-rose-900 bg-rose-50 border border-rose-200 rounded hover:bg-rose-100 cursor-pointer text-left"
+                            >
+                              + Claim Shop Bit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => launchSubParcelClaim('Bank Branch', 'bank', 'bank')}
+                              className="px-2 py-1.5 text-[11px] font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 cursor-pointer text-left"
+                            >
+                              + Claim Bank Bit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => launchSubParcelClaim('Agent Shop', 'agent', 'commercial')}
+                              className="px-2 py-1.5 text-[11px] font-semibold text-fuchsia-900 bg-fuchsia-50 border border-fuchsia-200 rounded hover:bg-fuchsia-100 cursor-pointer text-left"
+                            >
+                              + Claim Agent Bit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => launchSubParcelClaim('Office / Complex', 'office', 'office')}
+                              className="px-2 py-1.5 text-[11px] font-semibold text-sky-900 bg-sky-50 border border-sky-200 rounded hover:bg-sky-100 cursor-pointer text-left"
+                            >
+                              + Claim Office / Complex
+                            </button>
+                          </div>
+                        )}
+
+                        {(claimedPlotsInSection.length > 0 || mappedInsideSection.length > 0) && (
+                          <div className="space-y-1 max-h-40 overflow-y-auto">
+                            {claimedPlotsInSection.map((pl) => (
+                              <button
+                                key={`sec_pl_${pl.id}`}
+                                type="button"
+                                onClick={() => {
+                                  setSelected({ source: 'plot', item: pl });
+                                  focusBox(pl.minX, pl.maxX, pl.minZ, pl.maxZ);
+                                }}
+                                className="w-full text-left px-2 py-1 rounded border border-amber-200 bg-amber-50/70 hover:bg-amber-100 text-[11px] flex items-center justify-between gap-2 cursor-pointer"
+                              >
+                                <span className="truncate font-medium text-slate-900">{pl.name}</span>
+                                <span className="font-mono text-[10px] text-amber-900 shrink-0">
+                                  {(pl.plotType || 'plot').toUpperCase()}
+                                </span>
+                              </button>
+                            ))}
+                            {mappedInsideSection.map((mf) => (
+                              <button
+                                key={`sec_mf_${mf.id}`}
+                                type="button"
+                                onClick={() => {
+                                  setSelected({ source: 'feature', item: mf });
+                                  focusBox(mf.minX, mf.maxX, mf.minZ, mf.maxZ);
+                                }}
+                                className="w-full text-left px-2 py-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] flex items-center justify-between gap-2 cursor-pointer"
+                              >
+                                <span className="truncate font-medium text-slate-900">{mf.name}</span>
+                                <span className="font-mono text-[10px] text-slate-600 shrink-0">
+                                  {MAP_KIND_META[mf.kind].shortLabel}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {(canEdit || isOwnedStoreFeature(selected.item)) && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => openEditFeatureForm(selected.item)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>{!canEdit ? 'Edit Store Info & Location' : 'Edit'}</span>
+                      </button>
+                      {canEdit && (
                         <button
                           type="button"
-                          onClick={() => openEditFeatureForm(selected.item)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
+                          onClick={() => void handleDeleteFeature(selected.item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 cursor-pointer"
                         >
-                          <Pencil className="w-3.5 h-3.5" />
-                          <span>{!canEdit ? 'Edit Store Info & Location' : 'Edit'}</span>
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
                         </button>
-                        {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteFeature(selected.item)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Delete</span>
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
+                      )}
+                    </div>
+                  )}
                 </>
               ) : (
                 <>
@@ -6258,13 +7463,21 @@ export function WorldMapView({
                               ? 'Apt / Building Plot'
                               : selected.item.plotType === 'shop'
                               ? 'Shop Plot'
+                              : selected.item.plotType === 'bank'
+                              ? 'Bank Plot'
+                              : selected.item.plotType === 'agent'
+                              ? 'Agent Plot'
+                              : selected.item.plotType === 'office'
+                              ? 'Office / Complex Plot'
+                              : selected.item.plotType === 'commercial'
+                              ? 'Commercial Bit'
                               : 'Port / Dock'}
                           </span>
                         )}
                         {selected.item.addressCategory && selected.item.addressCategory !== 'land' && (
                           <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-semibold rounded border bg-rose-50 text-rose-900 border-rose-200">
                             {selected.item.addressCategory === 'office'
-                              ? 'Gov Office Addr'
+                              ? 'Gov / Office Addr'
                               : selected.item.addressCategory.toUpperCase()}
                           </span>
                         )}
@@ -6366,19 +7579,76 @@ export function WorldMapView({
             </div>
           )}
 
-          {/* Uploaded Chunk Screenshot Overlay Layers (Editors Only) */}
-          {canEdit && overlays.length > 0 && (
+          {/* Uploaded Chunk Screenshot Overlay Layers & Cross-Device Transfer (Editors Only) */}
+          {canEdit && (
             <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
-              <p className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                <Layers className="w-4 h-4 text-emerald-700" />
-                <span>Layered Chunk Map Images ({overlays.length})</span>
-              </p>
-              <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
-                {overlays.length > 60 && (
-                  <p className="text-[10px] font-mono text-slate-500 px-1">
-                    Showing newest 60 of {overlays.length} chunk tiles (all {overlays.length} are rendered on map).
-                  </p>
-                )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                  <Layers className="w-4 h-4 text-emerald-700" />
+                  <span>Layered Chunk Map Images ({overlays.length})</span>
+                </p>
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={chunkShareBusy || overlays.length === 0}
+                    onClick={() => void handleExportChunkPhotosZip()}
+                    title="Export chunk photos bundle (.zip)"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold text-slate-800 bg-slate-50 border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3 text-blue-700" />
+                    <span>.zip</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={chunkShareBusy || overlays.length === 0}
+                    onClick={handleExportChunkPhotosJson}
+                    title="Export chunk photos bundle (.json)"
+                    className="px-2 py-1 text-[10px] font-semibold text-slate-800 bg-slate-50 border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    .json
+                  </button>
+                  <button
+                    type="button"
+                    disabled={chunkShareBusy || overlays.length === 0}
+                    onClick={() => void handleShareChunkPhotos()}
+                    title="Share chunk photos file to another device"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold text-emerald-900 bg-emerald-50 border border-emerald-300 rounded hover:bg-emerald-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Share2 className="w-3 h-3" />
+                    <span>Share</span>
+                  </button>
+                  <label
+                    title="Import chunk photos bundle from another device"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded cursor-pointer"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>Import</span>
+                    <input
+                      type="file"
+                      accept=".zip,.json,.civicchunks.zip,.civicchunks.json,application/zip,application/json"
+                      disabled={chunkShareBusy}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        e.target.value = '';
+                        void handleImportChunkPhotosFile(f);
+                      }}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+              </div>
+              {overlays.length === 0 && (
+                <p className="text-[11px] text-slate-500">
+                  No chunk photos stored on this device yet. Upload screenshots in Chunk Photos or import a shared <span className="font-mono">.zip</span> / <span className="font-mono">.json</span> bundle.
+                </p>
+              )}
+              {overlays.length > 0 && (
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                  {overlays.length > 60 && (
+                    <p className="text-[10px] font-mono text-slate-500 px-1">
+                      Showing newest 60 of {overlays.length} chunk tiles (all {overlays.length} are rendered on map).
+                    </p>
+                  )}
                 {overlays.slice(0, 60).map((ov) => (
                   <div
                     key={ov.id}
@@ -6450,7 +7720,8 @@ export function WorldMapView({
                     </div>
                   </div>
                 ))}
-              </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -6470,7 +7741,7 @@ export function WorldMapView({
               {(
                 [
                   { id: 'all', label: 'All' },
-                  { id: 'stores', label: 'Shops & Offices' },
+                  { id: 'stores', label: 'Shops, Banks & Offices' },
                   { id: 'districts', label: 'Districts & Areas' },
                   { id: 'roads', label: 'Roads' },
                   { id: 'housing', label: 'Housing & Plots' },
@@ -6497,6 +7768,7 @@ export function WorldMapView({
                   if (directoryTab === 'stores')
                     return (
                       mf.kind === 'store' ||
+                      mf.kind === 'bank' ||
                       mf.kind === 'agent_shop' ||
                       mf.kind === 'gov_office'
                     );
@@ -6512,9 +7784,12 @@ export function WorldMapView({
                     return (
                       mf.kind === 'housing_area' ||
                       mf.kind === 'apartment' ||
+                      mf.kind === 'office_building' ||
                       mf.kind === 'address' ||
                       mf.kind === 'ready_house_plot' ||
-                      mf.kind === 'ready_apt_building_plot'
+                      mf.kind === 'ready_apt_building_plot' ||
+                      mf.kind === 'ready_commercial_plot' ||
+                      mf.kind === 'ready_office_plot'
                     );
                   return true;
                 })
@@ -6715,6 +7990,59 @@ export function WorldMapView({
                     </div>
                   ))}
 
+              {(directoryTab === 'stores' || directoryTab === 'all') &&
+                branches
+                  .filter((br) => {
+                    const bCode = br.branchCode || br.docId;
+                    return !mapFeatures.some(
+                      (mf) => mf.kind === 'bank' && mf.branchCode === bCode
+                    );
+                  })
+                  .filter((br) => {
+                    const q = searchQuery.trim().toLowerCase();
+                    if (!q) return directoryTab === 'stores';
+                    return `${br.branchName || ''} ${br.branchCode || ''} ${br.docId} ${br.areaCode || ''}`
+                      .toLowerCase()
+                      .includes(q);
+                  })
+                  .map((br) => {
+                    const bCode = br.branchCode || br.docId;
+                    return (
+                      <div
+                        key={br.id}
+                        className="px-2.5 py-2 rounded-lg border border-dashed border-emerald-300 bg-emerald-50/40 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-900 truncate flex items-center gap-1.5">
+                            <Landmark className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                            <span className="truncate">{br.branchName || bCode}</span>
+                          </p>
+                          <p className="text-[10px] font-mono text-slate-500 truncate">
+                            {bCode} · Civic Bank Branch · {br.areaCode || 'Registry'}
+                          </p>
+                        </div>
+                        {canEdit ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openNewFeatureForm('bank', {
+                                name: br.branchName || bCode,
+                                areaCode: br.areaCode || 'MC-01',
+                                storeCategory: 'Civic Bank Branch',
+                                branchCode: bCode,
+                              })
+                            }
+                            className="px-2 py-1 text-[10px] font-semibold text-emerald-900 bg-white border border-emerald-300 rounded hover:bg-emerald-50 cursor-pointer shrink-0"
+                          >
+                            Pin Bank on Map
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-slate-400 shrink-0">Unpinned</span>
+                        )}
+                      </div>
+                    );
+                  })}
+
               {(directoryTab === 'all' || directoryTab === 'housing') &&
                 filteredPlots.map((pl) => {
                   const stackTotal = stackedPlotPeersMap.get(pl.id)?.length ?? 1;
@@ -6759,6 +8087,14 @@ export function WorldMapView({
                           ? stackTotal > 1
                             ? `Apt ×${stackTotal}`
                             : 'Apt Plot'
+                          : pl.plotType === 'bank'
+                          ? 'Bank Plot'
+                          : pl.plotType === 'agent'
+                          ? 'Agent Plot'
+                          : pl.plotType === 'office'
+                          ? 'Office Plot'
+                          : pl.plotType === 'commercial'
+                          ? 'Commercial'
                           : stackTotal > 1
                           ? `Plot ×${stackTotal}`
                           : 'Plot'}

@@ -201,8 +201,8 @@ service cloud.firestore {
         && data.citizenDocId is string && data.citizenDocId.size() >= 3 && data.citizenDocId.size() <= 40
         && data.areaCode is string && data.areaCode.size() >= 1 && data.areaCode.size() <= 40
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
-        && (!('plotType' in data) || (data.plotType is string && data.plotType in ['general', 'house', 'apt_building', 'shop', 'port']))
-        && (!('addressCategory' in data) || (data.addressCategory is string && data.addressCategory in ['house', 'shop', 'apartment', 'office', 'land']))
+        && (!('plotType' in data) || (data.plotType is string && data.plotType in ['general', 'house', 'apt_building', 'shop', 'bank', 'agent', 'office', 'commercial', 'port']))
+        && (!('addressCategory' in data) || (data.addressCategory is string && data.addressCategory in ['house', 'shop', 'bank', 'apartment', 'office', 'commercial', 'land']))
         && isValidOptionalString(data, 'districtName', 80)
         && isValidOptionalString(data, 'sectionName', 80)
         && isValidOptionalString(data, 'roadName', 100)
@@ -228,7 +228,7 @@ service cloud.firestore {
       return data.keys().hasAll(['docId', 'kind', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'docId', 'kind', 'name', 'areaCode', 'districtName', 'sectionName', 'roadName',
-          'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId', 'staffDocId',
+          'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId', 'staffDocId', 'branchCode',
           'status', 'ownerCitizenDocId', 'claimPriceIon',
           'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
           'points', 'notes', 'colorHint', 'madeByMark', 'approvedByMark',
@@ -236,10 +236,10 @@ service cloud.firestore {
         ])
         && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
         && data.kind in [
-          'highway', 'road', 'district', 'section', 'store', 'agent_shop', 'gov_office',
-          'housing_area', 'apartment', 'address',
+          'highway', 'road', 'district', 'section', 'store', 'bank', 'agent_shop', 'gov_office',
+          'housing_area', 'apartment', 'office_building', 'address',
           'no_info', 'non_render', 'under_render',
-          'ready_to_claim_plot', 'ready_house_plot', 'ready_apt_building_plot', 'claimable_port',
+          'ready_to_claim_plot', 'ready_house_plot', 'ready_apt_building_plot', 'ready_commercial_plot', 'ready_office_plot', 'claimable_port',
           'taken_plot', 'gov_land', 'private_land', 'border', 'checkpoint',
           'city_boundary', 'landmark', 'building'
         ]
@@ -255,6 +255,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'pinCode', 24)
         && isValidOptionalString(data, 'merchantDocId', 40)
         && isValidOptionalString(data, 'staffDocId', 40)
+        && isValidOptionalString(data, 'branchCode', 40)
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'ownerCitizenDocId', 40)
         && isValidOptionalNonNegNumber(data, 'claimPriceIon')
@@ -1214,7 +1215,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'kind', 'name', 'areaCode', 'districtName', 'sectionName', 'roadName',
-            'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId', 'staffDocId',
+            'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId', 'staffDocId', 'branchCode',
             'status', 'ownerCitizenDocId', 'claimPriceIon',
             'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
             'points', 'notes', 'colorHint', 'approvedByMark', 'createdAt', 'updatedAt'

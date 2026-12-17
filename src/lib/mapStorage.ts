@@ -323,3 +323,27 @@ export async function deleteMapOverlay(id: string): Promise<void> {
     tx.onerror = () => reject(tx.error);
   });
 }
+
+export async function saveMapOverlaysBatch(overlays: MapOverlayImage[]): Promise<void> {
+  if (overlays.length === 0) return;
+  const db = await openMapDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    for (const ov of overlays) {
+      store.put(ov);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function clearAllMapOverlays(): Promise<void> {
+  const db = await openMapDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}

@@ -1593,30 +1593,44 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'Incorrect Admin Lock Passcode.' };
       }
 
-      const firstOfficial = staff.find(
-        (s) => s.kind === 'worker' && s.rank === 'Official Gov' && s.active
-      );
       const adminRole = roles.find((r) => r.id === 'role_official_gov') || DEFAULT_ROLES[0];
-      const sess: OperatorSession = firstOfficial
-        ? buildWorkerSession(firstOfficial)
-        : {
-            type: 'worker',
-            staffId: 'bootstrap_admin',
-            officialMark: 'MC-01-GOV-D3-001',
-            username: user?.displayName?.replace(/\s+/g, '') || 'ServerAdmin',
-            displayName: user?.displayName || 'Federal Registry Admin',
-            rank: 'Official Gov',
-            roleId: adminRole.id,
-            roleName: adminRole.name,
-            allowedTools: adminRole.allowedTools,
-            allowedCheckpointCodes: [],
-            allowedLaneCodes: [],
-            canApproveGovWorker: true,
-            canApproveOfficialGov: true,
-            canDeleteOrTransfer: true,
-            instantApproval: true,
-            handlesIntercity: true,
-          };
+      const allAdminTools = Array.from(
+        new Set<ToolPermission>([
+          ...adminRole.allowedTools,
+          'overview',
+          'doc_search',
+          'vip_lane',
+          'routes',
+          'citizens',
+          'plots',
+          'transit',
+          'passes',
+          'approvals',
+          'staff_roles',
+          'shops',
+          'bank',
+          'taxes',
+          'settings',
+        ])
+      );
+      const sess: OperatorSession = {
+        type: 'worker',
+        staffId: 'admin_panel',
+        officialMark: 'Admin',
+        username: 'Admin',
+        displayName: user?.displayName ? `${user.displayName} (Admin)` : 'Admin',
+        rank: 'Official Gov',
+        roleId: adminRole.id,
+        roleName: 'Admin',
+        allowedTools: allAdminTools,
+        allowedCheckpointCodes: [],
+        allowedLaneCodes: [],
+        canApproveGovWorker: true,
+        canApproveOfficialGov: true,
+        canDeleteOrTransfer: true,
+        instantApproval: true,
+        handlesIntercity: true,
+      };
       setRawOperatorSession(sess);
       setActiveCitizenId(null);
       try {
@@ -1628,22 +1642,22 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       if (getCurrentAppMode() === 'hub') {
         maybePromptAfterSignIn(
           {
-            id: `worker_${sess.officialMark}`,
+            id: 'worker_Admin',
             kind: 'worker',
-            targetId: sess.staffId || 'bootstrap_admin',
-            docId: sess.officialMark,
+            targetId: 'admin_panel',
+            docId: 'Admin',
             displayName: sess.displayName,
-            subtitle: `${sess.officialMark} · ${sess.roleName}`,
+            subtitle: 'Admin · Admin Panel',
             googleQuickResign: false,
           },
           'worker',
           true
         );
       }
-      notify(`Admin Panel unlocked — ${sess.officialMark}`, 'success');
+      notify('Admin Panel unlocked — all actions stamped as Admin', 'success');
       return { ok: true };
     },
-    [registry?.adminPasscodeHash, staff, roles, buildWorkerSession, user, notify, maybePromptAfterSignIn]
+    [registry?.adminPasscodeHash, roles, user, notify, maybePromptAfterSignIn]
   );
 
   const signInWithQuickResign = useCallback(
@@ -1704,6 +1718,70 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (account.kind === 'worker') {
+        if (
+          account.targetId === 'admin_panel' ||
+          account.targetId === 'bootstrap_admin' ||
+          account.docId === 'Admin'
+        ) {
+          if (!isRegistryOwner) {
+            return { ok: false, error: 'Use Admin Panel Unlock to re-verify your passcode.' };
+          }
+          const adminRole = roles.find((r) => r.id === 'role_official_gov') || DEFAULT_ROLES[0];
+          const adminSess: OperatorSession = {
+            type: 'worker',
+            staffId: 'admin_panel',
+            officialMark: 'Admin',
+            username: 'Admin',
+            displayName: user?.displayName ? `${user.displayName} (Admin)` : 'Admin',
+            rank: 'Official Gov',
+            roleId: adminRole.id,
+            roleName: 'Admin',
+            allowedTools: Array.from(
+              new Set<ToolPermission>([
+                ...adminRole.allowedTools,
+                'overview',
+                'doc_search',
+                'vip_lane',
+                'routes',
+                'citizens',
+                'plots',
+                'transit',
+                'passes',
+                'approvals',
+                'staff_roles',
+                'shops',
+                'bank',
+                'taxes',
+                'settings',
+              ])
+            ),
+            allowedCheckpointCodes: [],
+            allowedLaneCodes: [],
+            canApproveGovWorker: true,
+            canApproveOfficialGov: true,
+            canDeleteOrTransfer: true,
+            instantApproval: true,
+            handlesIntercity: true,
+          };
+          setRawOperatorSession(adminSess);
+          setActiveCitizenId(null);
+          try {
+            localStorage.setItem('civic_operator_session', JSON.stringify(adminSess));
+            localStorage.removeItem('civic_active_cz_id');
+          } catch {
+            // ignore
+          }
+          if (getCurrentAppMode() === 'hub') {
+            setPostSignInPrompt({
+              account,
+              askSave: false,
+              askAppChooser: true,
+              defaultApp: 'worker',
+            });
+          }
+          notify('Quick Re-Signed as Admin', 'success');
+          return { ok: true };
+        }
         const worker = staff.find(
           (s) =>
             s.kind === 'worker' &&
@@ -1787,7 +1865,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
       return { ok: false, error: 'Saved Agent Seller profile is inactive or removed.' };
     },
-    [citizens, staff, roles, buildWorkerSession, signInWithGoogle, notify]
+    [citizens, staff, roles, buildWorkerSession, signInWithGoogle, isRegistryOwner, user, notify]
   );
 
   const changeOwnOperatorPin = useCallback(
@@ -1876,6 +1954,49 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const operatorSession = useMemo<OperatorSession | null>(() => {
     if (!rawOperatorSession) return null;
     if (rawOperatorSession.type === 'worker') {
+      if (
+        rawOperatorSession.staffId === 'admin_panel' ||
+        rawOperatorSession.staffId === 'bootstrap_admin' ||
+        rawOperatorSession.officialMark === 'Admin'
+      ) {
+        const adminRole = roles.find((r) => r.id === 'role_official_gov') || DEFAULT_ROLES[0];
+        return {
+          ...rawOperatorSession,
+          staffId: 'admin_panel',
+          officialMark: 'Admin',
+          username: 'Admin',
+          displayName: user?.displayName ? `${user.displayName} (Admin)` : 'Admin',
+          rank: 'Official Gov',
+          roleId: adminRole.id,
+          roleName: 'Admin',
+          allowedTools: Array.from(
+            new Set<ToolPermission>([
+              ...adminRole.allowedTools,
+              'overview',
+              'doc_search',
+              'vip_lane',
+              'routes',
+              'citizens',
+              'plots',
+              'transit',
+              'passes',
+              'approvals',
+              'staff_roles',
+              'shops',
+              'bank',
+              'taxes',
+              'settings',
+            ])
+          ),
+          allowedCheckpointCodes: [],
+          allowedLaneCodes: [],
+          canApproveGovWorker: true,
+          canApproveOfficialGov: true,
+          canDeleteOrTransfer: true,
+          instantApproval: true,
+          handlesIntercity: true,
+        };
+      }
       const worker = staff.find(
         (s) =>
           s.kind === 'worker' &&
@@ -1885,7 +2006,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       if (worker) {
         return buildWorkerSession(worker);
       }
-      // Fallback for bootstrap admin or pre-load session
+      // Fallback for pre-load session
       const adminRole = roles.find((r) => r.id === 'role_official_gov') || DEFAULT_ROLES[0];
       return {
         ...rawOperatorSession,

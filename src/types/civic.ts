@@ -160,8 +160,25 @@ export interface PlotBlock {
   rateIon: number;
 }
 
-export type PlotType = 'general' | 'house' | 'apt_building' | 'shop' | 'port';
-export type PlotAddressCategory = 'house' | 'shop' | 'apartment' | 'office' | 'land';
+export type PlotType =
+  | 'general'
+  | 'house'
+  | 'apt_building'
+  | 'shop'
+  | 'bank'
+  | 'agent'
+  | 'office'
+  | 'commercial'
+  | 'port';
+
+export type PlotAddressCategory =
+  | 'house'
+  | 'shop'
+  | 'bank'
+  | 'apartment'
+  | 'office'
+  | 'commercial'
+  | 'land';
 
 export interface Plot {
   id: string;
@@ -199,10 +216,12 @@ export type MapFeatureKind =
   | 'district'
   | 'section'
   | 'store'
+  | 'bank'
   | 'agent_shop'
   | 'gov_office'
   | 'housing_area'
   | 'apartment'
+  | 'office_building'
   | 'address'
   | 'no_info'
   | 'non_render'
@@ -210,6 +229,8 @@ export type MapFeatureKind =
   | 'ready_to_claim_plot'
   | 'ready_house_plot'
   | 'ready_apt_building_plot'
+  | 'ready_commercial_plot'
+  | 'ready_office_plot'
   | 'claimable_port'
   | 'taken_plot'
   | 'gov_land'
@@ -242,6 +263,7 @@ export interface MapFeature {
   pinCode?: string; // Auto chunk-derived Postal PIN Code (e.g. '500500')
   merchantDocId?: string;
   staffDocId?: string;
+  branchCode?: string; // Linked Bank Branch docId/branchCode (e.g., BR-xxxx or BR-MC01-MAIN)
   status?: string;
   ownerCitizenDocId?: string;
   claimPriceIon?: number;
