@@ -37,6 +37,7 @@ import {
   saveMapOverlay,
 } from '../lib/mapStorage';
 import { MapFeature, MapFeatureKind, MapPoint3D, Plot } from '../types/civic';
+import { McworldParseResult, parseMcworldOrZipFile } from '../lib/mcworldParser';
 
 interface KindMeta {
   kind: MapFeatureKind;
@@ -253,12 +254,38 @@ type SelectedItem =
   | { source: 'plot'; item: Plot }
   | null;
 
-export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
+export interface MapClaimSeed {
+  name: string;
+  areaCode: string;
+  minX: number;
+  maxX: number;
+  yLevel: number;
+  minZ: number;
+  maxZ: number;
+  defaultRateIon?: number;
+}
+
+export interface WorldMapViewProps {
+  canEdit?: boolean;
+  embedded?: boolean;
+  selectedPlotId?: string | null;
+  onSelectPlot?: (plot: Plot) => void;
+  onClaimAreaFromMap?: (seed: MapClaimSeed) => void;
+}
+
+export function WorldMapView({
+  canEdit = false,
+  embedded = false,
+  selectedPlotId,
+  onSelectPlot,
+  onClaimAreaFromMap,
+}: WorldMapViewProps) {
   const { mapFeatures, plots, territories, highways, upsertDoc, removeDoc, operatorSession, notify } =
     useCivic();
 
   const [overlays, setOverlays] = useState<MapOverlayImage[]>([]);
   const [selected, setSelected] = useState<SelectedItem>(null);
+  const [mcworldPreviewMeta, setMcworldPreviewMeta] = useState<McworldParseResult | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<MapFeatureKind | 'ALL'>('ALL');
   const [showFeaturesLayer, setShowFeaturesLayer] = useState(true);
@@ -422,6 +449,14 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
     // Auto-fit once on initial data load if empty center
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapFeatures.length > 0 || plots.length > 0 || overlays.length > 0]);
+
+  useEffect(() => {
+    if (!selectedPlotId) return;
+    const pl = plots.find((p) => p.id === selectedPlotId);
+    if (pl) {
+      setSelected({ source: 'plot', item: pl });
+    }
+  }, [selectedPlotId, plots]);
 
   const cameraPlan = useMemo(
     () =>
@@ -689,9 +724,28 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
     if (!files || files.length === 0) return;
     const imported: Omit<MapFeature, 'id'>[] = [];
     const summaryNotes: string[] = [];
+    let latestMcworldMeta: McworldParseResult | null = null;
+    const validKindSet = new Set(Object.keys(MAP_KIND_META));
+    const opMark = operatorSession?.officialMark || 'WORLDFILE-IMPORT';
 
     for (const file of Array.from(files)) {
       const lower = file.name.toLowerCase();
+
+      // Bedrock .mcworld or compressed .zip world backup
+      if (lower.endsWith('.mcworld') || lower.endsWith('.zip')) {
+        try {
+          const parsedWorld = await parseMcworldOrZipFile(file, opMark, validKindSet);
+          latestMcworldMeta = parsedWorld;
+          imported.push(...parsedWorld.features);
+          summaryNotes.push(parsedWorld.summaryLines.join(' · '));
+        } catch (err) {
+          summaryNotes.push(
+            `${file.name}: could not unpack archive (${err instanceof Error ? err.message : 'invalid archive'})`
+          );
+        }
+        continue;
+      }
+
       // Minecraft Anvil region file: r.<rx>.<rz>.mca
       const mcaMatch = lower.match(/^r\.(-?\d+)\.(-?\d+)\.mca$/);
       if (mcaMatch) {
@@ -725,8 +779,8 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
           minZ,
           maxZ,
           notes: `Imported from ${file.name} (${populatedChunks} generated chunks)`,
-          madeByMark: operatorSession?.officialMark || 'WORLDFILE-IMPORT',
-          approvedByMark: operatorSession?.officialMark || 'WORLDFILE-IMPORT',
+          madeByMark: opMark,
+          approvedByMark: opMark,
         });
         summaryNotes.push(`${file.name}: ${populatedChunks} generated chunks mapped to (${minX},${minZ})..(${maxX},${maxZ})`);
         continue;
@@ -779,8 +833,8 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
               minZ: Math.min(z1, z2),
               maxZ: Math.max(z1, z2),
               notes: typeof obj.notes === 'string' ? obj.notes.slice(0, 320) : `Imported from ${file.name}`,
-              madeByMark: operatorSession?.officialMark || 'WORLDFILE-IMPORT',
-              approvedByMark: operatorSession?.officialMark || 'WORLDFILE-IMPORT',
+              madeByMark: opMark,
+              approvedByMark: opMark,
             });
             addedFromJson++;
           }
@@ -809,8 +863,8 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
             status: 'Imported',
             ...parsedBox,
             notes: `Imported from ${file.name}`,
-            madeByMark: operatorSession?.officialMark || 'WORLDFILE-IMPORT',
-            approvedByMark: operatorSession?.officialMark || 'WORLDFILE-IMPORT',
+            madeByMark: opMark,
+            approvedByMark: opMark,
           });
           parsedRows++;
         }
@@ -819,10 +873,11 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
       }
 
       summaryNotes.push(
-        `${file.name}: binary archive detected — use .mca region files, WorldGuard/JSON exports, TXT/CSV coordinate lists, or Overhead Screenshot Capture for exact block detail.`
+        `${file.name}: unsupported format — use .mcworld, .zip, .mca regions, JSON zone exports, or TXT/CSV lists.`
       );
     }
 
+    setMcworldPreviewMeta(latestMcworldMeta);
     setWorldfileImportPreview(imported);
     setWorldfileSummary(summaryNotes.join(' · '));
   };
@@ -844,6 +899,7 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
       notify(`Saved ${worldfileImportPreview.length} map zones to Firebase`, 'success');
       setWorldfileImportPreview([]);
       setWorldfileSummary('');
+      setMcworldPreviewMeta(null);
       setShowUploadPanel('none');
       fitAllBounds();
     } finally {
@@ -889,15 +945,22 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
       {/* Top Toolbar */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-lg font-bold text-slate-900 flex items-center gap-2">
-              <MapIcon className="w-5 h-5 text-blue-700" />
-              <span>Federal Civic Atlas &amp; World Coordinate Map</span>
-            </h2>
-            <p className="text-xs text-slate-600 mt-0.5">
-              Real-time coordinate map of Highways, Roads, Claimable &amp; Taken Plots, Ports, Government/Private Land, Borders, Checkpoints, and uploaded overhead captures.
-            </p>
-          </div>
+          {!embedded ? (
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900 flex items-center gap-2">
+                <MapIcon className="w-5 h-5 text-blue-700" />
+                <span>Federal Civic Atlas &amp; World Coordinate Map</span>
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Real-time coordinate map of Highways, Roads, Claimable &amp; Taken Plots, Ports, Government/Private Land, Borders, Checkpoints, and uploaded overhead captures.
+              </p>
+            </div>
+          ) : (
+            <div className="text-xs font-semibold text-slate-800 flex items-center gap-2">
+              <MapIcon className="w-4 h-4 text-blue-700" />
+              <span>Interactive World Map Layer</span>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -917,7 +980,7 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Import Worldfile / JSON</span>
+              <span>Import .mcworld / .mca / JSON</span>
             </button>
             {canEdit && (
               <button
@@ -1157,17 +1220,17 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
         </div>
       )}
 
-      {/* Upload Worldfile / Region Data Panel */}
+      {/* Upload Worldfile / .mcworld Panel */}
       {showUploadPanel === 'worldfile' && (
         <div className="bg-white border border-slate-300 rounded-xl p-5 space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                 <FileCode2 className="w-4 h-4 text-slate-800" />
-                <span>Import Worldfile Regions (.mca), JSON Exports, or Coordinate Lists</span>
+                <span>Import .mcworld Packages, .mca Regions, JSON Exports, or Coordinate Lists</span>
               </h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                Drop Minecraft Anvil region files (<span className="font-mono">r.0.0.mca</span>, <span className="font-mono">r.-1.0.mca</span>), WorldGuard/JSON zone exports, or CSV/TXT coordinate lines like <span className="font-mono">M25 Highway | highway | 15 30 20 to 10 80 10</span>.
+                Drop Bedrock <span className="font-mono">.mcworld</span> / <span className="font-mono">.zip</span> world archives (auto-reads <span className="font-mono">level.dat</span> spawn &amp; borders, <span className="font-mono">levelname.txt</span>, <span className="font-mono">db/</span> &amp; bundled regions), Anvil <span className="font-mono">r.*.mca</span> files, JSON zone exports, or CSV/TXT coordinate lines.
               </p>
             </div>
             <button
@@ -1182,11 +1245,11 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
           <div className="flex flex-wrap items-center gap-3">
             <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer">
               <Upload className="w-4 h-4" />
-              <span>Select Worldfiles (.mca, .json, .txt, .csv)</span>
+              <span>Select Worldfiles (.mcworld, .zip, .mca, .json, .txt)</span>
               <input
                 type="file"
                 multiple
-                accept=".mca,.json,.txt,.csv,.mcworld,.zip"
+                accept=".mcworld,.zip,.mca,.json,.txt,.csv"
                 onChange={(e) => void handleWorldfileUpload(e.target.files)}
                 className="sr-only"
               />
@@ -1207,6 +1270,36 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
               </button>
             )}
           </div>
+
+          {mcworldPreviewMeta && (
+            <div className="flex flex-wrap items-center gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
+              {mcworldPreviewMeta.iconDataUrl && (
+                <img
+                  src={mcworldPreviewMeta.iconDataUrl}
+                  alt={mcworldPreviewMeta.worldName}
+                  className="w-16 h-10 object-cover rounded border border-slate-300 shrink-0"
+                />
+              )}
+              <div className="text-xs space-y-0.5 min-w-0">
+                <p className="font-semibold text-slate-900">
+                  {mcworldPreviewMeta.worldName}{' '}
+                  <span className="font-mono text-[11px] text-blue-700">
+                    ({mcworldPreviewMeta.edition}
+                    {mcworldPreviewMeta.gameTypeLabel ? ` · ${mcworldPreviewMeta.gameTypeLabel}` : ''})
+                  </span>
+                </p>
+                <p className="font-mono text-[11px] text-slate-600 tabular-nums">
+                  {mcworldPreviewMeta.spawn
+                    ? `Spawn: (${mcworldPreviewMeta.spawn.x}, ${mcworldPreviewMeta.spawn.y}, ${mcworldPreviewMeta.spawn.z})`
+                    : 'No level.dat spawn coordinate'}
+                  {mcworldPreviewMeta.seed ? ` · Seed: ${mcworldPreviewMeta.seed}` : ''}
+                  {mcworldPreviewMeta.dbFileCount > 0
+                    ? ` · LevelDB: ${mcworldPreviewMeta.dbFileCount} files (${(mcworldPreviewMeta.dbTotalBytes / 1024).toFixed(1)} KB)`
+                    : ''}
+                </p>
+              </div>
+            </div>
+          )}
 
           {worldfileSummary && (
             <p className="text-xs font-mono text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-3">
@@ -1548,7 +1641,10 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
                       key={pl.id}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (!movedDuringDragRef.current) setSelected({ source: 'plot', item: pl });
+                        if (!movedDuringDragRef.current) {
+                          setSelected({ source: 'plot', item: pl });
+                          onSelectPlot?.(pl);
+                        }
                       }}
                       className="cursor-pointer"
                     >
@@ -1759,6 +1855,36 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
                       <Navigation className="w-3.5 h-3.5" />
                       <span>Copy /tp</span>
                     </button>
+                    {onClaimAreaFromMap &&
+                      (selected.item.kind === 'ready_to_claim_plot' ||
+                        selected.item.kind === 'claimable_port' ||
+                        selected.item.kind === 'no_info') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const spanX = Math.max(1, Math.abs(selected.item.maxX - selected.item.minX) + 1);
+                            const spanZ = Math.max(1, Math.abs(selected.item.maxZ - selected.item.minZ) + 1);
+                            const estRate =
+                              selected.item.claimPriceIon !== undefined
+                                ? Math.max(1, Math.round(selected.item.claimPriceIon / (spanX * spanZ)))
+                                : undefined;
+                            onClaimAreaFromMap({
+                              name: selected.item.name,
+                              areaCode: selected.item.areaCode || 'MC-01',
+                              minX: selected.item.minX,
+                              maxX: selected.item.maxX,
+                              yLevel: selected.item.minY,
+                              minZ: selected.item.minZ,
+                              maxZ: selected.item.maxZ,
+                              defaultRateIon: estRate,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Claim Plot Here</span>
+                        </button>
+                      )}
                     {canEdit && (
                       <>
                         <button
@@ -1930,6 +2056,7 @@ export function WorldMapView({ canEdit = false }: { canEdit?: boolean }) {
                   type="button"
                   onClick={() => {
                     setSelected({ source: 'plot', item: pl });
+                    onSelectPlot?.(pl);
                     focusBox(pl.minX, pl.maxX, pl.minZ, pl.maxZ);
                   }}
                   className="w-full text-left px-2.5 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer flex items-start justify-between gap-2"

@@ -10,7 +10,6 @@ import {
   Landmark,
   LayoutDashboard,
   LogOut,
-  Map,
   Menu,
   Route,
   Scale,
@@ -26,7 +25,6 @@ import { formatMat, ionToEmr, matToIon } from '../lib/currency';
 import { WorkerVipLaneView } from './WorkerVipLaneView';
 import { RoutePlannerView } from './RoutePlannerView';
 import { CitizensAndBansView } from './CitizensAndBansView';
-import { PlotMapperView } from './PlotMapperView';
 import { TransitAndTerritoriesView } from './TransitAndTerritoriesView';
 import { PassesPostpaidMembershipView } from './PassesPostpaidMembershipView';
 import { GovStaffAndQueueView } from './GovStaffAndQueueView';
@@ -36,7 +34,7 @@ import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { UniversalDocSearchView } from './UniversalDocSearchView';
 import { AgentSettlementView } from './AgentSettlementView';
 import { PWAInstallButton } from './InstallAppsHub';
-import { WorldMapView } from './WorldMapView';
+import { UnifiedAtlasAndPlotsView } from './UnifiedAtlasAndPlotsView';
 import { MoneyItemCalculatorPanel } from './MoneyItemCalculatorPanel';
 
 type GovTab =
@@ -44,7 +42,6 @@ type GovTab =
   | 'doc_search'
   | 'vip_lane'
   | 'routes'
-  | 'world_map'
   | 'citizens'
   | 'plots'
   | 'transit'
@@ -189,14 +186,13 @@ export function GovToolsPortal() {
         heading: 'Civic & Transit',
         items: [
           { id: 'citizens', label: 'CZ Maker & Citizens', icon: Users, allowed: hasTool('citizens') },
-          { id: 'plots', label: 'Plots & X/Y/Z Mapper', icon: Map, allowed: hasTool('plots') },
           {
-            id: 'world_map',
-            label: 'World Map & Atlas',
+            id: 'plots',
+            label: 'World Map & Plots',
             icon: Compass,
             allowed:
-              hasTool('overview') ||
               hasTool('plots') ||
+              hasTool('overview') ||
               hasTool('transit') ||
               hasTool('routes'),
           },
@@ -570,13 +566,15 @@ export function GovToolsPortal() {
           {tab === 'vip_lane' && hasTool('vip_lane') && <WorkerVipLaneView />}
           {tab === 'routes' && hasTool('routes') && <RoutePlannerView />}
           {tab === 'citizens' && hasTool('citizens') && <CitizensAndBansView />}
-          {tab === 'plots' && hasTool('plots') && <PlotMapperView />}
-          {tab === 'world_map' &&
-            (hasTool('overview') ||
-              hasTool('plots') ||
+          {tab === 'plots' &&
+            (hasTool('plots') ||
+              hasTool('overview') ||
               hasTool('transit') ||
               hasTool('routes')) && (
-              <WorldMapView canEdit={hasTool('plots') || hasTool('transit') || hasTool('overview')} />
+              <UnifiedAtlasAndPlotsView
+                canEditMap={hasTool('plots') || hasTool('transit') || hasTool('overview')}
+                readOnlyPlots={!hasTool('plots')}
+              />
             )}
           {tab === 'transit' && hasTool('transit') && <TransitAndTerritoriesView />}
           {tab === 'passes' && hasTool('passes') && <PassesPostpaidMembershipView />}

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Grid3X3, KeyRound, MapPin, Plus, Trash2 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import { generateDocId, ionToEmr } from '../lib/currency';
@@ -16,12 +16,35 @@ import { CitizenCodeInput } from './CitizenCodeInput';
 import { FindBar } from './FindBar';
 import { FlexiblePaymentSelector, PriorityTierPicker } from './FlexiblePaymentSelector';
 
+export interface PlotPrefillClaim {
+  key: number;
+  name: string;
+  areaCode: string;
+  minX: number;
+  maxX: number;
+  yLevel: number;
+  minZ: number;
+  maxZ: number;
+  defaultRateIon?: number;
+}
+
 interface PlotMapperViewProps {
   scopedCitizenDocId?: string;
   readOnly?: boolean;
+  embedded?: boolean;
+  selectedPlotId?: string | null;
+  onSelectPlotId?: (plotId: string | null) => void;
+  prefillClaim?: PlotPrefillClaim | null;
 }
 
-export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMapperViewProps) {
+export function PlotMapperView({
+  scopedCitizenDocId,
+  readOnly = false,
+  embedded = false,
+  selectedPlotId: externalSelectedPlotId,
+  onSelectPlotId,
+  prefillClaim,
+}: PlotMapperViewProps) {
   const {
     registry,
     territories,
@@ -79,7 +102,15 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
     });
   }, [visiblePlots, plotFind, citizens]);
 
-  const [selectedPlotId, setSelectedPlotId] = useState<string | null>(visiblePlots[0]?.id ?? null);
+  const [internalSelectedPlotId, setInternalSelectedPlotId] = useState<string | null>(
+    visiblePlots[0]?.id ?? null
+  );
+  const selectedPlotId =
+    externalSelectedPlotId !== undefined ? externalSelectedPlotId : internalSelectedPlotId;
+  const setSelectedPlotId = (id: string | null) => {
+    setInternalSelectedPlotId(id);
+    onSelectPlotId?.(id);
+  };
   const [selectedY, setSelectedY] = useState<number>(64);
   const [selectedBlockIdx, setSelectedBlockIdx] = useState<number | null>(null);
   const [editRate, setEditRate] = useState<string>('');
@@ -111,6 +142,21 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
   const [singleY, setSingleY] = useState(64);
   const [singleZ, setSingleZ] = useState(0);
   const [singleRate, setSingleRate] = useState(30);
+
+  useEffect(() => {
+    if (!prefillClaim || effectiveReadOnly) return;
+    setNewName(prefillClaim.name);
+    if (prefillClaim.areaCode) setNewAreaCode(prefillClaim.areaCode);
+    setMinX(prefillClaim.minX);
+    setMaxX(prefillClaim.maxX);
+    setYLevel(prefillClaim.yLevel);
+    setMinZ(prefillClaim.minZ);
+    setMaxZ(prefillClaim.maxZ);
+    if (prefillClaim.defaultRateIon !== undefined) {
+      setDefaultRateIon(prefillClaim.defaultRateIon);
+    }
+    setShowNew(true);
+  }, [prefillClaim, effectiveReadOnly]);
 
   const selectedPlot: Plot | undefined =
     filteredPlots.find((p) => p.id === selectedPlotId) || filteredPlots[0];
@@ -435,14 +481,27 @@ export function PlotMapperView({ scopedCitizenDocId, readOnly = false }: PlotMap
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900">
-            Plots &amp; X/Y/Z Coordinate Mapper (PL)
-          </h2>
-          <p className="text-sm text-slate-600 mt-0.5">
-            Track every single purchased block coordinate, per-block ION/EMR pricing, and live Y-layer map.
-          </p>
-        </div>
+        {!embedded ? (
+          <div>
+            <h2 className="text-xl font-bold text-slate-900">
+              Plots &amp; X/Y/Z Coordinate Mapper (PL)
+            </h2>
+            <p className="text-sm text-slate-600 mt-0.5">
+              Track every single purchased block coordinate, per-block ION/EMR pricing, and live Y-layer map.
+            </p>
+          </div>
+        ) : (
+          <div>
+            <h3 className="text-base font-bold text-slate-900">
+              Plot Ownership Deeds &amp; Block Coordinate Ledger (PL)
+            </h3>
+            <p className="text-xs text-slate-600 mt-0.5">
+              {scopedCitizenDocId
+                ? 'Inspect your owned plot deeds, exact X/Y/Z coordinates, and per-block rates.'
+                : 'Claim plots directly from map zones, manage ownership deeds, and adjust per-block rates.'}
+            </p>
+          </div>
+        )}
         {!effectiveReadOnly && (
           <button
             onClick={() => setShowNew((v) => !v)}

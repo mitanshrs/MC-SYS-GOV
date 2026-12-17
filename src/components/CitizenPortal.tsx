@@ -12,7 +12,6 @@ import {
   Landmark,
   Lock,
   LogOut,
-  Map,
   Menu,
   Plus,
   Route,
@@ -25,7 +24,6 @@ import {
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
-import { PlotMapperView } from './PlotMapperView';
 import { RoutePlannerView } from './RoutePlannerView';
 import { PassesPostpaidMembershipView } from './PassesPostpaidMembershipView';
 import { CivicBankView } from './CivicBankView';
@@ -51,14 +49,13 @@ import {
 import { ionToEmr } from '../lib/currency';
 import { ApprovalRequest } from '../types/civic';
 import { FlexiblePaymentSelector, PriorityTierPicker } from './FlexiblePaymentSelector';
-import { WorldMapView } from './WorldMapView';
+import { UnifiedAtlasAndPlotsView } from './UnifiedAtlasAndPlotsView';
 import { MoneyItemCalculatorPanel } from './MoneyItemCalculatorPanel';
 
 type CitizenTab =
   | 'dossier'
-  | 'world_map'
-  | 'routes'
   | 'plots'
+  | 'routes'
   | 'passes'
   | 'bank'
   | 'calculator'
@@ -333,9 +330,8 @@ export function CitizenPortal() {
     count?: number;
   }[] = [
     { id: 'dossier', label: 'My Citizen ID (CZ)', icon: UserCheck },
-    { id: 'world_map', label: 'World Map & Land Atlas', icon: Compass },
+    { id: 'plots', label: 'World Map & Plots', icon: Compass },
     { id: 'routes', label: 'Route & Fare Lookup', icon: Route },
-    { id: 'plots', label: 'My Plots & Mapper', icon: Map },
     { id: 'passes', label: 'Passes, PP & Memberships', icon: CreditCard },
     { id: 'bank', label: 'Civic Bank, Cards & UPI', icon: Landmark },
     { id: 'calculator', label: 'Money ↔ Items Calc', icon: Calculator },
@@ -1125,12 +1121,11 @@ export function CitizenPortal() {
             </div>
           )}
 
-          {tab === 'world_map' && <WorldMapView />}
+          {tab === 'plots' && (
+            <UnifiedAtlasAndPlotsView scopedCitizenDocId={activeCitizen.docId} readOnlyPlots />
+          )}
           {tab === 'routes' && (
             <RoutePlannerView scopedCitizenDocId={activeCitizen.docId} readOnly />
-          )}
-          {tab === 'plots' && (
-            <PlotMapperView scopedCitizenDocId={activeCitizen.docId} readOnly />
           )}
           {tab === 'passes' && (
             <PassesPostpaidMembershipView scopedCitizenDocId={activeCitizen.docId} readOnly />
@@ -1154,7 +1149,7 @@ export function CitizenPortal() {
           {(
             [
               { id: 'dossier', label: 'My CZ', icon: UserCheck },
-              { id: 'world_map', label: 'Map', icon: Compass },
+              { id: 'plots', label: 'Map & Plots', icon: Compass },
               { id: 'passes', label: 'Passes', icon: CreditCard },
               { id: 'bank', label: 'Bank', icon: Landmark },
               {
