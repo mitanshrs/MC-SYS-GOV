@@ -15,6 +15,7 @@ import { chunkBounds, MapOverlayImage, worldToChunk } from '../lib/mapStorage';
 import {
   analyzeChunkNaturalTerrain,
   getChunkTilePixels8x8,
+  getGrassTilePixels8x8,
   getVersionPreset,
 } from '../lib/seedTerrain';
 import { CompiledRenderFrontier, resolveChunkRenderContext } from '../lib/terrainRenderState';
@@ -28,6 +29,7 @@ interface ChunkSelectorPreviewProps {
   overlays: MapOverlayImage[];
   mapCenterWorld: { x: number; z: number };
   compiledFrontier?: CompiledRenderFrontier;
+  disableSeedView?: boolean;
   onSelectChunk: (chunkX: number, chunkZ: number) => void;
   onToggleNonRenderChunk?: (chunkX: number, chunkZ: number) => void;
   onSetCutoffFromChunk?: (chunkX: number, chunkZ: number) => void;
@@ -46,6 +48,7 @@ export function ChunkSelectorPreview({
   overlays,
   mapCenterWorld,
   compiledFrontier,
+  disableSeedView = false,
   onSelectChunk,
   onToggleNonRenderChunk,
   onSetCutoffFromChunk,
@@ -180,7 +183,9 @@ export function ChunkSelectorPreview({
             ? resolveChunkRenderContext(cx, cz, compiledFrontier)
             : { seed, versionId, renderState: 'rendered' as const, usesClientLatest: false };
           tileStates.push(chunkCtx.renderState);
-          const tile = getChunkTilePixels8x8(cx, cz, chunkCtx.seed, chunkCtx.versionId);
+          const tile = disableSeedView
+            ? getGrassTilePixels8x8(cx, cz)
+            : getChunkTilePixels8x8(cx, cz, chunkCtx.seed, chunkCtx.versionId);
 
           for (let py = 0; py < 8; py++) {
             for (let px = 0; px < 8; px++) {
@@ -190,7 +195,7 @@ export function ChunkSelectorPreview({
               let g = tile[srcIdx + 1];
               let b = tile[srcIdx + 2];
 
-              if (chunkCtx.renderState === 'non_render') {
+              if (!disableSeedView && chunkCtx.renderState === 'non_render') {
                 const onEdge = px === 0 || py === 0 || px === 7 || py === 7;
                 if (onEdge) {
                   r = 220;
@@ -201,7 +206,7 @@ export function ChunkSelectorPreview({
                   g = Math.min(255, Math.round(g * 0.72 + 158 * 0.28));
                   b = Math.min(255, Math.round(b * 0.72 + 11 * 0.28));
                 }
-              } else if (chunkCtx.renderState === 'under_render') {
+              } else if (!disableSeedView && chunkCtx.renderState === 'under_render') {
                 const isHatch = (px + py) % 4 === 0;
                 if (isHatch) {
                   r = Math.round(r * 0.76 + 79 * 0.24);
@@ -351,6 +356,7 @@ export function ChunkSelectorPreview({
     chunkSpan,
     hoverChunk,
     loadedImagesVersion,
+    disableSeedView,
   ]);
 
   const chunkAtPointer = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -413,10 +419,14 @@ export function ChunkSelectorPreview({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <p className="text-xs font-semibold text-slate-900">
-            Chunk Select with Seed Map Preview ({COLS}×{ROWS} chunks · {visibleCapturedCount}/{totalVisibleChunks} captured in view)
+            {disableSeedView
+              ? `Chunk Select · Green Grass Base (${COLS}×${ROWS} chunks · ${visibleCapturedCount}/${totalVisibleChunks} captured)`
+              : `Chunk Select with Seed Map Preview (${COLS}×${ROWS} chunks · ${visibleCapturedCount}/${totalVisibleChunks} captured in view)`}
           </p>
           <p className="text-[11px] text-slate-600">
-            Click any chunk square to aim your next screenshot — green-bordered chunks already have an uploaded photo layered over the seed map.
+            {disableSeedView
+              ? 'Seed view is disabled for everyone — uncaptured chunks show green grass; green-bordered chunks have uploaded photos.'
+              : 'Click any chunk square to aim your next screenshot — green-bordered chunks already have an uploaded photo layered over the seed map.'}
           </p>
         </div>
 
@@ -511,15 +521,21 @@ export function ChunkSelectorPreview({
             {hoverChunk && hoverAnalysis ? (
               <span>
                 Hover: Chunk ({hoverChunk.cx}, {hoverChunk.cz}) · <strong>PIN {chunkToPinCode(hoverChunk.cx, hoverChunk.cz)}</strong> · X[{hoverAnalysis.minX}..{hoverAnalysis.maxX}] Z[{hoverAnalysis.minZ}..{hoverAnalysis.maxZ}] ·{' '}
-                <strong>{hoverAnalysis.dominantBiome}</strong> · Peak Y=<strong>{hoverAnalysis.naturalHighestY}</strong> ·{' '}
-                {hoverRenderCtx?.renderState === 'non_render' ? (
-                  <span className="text-red-700 font-semibold">Non-Render Cutoff</span>
-                ) : hoverRenderCtx?.renderState === 'under_render' ? (
-                  <span className="text-indigo-700 font-semibold">
-                    Under Render ({hoverRenderCtx.usesClientLatest ? `Client Latest: ${getVersionPreset(hoverRenderCtx.versionId).edition} ${hoverRenderCtx.versionId.replace('bedrock-', '')}` : hoverRenderCtx.versionId})
-                  </span>
+                {disableSeedView ? (
+                  <span className="text-emerald-800 font-semibold">Green Grass (Seed Off)</span>
                 ) : (
-                  <span className="text-slate-600">Rendered (World Base)</span>
+                  <>
+                    <strong>{hoverAnalysis.dominantBiome}</strong> · Peak Y=<strong>{hoverAnalysis.naturalHighestY}</strong> ·{' '}
+                    {hoverRenderCtx?.renderState === 'non_render' ? (
+                      <span className="text-red-700 font-semibold">Non-Render Cutoff</span>
+                    ) : hoverRenderCtx?.renderState === 'under_render' ? (
+                      <span className="text-indigo-700 font-semibold">
+                        Under Render ({hoverRenderCtx.usesClientLatest ? `Client Latest: ${getVersionPreset(hoverRenderCtx.versionId).edition} ${hoverRenderCtx.versionId.replace('bedrock-', '')}` : hoverRenderCtx.versionId})
+                      </span>
+                    ) : (
+                      <span className="text-slate-600">Rendered (World Base)</span>
+                    )}
+                  </>
                 )}{' '}
                 ·{' '}
                 <span className={coveredChunkSet.has(`${hoverChunk.cx},${hoverChunk.cz}`) ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
@@ -530,20 +546,24 @@ export function ChunkSelectorPreview({
               <span className="text-slate-500">
                 Selected: Chunk ({selectedChunkX}, {selectedChunkZ}) · PIN <strong>{chunkToPinCode(selectedChunkX, selectedChunkZ)}</strong>
                 {chunkSpan > 1 ? ` → (${selectedChunkX + chunkSpan - 1}, ${selectedChunkZ + chunkSpan - 1})` : ''} ·{' '}
-                <strong className={
-                  selectedRenderCtx.renderState === 'non_render'
-                    ? 'text-red-700'
-                    : selectedRenderCtx.renderState === 'under_render'
-                    ? 'text-indigo-700'
-                    : 'text-slate-700'
-                }>
-                  {selectedRenderCtx.renderState === 'non_render'
-                    ? 'Non-Render Mark'
-                    : selectedRenderCtx.renderState === 'under_render'
-                    ? `Under Render (${selectedRenderCtx.versionId})`
-                    : 'Rendered'}
-                </strong>{' '}
-                · Move mouse over preview to inspect PIN, biome &amp; peak Y
+                {disableSeedView ? (
+                  <strong className="text-emerald-800">Green Grass Base</strong>
+                ) : (
+                  <strong className={
+                    selectedRenderCtx.renderState === 'non_render'
+                      ? 'text-red-700'
+                      : selectedRenderCtx.renderState === 'under_render'
+                      ? 'text-indigo-700'
+                      : 'text-slate-700'
+                  }>
+                    {selectedRenderCtx.renderState === 'non_render'
+                      ? 'Non-Render Mark'
+                      : selectedRenderCtx.renderState === 'under_render'
+                      ? `Under Render (${selectedRenderCtx.versionId})`
+                      : 'Rendered'}
+                  </strong>
+                )}{' '}
+                · Move mouse over preview to inspect chunk
               </span>
             )}
           </div>

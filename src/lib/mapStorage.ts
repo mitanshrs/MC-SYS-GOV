@@ -21,6 +21,9 @@ export interface MapOverlayImage {
   versionUsed?: string;
   naturalPeakY?: number;
   usedNaturalPeak?: boolean;
+  batchId?: string;
+  batchLabel?: string;
+  croppedFrom?: string;
 }
 
 export interface OverheadCameraPlan {

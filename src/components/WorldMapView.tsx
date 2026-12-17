@@ -7,6 +7,7 @@ import {
   Check,
   Compass,
   Copy,
+  Crop,
   Eye,
   EyeOff,
   FileCode2,
@@ -18,12 +19,14 @@ import {
   Map as MapIcon,
   MapPin,
   Maximize2,
+  Minimize2,
   Navigation,
   Pencil,
   Plus,
   RefreshCw,
   Route,
   Save,
+  Scissors,
   Search,
   Shield,
   Sparkles,
@@ -44,6 +47,14 @@ import {
   parseChunkPinCode,
 } from '../lib/chunkPinCode';
 import {
+  computeOptimalCropBox,
+  cropOverheadScreenshot,
+  loadHtmlImage,
+  ScreenshotCropMode,
+  sliceCroppedImageIntoChunkTiles,
+  splitOverlappingMultiChunkOverlay,
+} from '../lib/chunkImageProcessor';
+import {
   chunkBounds,
   computeOverheadCameraPlan,
   deleteMapOverlay,
@@ -60,6 +71,7 @@ import {
   getVersionPreset,
   LATEST_BEDROCK_SEEDS,
   LATEST_BEDROCK_VERSION_ID,
+  renderGrassChunkBandToDataUrl,
   renderSeedChunkBandToDataUrl,
   WORLD_VERSION_PRESETS,
 } from '../lib/seedTerrain';
@@ -415,11 +427,51 @@ export function WorldMapView({
     territories,
     highways,
     merchants,
+    activeCitizen,
     upsertDoc,
     removeDoc,
     operatorSession,
     notify,
   } = useCivic();
+
+  const seedViewDisabledForEveryone = Boolean(registry?.disableSeedViewForEveryone);
+
+  const ownedMerchants = useMemo(
+    () =>
+      activeCitizen
+        ? merchants.filter((m) => m.citizenDocId === activeCitizen.docId)
+        : [],
+    [activeCitizen, merchants]
+  );
+
+  const ownedMerchantDocIds = useMemo(
+    () => new Set(ownedMerchants.map((m) => m.docId)),
+    [ownedMerchants]
+  );
+
+  const isOwnedStoreFeature = useCallback(
+    (mf: MapFeature) => {
+      if (canEdit) return true;
+      if (!activeCitizen || mf.kind !== 'store') return false;
+      if (mf.ownerCitizenDocId === activeCitizen.docId) return true;
+      if (mf.merchantDocId && ownedMerchantDocIds.has(mf.merchantDocId)) return true;
+      return false;
+    },
+    [canEdit, activeCitizen, ownedMerchantDocIds]
+  );
+
+  const unpinnedOwnedMerchants = useMemo(
+    () =>
+      ownedMerchants.filter(
+        (mr) =>
+          !mapFeatures.some(
+            (mf) => mf.kind === 'store' && mf.merchantDocId === mr.docId
+          )
+      ),
+    [ownedMerchants, mapFeatures]
+  );
+
+  const isCitizenShopOwner = !canEdit && ownedMerchants.length > 0;
 
   const initialSeedCfg = useMemo(() => loadLocalWorldSeedConfig(), []);
   const [worldSeed, setWorldSeed] = useState<string>(
@@ -466,6 +518,9 @@ export function WorldMapView({
   const [showOverlaysLayer, setShowOverlaysLayer] = useState(true);
   const [showChunkGrid, setShowChunkGrid] = useState(false);
   const [showGrid, setShowGrid] = useState(true);
+  const [viewMode, setViewMode] = useState<'studio' | 'map_only'>('studio');
+  const [isFullView, setIsFullView] = useState(false);
+  const [togglingSeedGlobal, setTogglingSeedGlobal] = useState(false);
 
   // Pan & Zoom state (world units in SVG coordinates, 1 world block = 1 SVG unit)
   const [zoom, setZoom] = useState<number>(3.5); // pixels per world block
@@ -520,11 +575,43 @@ export function WorldMapView({
   const [shotFov, setShotFov] = useState('30');
   const [shotBusy, setShotBusy] = useState(false);
   const [replaceMatchingChunk, setReplaceMatchingChunk] = useState(true);
+  const [f2CropMode, setF2CropMode] = useState<ScreenshotCropMode>('fov_exact');
+  const [autoCutPerChunk, setAutoCutPerChunk] = useState<boolean>(true);
+  const [skipCropPreview, setSkipCropPreview] = useState<boolean>(false);
+  const [pendingScreenshot, setPendingScreenshot] = useState<{
+    dataUrl: string;
+    srcWidth: number;
+    srcHeight: number;
+    fileName: string;
+  } | null>(null);
+  const [cropZoomMul, setCropZoomMul] = useState<number>(1);
+  const [cropOffsetX, setCropOffsetX] = useState<number>(0);
+  const [cropOffsetY, setCropOffsetY] = useState<number>(0);
+  const cropPreviewContainerRef = useRef<HTMLDivElement | null>(null);
+  const cropDragStateRef = useRef<{
+    startX: number;
+    startY: number;
+    baseOffX: number;
+    baseOffY: number;
+  } | null>(null);
+  const [lastCaptureSummary, setLastCaptureSummary] = useState<string>('');
   const [worldfileImportPreview, setWorldfileImportPreview] = useState<
     Omit<MapFeature, 'id'>[]
   >([]);
   const [worldfileSummary, setWorldfileSummary] = useState<string>('');
   const [worldfileBusy, setWorldfileBusy] = useState(false);
+
+  // Close Full Map View cleanly on Escape key
+  useEffect(() => {
+    if (!isFullView) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullView(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullView]);
 
   useEffect(() => {
     void loadMapOverlays().then((list) => setOverlays(list));
@@ -918,6 +1005,26 @@ export function WorldMapView({
     );
   };
 
+  const handleToggleDisableSeedView = async () => {
+    if (!canEdit || !registry || togglingSeedGlobal) return;
+    const nextDisabled = !seedViewDisabledForEveryone;
+    setTogglingSeedGlobal(true);
+    try {
+      await updateRegistrySettings({ disableSeedViewForEveryone: nextDisabled });
+      if (nextDisabled) {
+        setShowSeedBaseLayer(true);
+      }
+      notify(
+        nextDisabled
+          ? 'Seed View disabled for everyone — unphotographed areas now show pure green grass.'
+          : 'Seed View re-enabled for everyone.',
+        'success'
+      );
+    } finally {
+      setTogglingSeedGlobal(false);
+    }
+  };
+
   const handleSaveSeedConfigToRegistry = async () => {
     if (!canEdit || !registry) {
       notify(
@@ -933,6 +1040,7 @@ export function WorldMapView({
         worldSeed: worldSeed.trim() || '0',
         worldVersion: preset.id,
         worldEdition: preset.edition,
+        disableSeedViewForEveryone: seedViewDisabledForEveryone,
         nonRenderCutoffChunks: nonRenderCutoffChunks !== null ? nonRenderCutoffChunks : -1,
         nonRenderChunkKeys,
         renderOriginChunkX,
@@ -1114,11 +1222,28 @@ export function WorldMapView({
       notify('Enter a name for this map feature, store, road, or zone.', 'error');
       return;
     }
+    const existing = editingFeatureId
+      ? mapFeatures.find((m) => m.id === editingFeatureId)
+      : undefined;
+
+    if (!canEdit) {
+      if (!activeCitizen) {
+        notify('Only authorized government/map editors can modify the world map.', 'error');
+        return;
+      }
+      if (existing) {
+        if (!isOwnedStoreFeature(existing)) {
+          notify('Citizens have view-only access. You can only manage stores you own.', 'error');
+          return;
+        }
+      } else if (fKind !== 'store' || ownedMerchants.length === 0) {
+        notify('Citizens have view-only access. Shop owners can only manage their own shop location & info.', 'error');
+        return;
+      }
+    }
+
     setSavingFeature(true);
     try {
-      const existing = editingFeatureId
-        ? mapFeatures.find((m) => m.id === editingFeatureId)
-        : undefined;
       const x1 = Number(fMinX) || 0;
       const x2 = Number(fMaxX) || 0;
       const y1 = Number(fMinY) || 0;
@@ -1136,11 +1261,21 @@ export function WorldMapView({
       const recId = existing?.id || `map_${Date.now()}`;
       const priceVal = fPriceIon.trim() ? Math.max(0, Number(fPriceIon) || 0) : undefined;
 
+      const resolvedKind: MapFeatureKind = !canEdit ? 'store' : fKind;
+      const resolvedOwnerCz = !canEdit
+        ? activeCitizen?.docId || existing?.ownerCitizenDocId
+        : fOwnerCz.trim().slice(0, 40) || undefined;
+      const resolvedMerchantDocId = !canEdit
+        ? (ownedMerchantDocIds.has(fMerchantDocId)
+            ? fMerchantDocId
+            : existing?.merchantDocId || ownedMerchants[0]?.docId || undefined)
+        : fMerchantDocId.trim().slice(0, 40) || undefined;
+
       const autoPin = deriveBoxPinInfo(minX, maxX, minZ, maxZ);
 
       const payload: Record<string, unknown> = {
         docId,
-        kind: fKind,
+        kind: resolvedKind,
         name: fName.trim().slice(0, 120),
         areaCode: fAreaCode.trim().slice(0, 40) || undefined,
         districtName: fDistrictName.trim().slice(0, 80) || undefined,
@@ -1151,10 +1286,10 @@ export function WorldMapView({
         buildingOrComplex: fBuildingOrComplex.trim().slice(0, 100) || undefined,
         floorOrUnit: fFloorOrUnit.trim().slice(0, 60) || undefined,
         pinCode: autoPin.primaryPin.slice(0, 24),
-        merchantDocId: fMerchantDocId.trim().slice(0, 40) || undefined,
+        merchantDocId: resolvedMerchantDocId,
         status: fStatus.trim().slice(0, 40) || undefined,
-        ownerCitizenDocId: fOwnerCz.trim().slice(0, 40) || undefined,
-        claimPriceIon: priceVal,
+        ownerCitizenDocId: resolvedOwnerCz,
+        claimPriceIon: canEdit ? priceVal : existing?.claimPriceIon,
         minX,
         maxX,
         minY,
@@ -1163,13 +1298,21 @@ export function WorldMapView({
         maxZ,
         points: pts.length > 0 ? pts : undefined,
         notes: fNotes.trim().slice(0, 320) || undefined,
-        madeByMark: operatorSession?.officialMark || 'GOV-MAPPER',
-        approvedByMark: operatorSession?.officialMark || 'GOV-MAPPER',
+        approvedByMark:
+          existing?.approvedByMark ||
+          operatorSession?.officialMark ||
+          (activeCitizen ? `CZ:${activeCitizen.username}` : 'GOV-MAPPER'),
       };
+
+      if (!existing) {
+        payload.madeByMark =
+          operatorSession?.officialMark ||
+          (activeCitizen ? `CZ:${activeCitizen.username}` : 'GOV-MAPPER');
+      }
 
       await upsertDoc('mapFeatures', recId, payload, !existing);
       notify(
-        existing ? `Updated map place ${docId}` : `Saved map place ${fName.trim()} (${docId})`,
+        existing ? `Updated ${fName.trim()} (${docId})` : `Saved ${fName.trim()} (${docId}) to map`,
         'success'
       );
       setShowEditor(false);
@@ -1181,6 +1324,10 @@ export function WorldMapView({
   };
 
   const handleDeleteFeature = async (mf: MapFeature) => {
+    if (!canEdit) {
+      notify('Only map editors can remove zones from the world atlas.', 'error');
+      return;
+    }
     await removeDoc('mapFeatures', mf.id);
     if (selected?.source === 'feature' && selected.item.id === mf.id) {
       setSelected(null);
@@ -1188,77 +1335,204 @@ export function WorldMapView({
     notify(`Removed map feature ${mf.docId}`, 'info');
   };
 
-  const handleScreenshotUpload = async (file: File | null) => {
-    if (!file) return;
+  const pendingCropBox = useMemo(() => {
+    if (!pendingScreenshot) return null;
+    return computeOptimalCropBox(pendingScreenshot.srcWidth, pendingScreenshot.srcHeight, {
+      cropMode: f2CropMode,
+      chunkSpan,
+      heightToAdd: cameraPlan.heightToAdd,
+      fovDeg: cameraPlan.fovDeg,
+      zoomMultiplier: cropZoomMul,
+      normOffsetX: cropOffsetX,
+      normOffsetY: cropOffsetY,
+    });
+  }, [
+    pendingScreenshot,
+    f2CropMode,
+    chunkSpan,
+    cameraPlan.heightToAdd,
+    cameraPlan.fovDeg,
+    cropZoomMul,
+    cropOffsetX,
+    cropOffsetY,
+  ]);
+
+  const commitScreenshotUpload = async (
+    rawDataUrl: string,
+    zoomMul = 1,
+    normOffX = 0,
+    normOffY = 0
+  ) => {
+    if (!canEdit) return;
     setShotBusy(true);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
+      // Step 1: Universal Aspect-Ratio Auto-Crop to exact square chunk footprint
+      const cropped = await cropOverheadScreenshot(rawDataUrl, {
+        cropMode: f2CropMode,
+        chunkSpan,
+        heightToAdd: cameraPlan.heightToAdd,
+        fovDeg: cameraPlan.fovDeg,
+        zoomMultiplier: zoomMul,
+        normOffsetX: normOffX,
+        normOffsetY: normOffY,
+        outputMaxPx: Math.min(1536, chunkSpan * 384),
+      });
+
+      const batchId = `${Date.now()}`;
+      const createdAt = new Date().toISOString();
+      const defaultChunkLabel =
+        chunkSpan === 1
+          ? `Chunk (${selectedChunkX}, ${selectedChunkZ})`
+          : `Chunks (${selectedChunkX}, ${selectedChunkZ}) ${chunkSpan}×${chunkSpan}`;
+      const labelPrefix = shotLabel.trim() || defaultChunkLabel;
+      const croppedTag = cropped.wasAutoCropped
+        ? `${cropped.srcWidth}×${cropped.srcHeight} (${cropped.aspectLabel}) → ${cropped.cropSize}×${cropped.cropSize}`
+        : `${cropped.srcWidth}×${cropped.srcHeight} (${cropped.aspectLabel})`;
+
+      // Step 2: Slice multi-chunk photos cleanly into individual 1x1 chunk tiles
+      const newTiles = autoCutPerChunk
+        ? await sliceCroppedImageIntoChunkTiles(
+            cropped.dataUrl,
+            selectedChunkX,
+            selectedChunkZ,
+            chunkSpan,
+            {
+              labelPrefix,
+              batchId,
+              tallestY: cameraPlan.tallestY,
+              recommendedCameraY: cameraPlan.recommendedCameraY,
+              fovUsed: cameraPlan.fovDeg,
+              opacity: 0.94,
+              createdAt,
+              seedUsed: seedViewDisabledForEveryone ? 'grass-base' : selectedChunkRenderCtx.seed,
+              versionUsed: seedViewDisabledForEveryone ? 'seed-disabled' : selectedChunkRenderCtx.versionId,
+              naturalPeakY: chunkNaturalInfo.naturalHighestY,
+              usedNaturalPeak: useNaturalPeak,
+              croppedFrom: croppedTag,
+            }
+          )
+        : [
+            {
+              id: `ov_${batchId}`,
+              label: labelPrefix,
+              imageDataUrl: cropped.dataUrl,
+              minX: cameraPlan.minX,
+              maxX: cameraPlan.maxX,
+              minZ: cameraPlan.minZ,
+              maxZ: cameraPlan.maxZ,
+              tallestY: cameraPlan.tallestY,
+              recommendedCameraY: cameraPlan.recommendedCameraY,
+              fovUsed: cameraPlan.fovDeg,
+              opacity: 0.94,
+              visible: true,
+              createdAt,
+              isChunkBased: true,
+              chunkX: selectedChunkX,
+              chunkZ: selectedChunkZ,
+              chunkSpan,
+              seedUsed: seedViewDisabledForEveryone ? 'grass-base' : selectedChunkRenderCtx.seed,
+              versionUsed: seedViewDisabledForEveryone ? 'seed-disabled' : selectedChunkRenderCtx.versionId,
+              naturalPeakY: chunkNaturalInfo.naturalHighestY,
+              usedNaturalPeak: useNaturalPeak,
+              batchId,
+              batchLabel: labelPrefix,
+              croppedFrom: croppedTag,
+            },
+          ];
+
+      // Step 3: Non-breaking auto-cut for any existing multi-chunk group overlapping the new upload
+      const incomingChunkKeys = new Set<string>();
+      for (let dz = 0; dz < chunkSpan; dz++) {
+        for (let dx = 0; dx < chunkSpan; dx++) {
+          incomingChunkKeys.add(`${selectedChunkX + dx},${selectedChunkZ + dz}`);
+        }
+      }
+
+      const deletedIds = new Set<string>();
+      const preservedSiblingTiles: MapOverlayImage[] = [];
+
+      if (replaceMatchingChunk) {
+        for (const existing of overlays) {
+          const splitRes = await splitOverlappingMultiChunkOverlay(existing, incomingChunkKeys);
+          if (splitRes.needsSplitOrRemove) {
+            deletedIds.add(existing.id);
+            await deleteMapOverlay(existing.id);
+            for (const sibTile of splitRes.remainingTiles) {
+              await saveMapOverlay(sibTile);
+              preservedSiblingTiles.push(sibTile);
+            }
+          }
+        }
+      }
+
+      for (const tile of newTiles) {
+        await saveMapOverlay(tile);
+      }
+
+      setOverlays((prev) => [
+        ...newTiles,
+        ...preservedSiblingTiles,
+        ...prev.filter((x) => !deletedIds.has(x.id)),
+      ]);
+      setShowOverlaysLayer(true);
+      setShotLabel('');
+      setPendingScreenshot(null);
+      setCropZoomMul(1);
+      setCropOffsetX(0);
+      setCropOffsetY(0);
+      focusBox(cameraPlan.minX, cameraPlan.maxX, cameraPlan.minZ, cameraPlan.maxZ);
+
+      const summaryParts = [
+        cropped.wasAutoCropped
+          ? `Cropped ${cropped.srcWidth}×${cropped.srcHeight} (${cropped.aspectLabel}) → ${cropped.cropSize}×${cropped.cropSize}`
+          : `Uploaded ${cropped.srcWidth}×${cropped.srcHeight} (${cropped.aspectLabel})`,
+        newTiles.length > 1 ? `cut into ${newTiles.length} individual 1×1 chunk tiles` : `1 chunk tile saved`,
+        preservedSiblingTiles.length > 0
+          ? `auto-split & preserved ${preservedSiblingTiles.length} neighbor chunk(s) without breaking`
+          : '',
+      ].filter(Boolean);
+      const summaryText = summaryParts.join(' · ');
+      setLastCaptureSummary(summaryText);
+      notify(`${defaultChunkLabel}: ${summaryText}`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Screenshot upload failed', 'error');
+    } finally {
+      setShotBusy(false);
+    }
+  };
+
+  const handleScreenshotUpload = async (file: File | null) => {
+    if (!file || !canEdit) return;
+    setShotBusy(true);
+    try {
+      const rawDataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result || ''));
         reader.onerror = () => reject(reader.error || new Error('Failed to read image file'));
         reader.readAsDataURL(file);
       });
-      const defaultChunkLabel =
-        chunkSpan === 1
-          ? `Chunk (${selectedChunkX}, ${selectedChunkZ})`
-          : `Chunks (${selectedChunkX}, ${selectedChunkZ}) ${chunkSpan}×${chunkSpan}`;
+      const img = await loadHtmlImage(rawDataUrl);
+      const srcWidth = img.naturalWidth || img.width;
+      const srcHeight = img.naturalHeight || img.height;
 
-      const overlay: MapOverlayImage = {
-        id: `ov_${Date.now()}`,
-        label: shotLabel.trim() || defaultChunkLabel,
-        imageDataUrl: dataUrl,
-        minX: cameraPlan.minX,
-        maxX: cameraPlan.maxX,
-        minZ: cameraPlan.minZ,
-        maxZ: cameraPlan.maxZ,
-        tallestY: cameraPlan.tallestY,
-        recommendedCameraY: cameraPlan.recommendedCameraY,
-        fovUsed: cameraPlan.fovDeg,
-        opacity: 0.92,
-        visible: true,
-        createdAt: new Date().toISOString(),
-        isChunkBased: true,
-        chunkX: selectedChunkX,
-        chunkZ: selectedChunkZ,
-        chunkSpan,
-        seedUsed: selectedChunkRenderCtx.seed,
-        versionUsed: selectedChunkRenderCtx.versionId,
-        naturalPeakY: chunkNaturalInfo.naturalHighestY,
-        usedNaturalPeak: useNaturalPeak,
-      };
-
-      // If replaceMatchingChunk is active, remove identical prior chunk captures at exact footprint
-      const matchingIds = replaceMatchingChunk
-        ? overlays
-            .filter(
-              (existing) =>
-                existing.minX === overlay.minX &&
-                existing.maxX === overlay.maxX &&
-                existing.minZ === overlay.minZ &&
-                existing.maxZ === overlay.maxZ
-            )
-            .map((x) => x.id)
-        : [];
-      for (const oldId of matchingIds) {
-        await deleteMapOverlay(oldId);
+      if (skipCropPreview) {
+        await commitScreenshotUpload(rawDataUrl, 1, 0, 0);
+        return;
       }
 
-      await saveMapOverlay(overlay);
-      setOverlays((prev) => [
-        overlay,
-        ...prev.filter((x) => !matchingIds.includes(x.id)),
-      ]);
-      setShowOverlaysLayer(true);
-      setShotLabel('');
-      focusBox(overlay.minX, overlay.maxX, overlay.minZ, overlay.maxZ);
-      notify(
-        `${defaultChunkLabel} screenshot layered over base map (${overlay.minX}, ${overlay.minZ}) → (${overlay.maxX}, ${overlay.maxZ})`,
-        'success'
-      );
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Screenshot upload failed', 'error');
-    } finally {
+      setCropZoomMul(1);
+      setCropOffsetX(0);
+      setCropOffsetY(0);
+      setPendingScreenshot({
+        dataUrl: rawDataUrl,
+        srcWidth,
+        srcHeight,
+        fileName: file.name,
+      });
       setShotBusy(false);
+    } catch (err) {
+      setShotBusy(false);
+      notify(err instanceof Error ? err.message : 'Failed to read screenshot file', 'error');
     }
   };
 
@@ -1490,6 +1764,14 @@ export function WorldMapView({
   }, [viewMinX, viewMinZ, viewWidthWorld, viewHeightWorld]);
 
   const seedBaseImage = useMemo(() => {
+    if (seedViewDisabledForEveryone) {
+      return renderGrassChunkBandToDataUrl(
+        seedBandCoords.cMinX,
+        seedBandCoords.cMaxX,
+        seedBandCoords.cMinZ,
+        seedBandCoords.cMaxZ
+      );
+    }
     if (!showSeedBaseLayer) return null;
     return renderSeedChunkBandToDataUrl(
       seedBandCoords.cMinX,
@@ -1500,7 +1782,7 @@ export function WorldMapView({
       worldVersion,
       (cx, cz) => resolveChunkRenderContext(cx, cz, compiledFrontier)
     );
-  }, [showSeedBaseLayer, seedBandCoords, worldSeed, worldVersion, compiledFrontier]);
+  }, [seedViewDisabledForEveryone, showSeedBaseLayer, seedBandCoords, worldSeed, worldVersion, compiledFrontier]);
 
   // Dynamic readable grid interval (powers of 2 or clean multiples: 10, 25, 50, 100, 250, 512)
   const gridStep = useMemo(() => {
@@ -1564,54 +1846,169 @@ export function WorldMapView({
     ? resolveChunkRenderContext(cursorChunk.chunkX, cursorChunk.chunkZ, compiledFrontier)
     : null;
 
+  const isMapFocusedLayout = isFullView || viewMode === 'map_only';
+
+  const handleOpenMyShopEditor = () => {
+    if (!activeCitizen || ownedMerchants.length === 0) return;
+    const pinnedStore = mapFeatures.find(
+      (mf) =>
+        mf.kind === 'store' &&
+        (mf.ownerCitizenDocId === activeCitizen.docId ||
+          (mf.merchantDocId && ownedMerchantDocIds.has(mf.merchantDocId)))
+    );
+    if (pinnedStore) {
+      openEditFeatureForm(pinnedStore);
+      setIsFullView(false);
+      focusBox(pinnedStore.minX, pinnedStore.maxX, pinnedStore.minZ, pinnedStore.maxZ);
+      return;
+    }
+    const mr = unpinnedOwnedMerchants[0] || ownedMerchants[0];
+    if (mr) {
+      openNewFeatureForm('store', {
+        name: mr.businessName || mr.docId,
+        areaCode: mr.areaCode || activeCitizen.homeAreaCode || 'MC-01',
+        storeCategory: mr.businessCategory || 'Retail Store',
+        merchantDocId: mr.docId,
+        ownerCz: activeCitizen.docId,
+      });
+      setIsFullView(false);
+    }
+  };
+
   return (
-    <div className="space-y-4">
-      {/* Top Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {!embedded ? (
-            <div>
-              <h2 className="font-display text-lg font-bold text-slate-900 flex items-center gap-2">
-                <MapIcon className="w-5 h-5 text-blue-700" />
-                <span>Federal Civic Atlas &amp; World Coordinate Map</span>
-              </h2>
-              <p className="text-xs text-slate-600 mt-0.5">
-                Real-time coordinate map of Highways, Roads, Claimable &amp; Taken Plots, Ports, Government/Private Land, Borders, Checkpoints, and uploaded overhead captures.
-              </p>
-            </div>
-          ) : (
-            <div className="text-xs font-semibold text-slate-800 flex items-center gap-2">
-              <MapIcon className="w-4 h-4 text-blue-700" />
-              <span>Interactive World Map Layer</span>
-            </div>
-          )}
-          <div className="flex flex-wrap items-center gap-2">
+    <div
+      className={
+        isFullView
+          ? 'fixed inset-0 z-50 bg-slate-950 flex flex-col overflow-hidden'
+          : 'space-y-4'
+      }
+    >
+      {/* Top Toolbar (shown in normal Studio/Map Mode; tucked into floating HUD during Full View) */}
+      {!isFullView && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {!embedded ? (
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900 flex items-center gap-2">
+                  <MapIcon className="w-5 h-5 text-blue-700" />
+                  <span>Federal Civic Atlas &amp; World Coordinate Map</span>
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  {canEdit
+                    ? 'High-precision coordinate map of Highways, Roads, Claimable & Taken Plots, Ports, Lands, Borders, Checkpoints, and F2 chunk captures.'
+                    : isCitizenShopOwner
+                    ? 'View-only World Atlas · Shop owners may update their own shop name, details, and coordinates.'
+                    : 'View-only World Atlas · Browse stores, roads, districts, plots, and Chunk PIN codes.'}
+                </p>
+              </div>
+            ) : (
+              <div className="text-xs font-semibold text-slate-800 flex items-center gap-2">
+                <MapIcon className="w-4 h-4 text-blue-700" />
+                <span>
+                  {canEdit
+                    ? 'Interactive World Map Layer'
+                    : isCitizenShopOwner
+                    ? 'World Map (View + My Shop Info)'
+                    : 'World Map (View Only)'}
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Atlas Studio vs Map Mode Switch */}
+              <div
+                role="tablist"
+                aria-label="Map presentation mode"
+                className="inline-flex bg-slate-100 border border-slate-200 rounded-lg p-0.5 text-xs"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'studio'}
+                  onClick={() => setViewMode('studio')}
+                  className={`px-2.5 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                    viewMode === 'studio'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Atlas Studio
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'map_only'}
+                  onClick={() => {
+                    setViewMode('map_only');
+                    setShowUploadPanel('none');
+                  }}
+                  className={`px-2.5 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                    viewMode === 'map_only'
+                      ? 'bg-blue-700 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Map Mode
+                </button>
+              </div>
+
               <button
                 type="button"
-                onClick={() =>
-                  setShowUploadPanel((v) => (v === 'screenshot' ? 'none' : 'screenshot'))
-                }
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap ${
-                  showUploadPanel === 'screenshot'
-                    ? 'bg-blue-700 text-white border-blue-700'
-                    : 'text-blue-800 bg-blue-50 border-blue-200 hover:bg-blue-100'
-                }`}
+                onClick={() => setIsFullView(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer whitespace-nowrap"
               >
-                <Camera className="w-3.5 h-3.5" />
-                <span>Chunk Screenshot &amp; Seed Map</span>
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>Full Map View</span>
               </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setShowUploadPanel((v) => (v === 'worldfile' ? 'none' : 'worldfile'))
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Import .mcworld / .mca / JSON</span>
-              </button>
+
               {canEdit && (
                 <>
+                  <button
+                    type="button"
+                    disabled={togglingSeedGlobal}
+                    onClick={() => void handleToggleDisableSeedView()}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap ${
+                      seedViewDisabledForEveryone
+                        ? 'bg-emerald-700 text-white border-emerald-800 hover:bg-emerald-800'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                    title="When disabled, procedural seed terrain is hidden for everyone and unphotographed areas show pure green grass"
+                  >
+                    {seedViewDisabledForEveryone ? (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {seedViewDisabledForEveryone
+                        ? 'Seed Off (Green Grass)'
+                        : 'Disable Seed View'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setShowUploadPanel((v) => (v === 'screenshot' ? 'none' : 'screenshot'))
+                    }
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap ${
+                      showUploadPanel === 'screenshot'
+                        ? 'bg-blue-700 text-white border-blue-700'
+                        : 'text-blue-800 bg-blue-50 border-blue-200 hover:bg-blue-100'
+                    }`}
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Chunk Screenshot &amp; Seed Map</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setShowUploadPanel((v) => (v === 'worldfile' ? 'none' : 'worldfile'))
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Import .mcworld / .mca / JSON</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => openNewFeatureForm('store')}
@@ -1623,113 +2020,141 @@ export function WorldMapView({
                   <button
                     type="button"
                     onClick={() => openNewFeatureForm('district')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer whitespace-nowrap"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add Place / Zone</span>
                   </button>
                 </>
               )}
+
+              {isCitizenShopOwner && (
+                <button
+                  type="button"
+                  onClick={handleOpenMyShopEditor}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-900 bg-rose-50 border border-rose-300 rounded-lg hover:bg-rose-100 cursor-pointer whitespace-nowrap"
+                >
+                  <Store className="w-3.5 h-3.5" />
+                  <span>
+                    {unpinnedOwnedMerchants.length > 0 &&
+                    mapFeatures.every(
+                      (mf) =>
+                        !(mf.kind === 'store' && mf.ownerCitizenDocId === activeCitizen?.docId)
+                    )
+                      ? 'Pin My Shop'
+                      : 'Manage My Shop'}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
 
-          {/* Filter & Layer Controls */}
-          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200 text-xs">
-            <div className="relative flex-1 min-w-[220px]">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search stores, districts, roads, addresses, plots, or Chunk PIN (e.g. 500500)..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-              />
-            </div>
-            <select
-              value={kindFilter}
-              onChange={(e) => setKindFilter(e.target.value as MapFeatureKind | 'ALL')}
-              className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-            >
-              <option value="ALL">All Map Types ({mapFeatures.length + plots.length})</option>
-              {Object.values(MAP_KIND_META).map((m) => (
-                <option key={m.kind} value={m.kind}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={() => setShowSeedBaseLayer((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer whitespace-nowrap ${
-                showSeedBaseLayer
-                  ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
-                  : 'bg-white text-slate-500 border-slate-300'
-              }`}
-            >
-              Seed Base
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowFeaturesLayer((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer whitespace-nowrap ${
-                showFeaturesLayer
-                  ? 'bg-blue-50 text-blue-800 border-blue-300'
-                  : 'bg-white text-slate-500 border-slate-300'
-              }`}
-            >
-              Zones ({filteredFeatures.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowPlotsLayer((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer whitespace-nowrap ${
-                showPlotsLayer
-                  ? 'bg-amber-50 text-amber-900 border-amber-300'
-                  : 'bg-white text-slate-500 border-slate-300'
-              }`}
-            >
-              Plots ({filteredPlots.length})
-            </button>
-            {overlays.length > 0 && (
+          {/* Filter & Layer Controls (in Studio mode; Map Mode uses floating map HUD controls) */}
+          {!isMapFocusedLayout && (
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200 text-xs">
+              <div className="relative flex-1 min-w-[220px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search stores, districts, roads, addresses, plots, or Chunk PIN (e.g. 500500)..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <select
+                value={kindFilter}
+                onChange={(e) => setKindFilter(e.target.value as MapFeatureKind | 'ALL')}
+                className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+              >
+                <option value="ALL">All Map Types ({mapFeatures.length + plots.length})</option>
+                {Object.values(MAP_KIND_META).map((m) => (
+                  <option key={m.kind} value={m.kind}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+              {seedViewDisabledForEveryone ? (
+                <span className="px-2.5 py-1.5 rounded-lg border font-medium bg-emerald-50 text-emerald-900 border-emerald-300 whitespace-nowrap">
+                  Green Grass Base (Seed Off)
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowSeedBaseLayer((v) => !v)}
+                  className={`px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer whitespace-nowrap ${
+                    showSeedBaseLayer
+                      ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                      : 'bg-white text-slate-500 border-slate-300'
+                  }`}
+                >
+                  Seed Base
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setShowOverlaysLayer((v) => !v)}
+                onClick={() => setShowFeaturesLayer((v) => !v)}
                 className={`px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer whitespace-nowrap ${
-                  showOverlaysLayer
-                    ? 'bg-teal-50 text-teal-800 border-teal-300'
+                  showFeaturesLayer
+                    ? 'bg-blue-50 text-blue-800 border-blue-300'
                     : 'bg-white text-slate-500 border-slate-300'
                 }`}
               >
-                Chunk Photos ({overlays.length})
+                Zones ({filteredFeatures.length})
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowChunkGrid((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer whitespace-nowrap ${
-                showChunkGrid
-                  ? 'bg-indigo-700 text-white border-indigo-700'
-                  : 'bg-white text-slate-600 border-slate-300'
-              }`}
-            >
-              16×16 Chunks
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowGrid((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer whitespace-nowrap ${
-                showGrid
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-600 border-slate-300'
-              }`}
-            >
-              Grid
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => setShowPlotsLayer((v) => !v)}
+                className={`px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer whitespace-nowrap ${
+                  showPlotsLayer
+                    ? 'bg-amber-50 text-amber-900 border-amber-300'
+                    : 'bg-white text-slate-500 border-slate-300'
+                }`}
+              >
+                Plots ({filteredPlots.length})
+              </button>
+              {overlays.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowOverlaysLayer((v) => !v)}
+                  className={`px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer whitespace-nowrap ${
+                    showOverlaysLayer
+                      ? 'bg-teal-50 text-teal-800 border-teal-300'
+                      : 'bg-white text-slate-500 border-slate-300'
+                  }`}
+                >
+                  Chunk Photos ({overlays.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowChunkGrid((v) => !v)}
+                className={`px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer whitespace-nowrap ${
+                  showChunkGrid
+                    ? 'bg-indigo-700 text-white border-indigo-700'
+                    : 'bg-white text-slate-600 border-slate-300'
+                }`}
+              >
+                16×16 Chunks
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowGrid((v) => !v)}
+                className={`px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer whitespace-nowrap ${
+                  showGrid
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-600 border-slate-300'
+                }`}
+              >
+                Grid
+              </button>
+            </div>
+          )}
         </div>
+      )}
 
-      {/* Chunk-Based Overhead Screenshot & Seed Map Studio */}
-      {showUploadPanel === 'screenshot' && (
+      {/* Chunk-Based Overhead Screenshot & Seed Map Studio (Operators Only) */}
+      {!isFullView && canEdit && showUploadPanel === 'screenshot' && (
         <div className="bg-white border border-blue-300 rounded-xl p-5 space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -2036,7 +2461,7 @@ export function WorldMapView({
             </div>
           </div>
 
-          {/* Step 2: Interactive Chunk Selector with Live Seed Map Preview */}
+          {/* Step 2: Interactive Chunk Selector with Live Seed/Grass Map Preview */}
           <ChunkSelectorPreview
             seed={worldSeed}
             versionId={worldVersion}
@@ -2046,14 +2471,15 @@ export function WorldMapView({
             overlays={overlays}
             mapCenterWorld={centerWorld}
             compiledFrontier={compiledFrontier}
+            disableSeedView={seedViewDisabledForEveryone}
             onSelectChunk={(cx, cz) => {
               setSelectedChunkX(cx);
               setSelectedChunkZ(cz);
               const b = chunkBounds(cx, cz, chunkSpan);
               focusBox(b.minX, b.maxX, b.minZ, b.maxZ);
             }}
-            onToggleNonRenderChunk={handleToggleNonRenderChunk}
-            onSetCutoffFromChunk={handleSetCutoffFromChunk}
+            onToggleNonRenderChunk={seedViewDisabledForEveryone ? undefined : handleToggleNonRenderChunk}
+            onSetCutoffFromChunk={seedViewDisabledForEveryone ? undefined : handleSetCutoffFromChunk}
           />
 
           {/* Step 3: Auto-Detected Natural Highest Point & Custom Override */}
@@ -2178,20 +2604,73 @@ export function WorldMapView({
             </div>
           </div>
 
+          {/* Universal Aspect-Ratio Auto-Crop + Per-Chunk Auto-Cut Settings */}
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5 text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+              <div className="space-y-1">
+                <label className="font-semibold text-slate-900 flex items-center gap-1.5">
+                  <Crop className="w-3.5 h-3.5 text-blue-700" />
+                  <span>Universal Aspect-Ratio Auto-Crop (Any Window / Resolution → 1:1 Chunk Fit)</span>
+                </label>
+                <select
+                  value={f2CropMode}
+                  onChange={(e) => setF2CropMode(e.target.value as ScreenshotCropMode)}
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                >
+                  <option value="fov_exact">
+                    Auto-Detect Any Aspect Ratio + Vertical FOV Trim (1869×1051, 1920×1080, 21:9, 4:3, Portrait)
+                  </option>
+                  <option value="center_square">
+                    Max Centered Square for Any Aspect Ratio (min(W, H) × min(W, H))
+                  </option>
+                  <option value="none">No Crop (Keep Full Original Image)</option>
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="inline-flex items-start gap-2 cursor-pointer font-semibold text-slate-900">
+                  <input
+                    type="checkbox"
+                    checked={autoCutPerChunk}
+                    onChange={(e) => setAutoCutPerChunk(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-400"
+                  />
+                  <span className="flex items-center gap-1.5">
+                    <Scissors className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <span>
+                      Auto-Cut Multi-Chunk Photos per 1×1 Chunk (non-breaking overlap)
+                    </span>
+                  </span>
+                </label>
+                <p className="text-[11px] text-slate-600 pl-6">
+                  Slices {chunkSpan}×{chunkSpan} photos into individual 1×1 chunk tiles. Replacing 1 chunk inside a 2×2 group keeps the other 3 chunks intact.
+                </p>
+              </div>
+            </div>
+            {lastCaptureSummary && (
+              <p className="text-[11px] font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2.5 py-1.5">
+                Last Capture: {lastCaptureSummary}
+              </p>
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex flex-wrap items-center gap-3">
               <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer">
                 <Upload className="w-4 h-4" />
                 <span>
                   {shotBusy
-                    ? 'Layering Chunk Photo...'
-                    : `Upload Chunk (${selectedChunkX}, ${selectedChunkZ}) Photo`}
+                    ? 'Processing & Slicing...'
+                    : `Select Screenshot for (${selectedChunkX}, ${selectedChunkZ})`}
                 </span>
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/webp"
                   disabled={shotBusy}
-                  onChange={(e) => void handleScreenshotUpload(e.target.files?.[0] || null)}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    e.target.value = '';
+                    void handleScreenshotUpload(f);
+                  }}
                   className="sr-only"
                 />
               </label>
@@ -2203,18 +2682,325 @@ export function WorldMapView({
                   onChange={(e) => setReplaceMatchingChunk(e.target.checked)}
                   className="rounded border-slate-400"
                 />
-                <span>Replace identical chunk capture if re-uploaded</span>
+                <span>Overwrite &amp; auto-cut overlapping chunk(s) cleanly</span>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={skipCropPreview}
+                  onChange={(e) => setSkipCropPreview(e.target.checked)}
+                  className="rounded border-slate-400"
+                />
+                <span>Instant save (skip crop preview)</span>
               </label>
             </div>
             <span className="text-[11px] text-slate-500">
-              Chunk photos layer cleanly over the Seed + Version base map &amp; are saved locally in IndexedDB.
+              {seedViewDisabledForEveryone
+                ? 'Chunk photos layer over green grass base & save locally in IndexedDB.'
+                : 'Chunk photos layer cleanly over the Seed + Version base map & save locally in IndexedDB.'}
             </span>
           </div>
+
+          {/* Interactive Aspect-Ratio Crop Preview & Tuner */}
+          {pendingScreenshot && pendingCropBox && (
+            <div className="bg-slate-900 text-white rounded-xl p-4 space-y-3 border border-slate-700">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                    <Crop className="w-3.5 h-3.5" />
+                    <span>
+                      Crop Preview · {pendingScreenshot.srcWidth}×{pendingScreenshot.srcHeight} ({pendingCropBox.aspectLabel})
+                    </span>
+                  </h4>
+                  <p className="text-[11px] text-slate-300 font-mono mt-0.5">
+                    {f2CropMode === 'none'
+                      ? `Full image ${pendingScreenshot.srcWidth}×${pendingScreenshot.srcHeight} (no crop)`
+                      : `Crop box: ${pendingCropBox.cropSize}×${pendingCropBox.cropSize} px at (${pendingCropBox.cropX}, ${pendingCropBox.cropY}) · ${Math.round(pendingCropBox.fovFraction * 100)}% vertical FOV match`}
+                    {pendingCropBox.clippedByWidth && (
+                      <span className="text-amber-300"> · Narrow portrait clamped to max width</span>
+                    )}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCropZoomMul(1);
+                      setCropOffsetX(0);
+                      setCropOffsetY(0);
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-medium bg-slate-800 hover:bg-slate-700 rounded border border-slate-600 cursor-pointer"
+                  >
+                    Reset Optimal Auto
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!pendingScreenshot || f2CropMode === 'none') return;
+                      const base = computeOptimalCropBox(
+                        pendingScreenshot.srcWidth,
+                        pendingScreenshot.srcHeight,
+                        {
+                          cropMode: f2CropMode,
+                          chunkSpan,
+                          heightToAdd: cameraPlan.heightToAdd,
+                          fovDeg: cameraPlan.fovDeg,
+                        }
+                      );
+                      setCropZoomMul(Math.max(1, base.maxSquare / Math.max(16, base.cropSize)));
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-medium bg-slate-800 hover:bg-slate-700 rounded border border-slate-600 cursor-pointer"
+                  >
+                    Max Square ({pendingCropBox.maxSquare}px)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingScreenshot(null)}
+                    className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                    title="Discard screenshot"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+                <div className="lg:col-span-8 flex justify-center bg-black/50 rounded-lg p-2 border border-slate-700 overflow-hidden">
+                  <div
+                    ref={cropPreviewContainerRef}
+                    className="relative inline-block select-none touch-none max-h-[340px]"
+                    style={{
+                      aspectRatio: `${pendingScreenshot.srcWidth} / ${pendingScreenshot.srcHeight}`,
+                      maxWidth: '100%',
+                    }}
+                    onPointerDown={(e) => {
+                      if (f2CropMode === 'none') return;
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      cropDragStateRef.current = {
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        baseOffX: cropOffsetX,
+                        baseOffY: cropOffsetY,
+                      };
+                    }}
+                    onPointerMove={(e) => {
+                      const drag = cropDragStateRef.current;
+                      const boxEl = cropPreviewContainerRef.current;
+                      if (!drag || !boxEl || !pendingCropBox) return;
+                      const rect = boxEl.getBoundingClientRect();
+                      const slackX = pendingCropBox.srcWidth - pendingCropBox.cropSize;
+                      const slackY = pendingCropBox.srcHeight - pendingCropBox.cropSize;
+                      if (slackX > 0 && rect.width > 0) {
+                        const dxImg = ((e.clientX - drag.startX) / rect.width) * pendingCropBox.srcWidth;
+                        const nextX = Math.max(-1, Math.min(1, drag.baseOffX + (dxImg * 2) / slackX));
+                        setCropOffsetX(Number(nextX.toFixed(3)));
+                      }
+                      if (slackY > 0 && rect.height > 0) {
+                        const dyImg = ((e.clientY - drag.startY) / rect.height) * pendingCropBox.srcHeight;
+                        const nextY = Math.max(-1, Math.min(1, drag.baseOffY + (dyImg * 2) / slackY));
+                        setCropOffsetY(Number(nextY.toFixed(3)));
+                      }
+                    }}
+                    onPointerUp={() => {
+                      cropDragStateRef.current = null;
+                    }}
+                    onPointerCancel={() => {
+                      cropDragStateRef.current = null;
+                    }}
+                  >
+                    <img
+                      src={pendingScreenshot.dataUrl}
+                      alt="Screenshot crop preview"
+                      className="block w-full h-full object-contain max-h-[340px] pointer-events-none rounded"
+                    />
+
+                    {f2CropMode !== 'none' && (
+                      <>
+                        {/* Dim outside area using 4 clean strips */}
+                        <div
+                          className="absolute inset-x-0 top-0 bg-slate-950/65 pointer-events-none"
+                          style={{
+                            height: `${(pendingCropBox.cropY / pendingCropBox.srcHeight) * 100}%`,
+                          }}
+                        />
+                        <div
+                          className="absolute inset-x-0 bottom-0 bg-slate-950/65 pointer-events-none"
+                          style={{
+                            height: `${((pendingCropBox.srcHeight - pendingCropBox.cropY - pendingCropBox.cropSize) / pendingCropBox.srcHeight) * 100}%`,
+                          }}
+                        />
+                        <div
+                          className="absolute left-0 bg-slate-950/65 pointer-events-none"
+                          style={{
+                            top: `${(pendingCropBox.cropY / pendingCropBox.srcHeight) * 100}%`,
+                            height: `${(pendingCropBox.cropSize / pendingCropBox.srcHeight) * 100}%`,
+                            width: `${(pendingCropBox.cropX / pendingCropBox.srcWidth) * 100}%`,
+                          }}
+                        />
+                        <div
+                          className="absolute right-0 bg-slate-950/65 pointer-events-none"
+                          style={{
+                            top: `${(pendingCropBox.cropY / pendingCropBox.srcHeight) * 100}%`,
+                            height: `${(pendingCropBox.cropSize / pendingCropBox.srcHeight) * 100}%`,
+                            width: `${((pendingCropBox.srcWidth - pendingCropBox.cropX - pendingCropBox.cropSize) / pendingCropBox.srcWidth) * 100}%`,
+                          }}
+                        />
+
+                        {/* Active Square Crop Frame + Chunk Slice Grid */}
+                        <div
+                          className="absolute border-2 border-emerald-400 cursor-move"
+                          style={{
+                            left: `${(pendingCropBox.cropX / pendingCropBox.srcWidth) * 100}%`,
+                            top: `${(pendingCropBox.cropY / pendingCropBox.srcHeight) * 100}%`,
+                            width: `${(pendingCropBox.cropSize / pendingCropBox.srcWidth) * 100}%`,
+                            height: `${(pendingCropBox.cropSize / pendingCropBox.srcHeight) * 100}%`,
+                          }}
+                        >
+                          {chunkSpan > 1 &&
+                            Array.from({ length: chunkSpan - 1 }).map((_, idx) => {
+                              const pct = ((idx + 1) / chunkSpan) * 100;
+                              return (
+                                <React.Fragment key={idx}>
+                                  <div
+                                    className="absolute inset-y-0 border-l border-dashed border-emerald-300/75 pointer-events-none"
+                                    style={{ left: `${pct}%` }}
+                                  />
+                                  <div
+                                    className="absolute inset-x-0 border-t border-dashed border-emerald-300/75 pointer-events-none"
+                                    style={{ top: `${pct}%` }}
+                                  />
+                                </React.Fragment>
+                              );
+                            })}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="lg:col-span-4 space-y-3 text-xs">
+                  {f2CropMode !== 'none' && (
+                    <>
+                      <label className="block space-y-1">
+                        <span className="flex justify-between text-slate-200 font-medium">
+                          <span>Crop Frame Size</span>
+                          <span className="font-mono text-emerald-300">
+                            {pendingCropBox.cropSize}×{pendingCropBox.cropSize} px
+                          </span>
+                        </span>
+                        <input
+                          type="range"
+                          min={0.35}
+                          max={
+                            f2CropMode === 'center_square'
+                              ? 1
+                              : Math.max(
+                                  1,
+                                  pendingCropBox.maxSquare /
+                                    Math.max(
+                                      16,
+                                      Math.min(
+                                        pendingCropBox.maxSquare,
+                                        Math.round(pendingCropBox.srcHeight * pendingCropBox.fovFraction)
+                                      )
+                                    )
+                                )
+                          }
+                          step={0.01}
+                          value={cropZoomMul}
+                          onChange={(e) => setCropZoomMul(Number(e.target.value))}
+                          className="w-full accent-emerald-400"
+                        />
+                      </label>
+
+                      {pendingCropBox.srcWidth > pendingCropBox.cropSize && (
+                        <label className="block space-y-1">
+                          <span className="flex justify-between text-slate-200 font-medium">
+                            <span>Horizontal Pan (X)</span>
+                            <span className="font-mono text-slate-300">
+                              {pendingCropBox.cropX}px
+                            </span>
+                          </span>
+                          <input
+                            type="range"
+                            min={-1}
+                            max={1}
+                            step={0.01}
+                            value={cropOffsetX}
+                            onChange={(e) => setCropOffsetX(Number(e.target.value))}
+                            className="w-full accent-emerald-400"
+                          />
+                        </label>
+                      )}
+
+                      {pendingCropBox.srcHeight > pendingCropBox.cropSize && (
+                        <label className="block space-y-1">
+                          <span className="flex justify-between text-slate-200 font-medium">
+                            <span>Vertical Pan (Y)</span>
+                            <span className="font-mono text-slate-300">
+                              {pendingCropBox.cropY}px
+                            </span>
+                          </span>
+                          <input
+                            type="range"
+                            min={-1}
+                            max={1}
+                            step={0.01}
+                            value={cropOffsetY}
+                            onChange={(e) => setCropOffsetY(Number(e.target.value))}
+                            className="w-full accent-emerald-400"
+                          />
+                        </label>
+                      )}
+
+                      <p className="text-[11px] text-slate-400">
+                        Drag inside the image or use the sliders to fine-tune the {chunkSpan}×{chunkSpan} chunk alignment for {pendingScreenshot.srcWidth}×{pendingScreenshot.srcHeight}.
+                      </p>
+                    </>
+                  )}
+
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={shotBusy}
+                      onClick={() =>
+                        void commitScreenshotUpload(
+                          pendingScreenshot.dataUrl,
+                          cropZoomMul,
+                          cropOffsetX,
+                          cropOffsetY
+                        )
+                      }
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg cursor-pointer"
+                    >
+                      <Check className="w-4 h-4" />
+                      <span>
+                        {shotBusy
+                          ? 'Applying...'
+                          : autoCutPerChunk && chunkSpan > 1
+                            ? `Crop & Cut ${chunkSpan * chunkSpan} Chunks`
+                            : 'Apply Crop & Save'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={shotBusy}
+                      onClick={() => setPendingScreenshot(null)}
+                      className="px-3 py-2 text-xs font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-600 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Upload Worldfile / .mcworld Panel */}
-      {showUploadPanel === 'worldfile' && (
+      {/* Upload Worldfile / .mcworld Panel (Operators Only) */}
+      {!isFullView && canEdit && showUploadPanel === 'worldfile' && (
         <div className="bg-white border border-slate-300 rounded-xl p-5 space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -2329,23 +3115,53 @@ export function WorldMapView({
         </div>
       )}
 
-      {/* Add / Edit Coordinate Zone Modal Card */}
-      {showEditor && canEdit && (
+      {/* Add / Edit Coordinate Zone OR Shop Owner Store Editor */}
+      {!isFullView && showEditor && (canEdit || isCitizenShopOwner) && (
         <form
           onSubmit={(e) => void handleSaveFeature(e)}
           className="bg-white border border-slate-300 rounded-xl p-5 space-y-4"
         >
           <div className="flex items-center justify-between gap-3">
-            <h3 className="text-sm font-bold text-slate-900">
-              {editingFeatureId ? 'Edit Map Coordinate Zone' : 'Add New Coordinate Zone / Marker'}
-            </h3>
-            <button
-              type="button"
-              onClick={() => setShowEditor(false)}
-              className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                {!canEdit
+                  ? editingFeatureId
+                    ? 'Manage My Shop Info & Location'
+                    : 'Pin My Shop on World Map'
+                  : editingFeatureId
+                  ? 'Edit Map Coordinate Zone'
+                  : 'Add New Coordinate Zone / Marker'}
+              </h3>
+              {!canEdit && (
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Shop Owner Edit Mode — update your store name, category, address, status, and map coordinates.
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const cx = Math.round(centerWorld.x);
+                  const cz = Math.round(centerWorld.z);
+                  setFMinX(String(cx - 3));
+                  setFMaxX(String(cx + 3));
+                  setFMinZ(String(cz - 3));
+                  setFMaxZ(String(cz + 3));
+                  notify(`Moved coordinates to current map center (${cx}, ${cz})`, 'info');
+                }}
+                className="px-2.5 py-1 text-[11px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 cursor-pointer"
+              >
+                Use Map Center
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowEditor(false)}
+                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           {/* Fast 2-corner paste */}
@@ -2375,9 +3191,10 @@ export function WorldMapView({
             <div>
               <label className="block text-[11px] font-medium text-slate-600 mb-1">Place / Zone Type</label>
               <select
-                value={fKind}
+                value={!canEdit ? 'store' : fKind}
+                disabled={!canEdit}
                 onChange={(e) => setFKind(e.target.value as MapFeatureKind)}
-                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md disabled:bg-slate-100 disabled:text-slate-600"
               >
                 {Object.values(MAP_KIND_META).map((m) => (
                   <option key={m.kind} value={m.kind}>
@@ -2518,8 +3335,8 @@ export function WorldMapView({
                 onChange={(e) => setFMerchantDocId(e.target.value)}
                 className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
               >
-                <option value="">None / Unlinked</option>
-                {merchants.map((mr) => (
+                {canEdit && <option value="">None / Unlinked</option>}
+                {(canEdit ? merchants : ownedMerchants).map((mr) => (
                   <option key={mr.id} value={mr.docId}>
                     {mr.docId} — {mr.businessName || 'Merchant'}
                   </option>
@@ -2561,45 +3378,47 @@ export function WorldMapView({
             ))}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-            <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                Owner CZ ID (if taken / private)
-              </label>
-              <input
-                type="text"
-                value={fOwnerCz}
-                onChange={(e) => setFOwnerCz(e.target.value)}
-                placeholder="CZ-1001"
-                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-              />
+          {canEdit && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Owner CZ ID (if taken / private)
+                </label>
+                <input
+                  type="text"
+                  value={fOwnerCz}
+                  onChange={(e) => setFOwnerCz(e.target.value)}
+                  placeholder="CZ-1001"
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Claim / Dock Price (ION)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={fPriceIon}
+                  onChange={(e) => setFPriceIon(e.target.value)}
+                  placeholder="Optional"
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Multi-Point Path (Optional: X,Y,Z; X,Y,Z)
+                </label>
+                <input
+                  type="text"
+                  value={fPointsText}
+                  onChange={(e) => setFPointsText(e.target.value)}
+                  placeholder="15,64,20; 12,64,15; 10,64,10"
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                Claim / Dock Price (ION)
-              </label>
-              <input
-                type="number"
-                min={0}
-                value={fPriceIon}
-                onChange={(e) => setFPriceIon(e.target.value)}
-                placeholder="Optional"
-                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                Multi-Point Path (Optional: X,Y,Z; X,Y,Z)
-              </label>
-              <input
-                type="text"
-                value={fPointsText}
-                onChange={(e) => setFPointsText(e.target.value)}
-                placeholder="15,64,20; 12,64,15; 10,64,10"
-                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-              />
-            </div>
-          </div>
+          )}
 
           <div className="flex flex-wrap items-end gap-3">
             <div className="flex-1 min-w-[220px]">
@@ -2624,8 +3443,8 @@ export function WorldMapView({
         </form>
       )}
 
-      {/* PIN Code Lookup Action Strip when searching a Chunk PIN */}
-      {searchedPinTarget && (
+      {/* PIN Code Lookup Action Strip (Studio mode) */}
+      {!isFullView && !isMapFocusedLayout && searchedPinTarget && (
         <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 bg-blue-50 border border-blue-200 rounded-lg text-xs">
           <div className="font-mono text-blue-950 tabular-nums">
             <strong>PIN {searchedPinTarget.pinCode}</strong> · Chunk ({searchedPinTarget.chunkX}, {searchedPinTarget.chunkZ}) · Blocks X[{searchedPinTarget.minX}..{searchedPinTarget.maxX}] Z[{searchedPinTarget.minZ}..{searchedPinTarget.maxZ}]
@@ -2647,30 +3466,32 @@ export function WorldMapView({
               <Navigation className="w-3 h-3" />
               <span>Locate on Map</span>
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedChunkX(searchedPinTarget.chunkX);
-                setSelectedChunkZ(searchedPinTarget.chunkZ);
-                setShowUploadPanel('screenshot');
-                focusBox(
-                  searchedPinTarget.minX,
-                  searchedPinTarget.maxX,
-                  searchedPinTarget.minZ,
-                  searchedPinTarget.maxZ
-                );
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-900 bg-white border border-blue-300 hover:bg-blue-100 rounded-md cursor-pointer whitespace-nowrap"
-            >
-              <Camera className="w-3 h-3" />
-              <span>Target Chunk Photo</span>
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedChunkX(searchedPinTarget.chunkX);
+                  setSelectedChunkZ(searchedPinTarget.chunkZ);
+                  setShowUploadPanel('screenshot');
+                  focusBox(
+                    searchedPinTarget.minX,
+                    searchedPinTarget.maxX,
+                    searchedPinTarget.minZ,
+                    searchedPinTarget.maxZ
+                  );
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-900 bg-white border border-blue-300 hover:bg-blue-100 rounded-md cursor-pointer whitespace-nowrap"
+              >
+                <Camera className="w-3 h-3" />
+                <span>Target Chunk Photo</span>
+              </button>
+            )}
           </div>
         </div>
       )}
 
-      {/* Live Location Breadcrumb Strip (Google Maps Reverse Geocoding + Auto Chunk PIN at Cursor or Selection) */}
-      {activeBreadcrumb && (
+      {/* Live Location Breadcrumb Strip (Studio mode) */}
+      {!isFullView && !isMapFocusedLayout && activeBreadcrumb && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs">
           <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
             <MapPin className="w-3.5 h-3.5 text-rose-600 shrink-0" />
@@ -2696,66 +3517,76 @@ export function WorldMapView({
       )}
 
       {/* Main Canvas + Inspector Layout */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+      <div className={isFullView ? 'flex-1 min-h-0 flex' : 'grid grid-cols-1 xl:grid-cols-12 gap-4'}>
         {/* Interactive Map Canvas */}
-        <div className="xl:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
-          <div className="px-3.5 py-2.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-2.5 font-mono text-slate-700 tabular-nums">
-              <span className="font-semibold text-slate-900">
-                {hoverCoords
-                  ? `X ${hoverCoords.x}, Z ${hoverCoords.z} · Chunk (${cursorChunk?.chunkX ?? 0}, ${cursorChunk?.chunkZ ?? 0}) · PIN ${chunkToPinCode(cursorChunk?.chunkX ?? 0, cursorChunk?.chunkZ ?? 0)}`
-                  : 'Drag to pan · Scroll to zoom'}
-              </span>
-              {cursorRenderCtx && cursorRenderCtx.renderState !== 'rendered' && (
-                <>
-                  <span className="text-slate-400">·</span>
-                  <span
-                    className={
-                      cursorRenderCtx.renderState === 'non_render'
-                        ? 'text-red-700 font-semibold'
-                        : 'text-indigo-700 font-semibold'
-                    }
-                  >
-                    {cursorRenderCtx.renderState === 'non_render'
-                      ? 'Non-Render Cutoff'
-                      : `Under Render (${cursorRenderCtx.versionId})`}
-                  </span>
-                </>
-              )}
-              <span className="text-slate-400">·</span>
-              <span>
-                Base {worldSeed || '0'} ({getVersionPreset(worldVersion).edition})
-              </span>
-              <span className="text-slate-400">·</span>
-              <span>{zoom.toFixed(2)} px/blk</span>
+        <div
+          className={
+            isFullView
+              ? 'flex-1 h-full flex flex-col overflow-hidden relative'
+              : `${isMapFocusedLayout ? 'xl:col-span-12' : 'xl:col-span-8'} bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col`
+          }
+        >
+          {!isMapFocusedLayout && (
+            <div className="px-3.5 py-2.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2.5 font-mono text-slate-700 tabular-nums">
+                <span className="font-semibold text-slate-900">
+                  {hoverCoords
+                    ? `X ${hoverCoords.x}, Z ${hoverCoords.z} · Chunk (${cursorChunk?.chunkX ?? 0}, ${cursorChunk?.chunkZ ?? 0}) · PIN ${chunkToPinCode(cursorChunk?.chunkX ?? 0, cursorChunk?.chunkZ ?? 0)}`
+                    : 'Drag to pan · Scroll to zoom'}
+                </span>
+                {!seedViewDisabledForEveryone && cursorRenderCtx && cursorRenderCtx.renderState !== 'rendered' && (
+                  <>
+                    <span className="text-slate-400">·</span>
+                    <span
+                      className={
+                        cursorRenderCtx.renderState === 'non_render'
+                          ? 'text-red-700 font-semibold'
+                          : 'text-indigo-700 font-semibold'
+                      }
+                    >
+                      {cursorRenderCtx.renderState === 'non_render'
+                        ? 'Non-Render Cutoff'
+                        : `Under Render (${cursorRenderCtx.versionId})`}
+                    </span>
+                  </>
+                )}
+                <span className="text-slate-400">·</span>
+                <span>
+                  {seedViewDisabledForEveryone
+                    ? 'Grass Base (Seed Off)'
+                    : `Base ${worldSeed || '0'} (${getVersionPreset(worldVersion).edition})`}
+                </span>
+                <span className="text-slate-400">·</span>
+                <span>{zoom.toFixed(2)} px/blk</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(48, z * 1.25))}
+                  className="p-1.5 bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                  title="Zoom In"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(0.15, z / 1.25))}
+                  className="p-1.5 bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                  title="Zoom Out"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={fitAllBounds}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                >
+                  <Maximize2 className="w-3 h-3" />
+                  <span>Fit All</span>
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setZoom((z) => Math.min(48, z * 1.25))}
-                className="p-1.5 bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
-                title="Zoom In"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setZoom((z) => Math.max(0.15, z / 1.25))}
-                className="p-1.5 bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
-                title="Zoom Out"
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={fitAllBounds}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
-              >
-                <Maximize2 className="w-3 h-3" />
-                <span>Fit All</span>
-              </button>
-            </div>
-          </div>
+          )}
 
           <div
             ref={viewportRef}
@@ -2764,18 +3595,382 @@ export function WorldMapView({
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerLeave={handlePointerUp}
-            className={`relative w-full h-[500px] sm:h-[560px] bg-[#f8fafc] select-none overflow-hidden touch-none ${
-              isDragging ? 'cursor-grabbing' : 'cursor-grab'
-            }`}
+            className={`relative w-full select-none overflow-hidden touch-none ${
+              seedViewDisabledForEveryone ? 'bg-[#6ba649]' : 'bg-[#f8fafc]'
+            } ${
+              isFullView
+                ? 'flex-1 h-full'
+                : isMapFocusedLayout
+                ? 'h-[620px] sm:h-[700px]'
+                : 'h-[500px] sm:h-[560px]'
+            } ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
           >
+            {/* Map Mode & Full Map View Floating Google-Maps-Style Top Search & Filter Bar */}
+            {isMapFocusedLayout && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none"
+              >
+                <div className="pointer-events-auto flex flex-wrap items-center gap-2 max-w-full">
+                  <div className="relative flex items-center bg-white/95 backdrop-blur-xs border border-slate-300 rounded-lg shadow-md w-64 sm:w-80">
+                    <Search className="w-4 h-4 text-slate-500 ml-3 shrink-0" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search places, stores, roads, PIN..."
+                      className="w-full px-2.5 py-2 text-xs bg-transparent focus:outline-none text-slate-900"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="p-1.5 mr-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        aria-label="Clear search"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {searchedPinTarget && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        focusBox(
+                          searchedPinTarget.minX,
+                          searchedPinTarget.maxX,
+                          searchedPinTarget.minZ,
+                          searchedPinTarget.maxZ
+                        );
+                        setShowChunkGrid(true);
+                      }}
+                      className="px-2.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg shadow-md cursor-pointer whitespace-nowrap"
+                    >
+                      Go PIN {searchedPinTarget.pinCode}
+                    </button>
+                  )}
+
+                  {/* Map Category Quick Chips */}
+                  <div className="hidden md:flex items-center gap-1 bg-white/95 backdrop-blur-xs border border-slate-300 rounded-lg p-1 shadow-md">
+                    {(
+                      [
+                        { id: 'ALL', label: 'All' },
+                        { id: 'store', label: 'Stores' },
+                        { id: 'district', label: 'Districts' },
+                        { id: 'road', label: 'Roads' },
+                        { id: 'housing_area', label: 'Housing' },
+                        { id: 'taken_plot', label: 'Plots' },
+                      ] as const
+                    ).map((cat) => {
+                      const active = kindFilter === cat.id;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setKindFilter(cat.id)}
+                          className={`px-2.5 py-1 text-[11px] font-semibold rounded-md cursor-pointer whitespace-nowrap transition-colors ${
+                            active
+                              ? 'bg-slate-900 text-white'
+                              : 'text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {cat.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Top-Right Full View / Exit Actions */}
+                <div className="pointer-events-auto flex items-center gap-2">
+                  {isCitizenShopOwner && (
+                    <button
+                      type="button"
+                      onClick={handleOpenMyShopEditor}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-rose-900 bg-white/95 border border-rose-300 rounded-lg shadow-md hover:bg-rose-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <Store className="w-3.5 h-3.5 text-rose-700" />
+                      <span>Manage My Shop</span>
+                    </button>
+                  )}
+                  {isFullView ? (
+                    <button
+                      type="button"
+                      onClick={() => setIsFullView(false)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-md cursor-pointer whitespace-nowrap"
+                    >
+                      <Minimize2 className="w-3.5 h-3.5" />
+                      <span>Exit Full View (Esc)</span>
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('studio')}
+                        className="px-3 py-2 text-xs font-semibold text-slate-800 bg-white/95 border border-slate-300 rounded-lg shadow-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                      >
+                        Atlas Studio
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsFullView(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-md cursor-pointer whitespace-nowrap"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                        <span>Full View</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Map Mode & Full Map View Floating Bottom-Right Layer + Zoom Stack */}
+            {isMapFocusedLayout && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute bottom-4 right-3 z-20 flex flex-col items-end gap-2"
+              >
+                <div className="flex flex-col bg-white/95 backdrop-blur-xs border border-slate-300 rounded-lg shadow-md overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setZoom((z) => Math.min(48, z * 1.28))}
+                    className="p-2 text-slate-800 hover:bg-slate-100 border-b border-slate-200 cursor-pointer"
+                    title="Zoom In"
+                  >
+                    <ZoomIn className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoom((z) => Math.max(0.15, z / 1.28))}
+                    className="p-2 text-slate-800 hover:bg-slate-100 border-b border-slate-200 cursor-pointer"
+                    title="Zoom Out"
+                  >
+                    <ZoomOut className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={fitAllBounds}
+                    className="p-2 text-slate-800 hover:bg-slate-100 cursor-pointer"
+                    title="Fit All Mapped Features"
+                  >
+                    <Compass className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-1.5 bg-white/95 backdrop-blur-xs border border-slate-300 rounded-lg p-1.5 shadow-md text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setShowChunkGrid((v) => !v)}
+                    className={`px-2 py-1 rounded font-semibold cursor-pointer whitespace-nowrap ${
+                      showChunkGrid ? 'bg-indigo-700 text-white' : 'text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    16×16 Chunks
+                  </button>
+                  {overlays.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowOverlaysLayer((v) => !v)}
+                      className={`px-2 py-1 rounded font-semibold cursor-pointer whitespace-nowrap ${
+                        showOverlaysLayer ? 'bg-teal-700 text-white' : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      Photos
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowGrid((v) => !v)}
+                    className={`px-2 py-1 rounded font-semibold cursor-pointer whitespace-nowrap ${
+                      showGrid ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    Grid
+                  </button>
+                  {!seedViewDisabledForEveryone && (
+                    <button
+                      type="button"
+                      onClick={() => setShowSeedBaseLayer((v) => !v)}
+                      className={`px-2 py-1 rounded font-semibold cursor-pointer whitespace-nowrap ${
+                        showSeedBaseLayer ? 'bg-emerald-700 text-white' : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      Seed
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Map Mode & Full Map View Floating Bottom-Left Coordinate & PIN HUD */}
+            {isMapFocusedLayout && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute bottom-4 left-3 z-20 max-w-md bg-slate-900/90 text-white backdrop-blur-xs border border-slate-700 rounded-lg px-3 py-2 text-[11px] font-mono tabular-nums shadow-md space-y-0.5"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold">
+                    {hoverCoords
+                      ? `X ${hoverCoords.x}, Z ${hoverCoords.z}`
+                      : `Center ${Math.round(centerWorld.x)}, ${Math.round(centerWorld.z)}`}
+                  </span>
+                  <span className="text-slate-400">·</span>
+                  <span>
+                    Chunk ({cursorChunk?.chunkX ?? Math.floor(centerWorld.x / 16)},{' '}
+                    {cursorChunk?.chunkZ ?? Math.floor(centerWorld.z / 16)})
+                  </span>
+                  <span className="text-slate-400">·</span>
+                  <span className="text-sky-300 font-bold">
+                    PIN{' '}
+                    {chunkToPinCode(
+                      cursorChunk?.chunkX ?? Math.floor(centerWorld.x / 16),
+                      cursorChunk?.chunkZ ?? Math.floor(centerWorld.z / 16)
+                    )}
+                  </span>
+                  <span className="text-slate-400">·</span>
+                  <span className="text-emerald-300">
+                    {seedViewDisabledForEveryone ? 'Grass Base' : `Seed ${worldSeed || '0'}`}
+                  </span>
+                </div>
+                {activeBreadcrumb && activeBreadcrumb.parts.length > 0 && (
+                  <p className="font-sans text-[11px] text-slate-200 truncate">
+                    {activeBreadcrumb.parts.join(' · ')}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Map Mode & Full Map View Floating Place / Plot Card */}
+            {isMapFocusedLayout && selected && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute top-16 right-3 z-20 w-80 max-w-[calc(100vw-24px)] bg-white/95 backdrop-blur-xs border border-slate-300 rounded-xl p-3.5 shadow-lg space-y-2.5 text-xs"
+              >
+                {selected.source === 'feature' ? (
+                  <>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span
+                          className={`inline-block px-1.5 py-0.5 text-[10px] font-semibold rounded border ${
+                            MAP_KIND_META[selected.item.kind].badgeClass
+                          }`}
+                        >
+                          {MAP_KIND_META[selected.item.kind].label}
+                        </span>
+                        <h4 className="font-bold text-slate-900 text-sm mt-1 truncate">
+                          {selected.item.name}
+                        </h4>
+                        <p className="font-mono text-[11px] text-slate-600 tabular-nums">
+                          {selected.item.docId} · PIN{' '}
+                          {selected.item.pinCode ||
+                            deriveBoxPinInfo(
+                              selected.item.minX,
+                              selected.item.maxX,
+                              selected.item.minZ,
+                              selected.item.maxZ
+                            ).primaryPin}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelected(null)}
+                        className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    {(selected.item.streetAddress ||
+                      selected.item.roadName ||
+                      selected.item.districtName) && (
+                      <p className="text-[11px] text-slate-700">
+                        {[
+                          selected.item.streetAddress,
+                          selected.item.floorOrUnit,
+                          selected.item.buildingOrComplex,
+                          selected.item.roadName,
+                          selected.item.sectionName,
+                          selected.item.districtName,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    )}
+                    <p className="font-mono text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded px-2 py-1 tabular-nums">
+                      ({selected.item.minX}, {selected.item.minY}, {selected.item.minZ}) → (
+                      {selected.item.maxX}, {selected.item.maxY}, {selected.item.maxZ})
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cx = Math.round((selected.item.minX + selected.item.maxX) / 2);
+                          const cy = Math.round(selected.item.maxY) + 1;
+                          const cz = Math.round((selected.item.minZ + selected.item.maxZ) / 2);
+                          void navigator.clipboard?.writeText(`/tp @s ${cx} ${cy} ${cz}`);
+                          notify(`Copied /tp @s ${cx} ${cy} ${cz}`, 'info');
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
+                      >
+                        <Navigation className="w-3 h-3" />
+                        <span>Copy /tp</span>
+                      </button>
+                      {(canEdit || isOwnedStoreFeature(selected.item)) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsFullView(false);
+                            setViewMode('studio');
+                            openEditFeatureForm(selected.item);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>{!canEdit ? 'Edit My Shop' : 'Edit'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="inline-block px-1.5 py-0.5 text-[10px] font-semibold rounded border bg-amber-50 text-amber-900 border-amber-300">
+                          Citizen Plot Deed
+                        </span>
+                        <h4 className="font-bold text-slate-900 text-sm mt-1 truncate">
+                          {selected.item.name}
+                        </h4>
+                        <p className="font-mono text-[11px] text-slate-600 tabular-nums">
+                          {selected.item.docId} · Owner {selected.item.citizenDocId}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelected(null)}
+                        className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <p className="font-mono text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded px-2 py-1 tabular-nums">
+                      ({selected.item.minX}, {selected.item.minY}, {selected.item.minZ}) → (
+                      {selected.item.maxX}, {selected.item.maxY}, {selected.item.maxZ})
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
+
             <svg
               width={viewportSize.width}
               height={viewportSize.height}
               viewBox={`${viewMinX} ${viewMinZ} ${viewWidthWorld} ${viewHeightWorld}`}
               className="w-full h-full block"
             >
-              {/* Layer 1 (Base): Seed + Version Procedural Terrain Map */}
-              {showSeedBaseLayer && seedBaseImage && (
+              {/* Layer 1 (Base): Pure Green Grass (when Seed View Disabled) OR Seed + Version Terrain */}
+              {(seedViewDisabledForEveryone || showSeedBaseLayer) && seedBaseImage && (
                 <image
                   href={seedBaseImage.dataUrl}
                   x={seedBaseImage.minX}
@@ -2897,7 +4092,7 @@ export function WorldMapView({
               )}
 
               {/* Active Target Chunk Reticle while Chunk Studio is open */}
-              {showUploadPanel === 'screenshot' && (
+              {canEdit && !isFullView && showUploadPanel === 'screenshot' && (
                 <g pointerEvents="none">
                   <rect
                     x={targetChunkBounds.minX}
@@ -3120,44 +4315,46 @@ export function WorldMapView({
                 })}
             </svg>
 
-            {/* Map Legend strip anchored inside map */}
-            <div className="absolute bottom-2.5 left-2.5 right-2.5 pointer-events-none flex flex-wrap gap-1">
-              {(
-                [
-                  'district',
-                  'section',
-                  'highway',
-                  'road',
-                  'store',
-                  'housing_area',
-                  'apartment',
-                  'ready_to_claim_plot',
-                  'taken_plot',
-                  'gov_land',
-                  'no_info',
-                  'non_render',
-                  'under_render',
-                ] as MapFeatureKind[]
-              ).map((k) => {
-                const m = MAP_KIND_META[k];
-                return (
-                  <span
-                    key={k}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium bg-white/95 border border-slate-200 rounded shadow-xs text-slate-700"
-                  >
+            {/* Map Legend strip anchored inside map (Studio mode only) */}
+            {!isMapFocusedLayout && (
+              <div className="absolute bottom-2.5 left-2.5 right-2.5 pointer-events-none flex flex-wrap gap-1">
+                {(
+                  [
+                    'district',
+                    'section',
+                    'highway',
+                    'road',
+                    'store',
+                    'housing_area',
+                    'apartment',
+                    'ready_to_claim_plot',
+                    'taken_plot',
+                    'gov_land',
+                    'no_info',
+                    ...(!seedViewDisabledForEveryone ? (['non_render', 'under_render'] as MapFeatureKind[]) : []),
+                  ] as MapFeatureKind[]
+                ).map((k) => {
+                  const m = MAP_KIND_META[k];
+                  return (
                     <span
-                      className="w-2.5 h-2.5 rounded-xs border"
-                      style={{ backgroundColor: m.fill, borderColor: m.stroke }}
-                    />
-                    <span>{m.shortLabel}</span>
-                  </span>
-                );
-              })}
-            </div>
+                      key={k}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium bg-white/95 border border-slate-200 rounded shadow-xs text-slate-700"
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-xs border"
+                        style={{ backgroundColor: m.fill, borderColor: m.stroke }}
+                      />
+                      <span>{m.shortLabel}</span>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Right Panel: Selected Details, Overlay Controls, & Directory */}
+        {/* Right Panel: Selected Details, Overlay Controls, & Directory (Hidden in Map Mode & Full Map View) */}
+        {!isMapFocusedLayout && (
         <div className="xl:col-span-4 space-y-4">
           {/* Selected Zone / Plot Inspector */}
           {selected ? (
@@ -3313,7 +4510,7 @@ export function WorldMapView({
                           <span>Claim Plot Here</span>
                         </button>
                       )}
-                    {canEdit && (
+                    {(canEdit || isOwnedStoreFeature(selected.item)) && (
                       <>
                         <button
                           type="button"
@@ -3321,16 +4518,18 @@ export function WorldMapView({
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
-                          <span>Edit</span>
+                          <span>{!canEdit ? 'Edit Store Info & Location' : 'Edit'}</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteFeature(selected.item)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Delete</span>
-                        </button>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteFeature(selected.item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        )}
                       </>
                     )}
                   </div>
@@ -3426,8 +4625,8 @@ export function WorldMapView({
             </div>
           )}
 
-          {/* Uploaded Chunk Screenshot Overlay Layers */}
-          {overlays.length > 0 && (
+          {/* Uploaded Chunk Screenshot Overlay Layers (Editors Only) */}
+          {canEdit && overlays.length > 0 && (
             <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
               <p className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                 <Layers className="w-4 h-4 text-emerald-700" />
@@ -3640,7 +4839,7 @@ export function WorldMapView({
                           {mr.docId} · {mr.businessCategory || 'Merchant'} · {mr.areaCode || 'Registry'}
                         </p>
                       </div>
-                      {canEdit ? (
+                      {(canEdit || ownedMerchantDocIds.has(mr.docId)) ? (
                         <button
                           type="button"
                           onClick={() =>
@@ -3654,7 +4853,7 @@ export function WorldMapView({
                           }
                           className="px-2 py-1 text-[10px] font-semibold text-rose-800 bg-white border border-rose-300 rounded hover:bg-rose-50 cursor-pointer shrink-0"
                         >
-                          Pin on Map
+                          {!canEdit ? 'Pin My Shop' : 'Pin on Map'}
                         </button>
                       ) : (
                         <span className="text-[10px] text-slate-400 shrink-0">Unpinned</span>
@@ -3698,12 +4897,15 @@ export function WorldMapView({
 
               {filteredFeatures.length === 0 && filteredPlots.length === 0 && (
                 <p className="text-xs text-slate-500 py-4 text-center">
-                  No places mapped yet. Add districts, road names, stores, housing areas, apartments, or import `.mcworld`.
+                  {canEdit
+                    ? 'No places mapped yet. Add districts, road names, stores, housing areas, apartments, or import .mcworld.'
+                    : 'No places or plots match your search.'}
                 </p>
               )}
             </div>
           </div>
         </div>
+        )}
       </div>
     </div>
   );

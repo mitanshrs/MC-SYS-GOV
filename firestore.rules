@@ -97,7 +97,7 @@ service cloud.firestore {
       return data.keys().hasAll(['name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig',
-          'adminPasscodeHash', 'worldSeed', 'worldVersion', 'worldEdition',
+          'adminPasscodeHash', 'worldSeed', 'worldVersion', 'worldEdition', 'disableSeedViewForEveryone',
           'nonRenderCutoffChunks', 'nonRenderChunkKeys', 'renderOriginChunkX', 'renderOriginChunkZ',
           'createdAt', 'updatedAt'
         ])
@@ -112,6 +112,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'worldSeed', 64)
         && isValidOptionalString(data, 'worldVersion', 40)
         && isValidOptionalEnum(data, 'worldEdition', ['Bedrock', 'Java'])
+        && isValidOptionalBool(data, 'disableSeedViewForEveryone')
         && isValidOptionalNumber(data, 'nonRenderCutoffChunks')
         && (!('nonRenderChunkKeys' in data) || data.nonRenderChunkKeys == null || (data.nonRenderChunkKeys is list && data.nonRenderChunkKeys.size() <= 200 && (data.nonRenderChunkKeys.size() == 0 || data.nonRenderChunkKeys[0] is string)))
         && isValidOptionalNumber(data, 'renderOriginChunkX')
@@ -923,7 +924,7 @@ service cloud.firestore {
           isRegistryOwner(registryId) ||
           (isRegistryMember(registryId) && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'emrPerIon', 'seeded', 'tierConfigs', 'discountConfig',
-            'worldSeed', 'worldVersion', 'worldEdition',
+            'worldSeed', 'worldVersion', 'worldEdition', 'disableSeedViewForEveryone',
             'nonRenderCutoffChunks', 'nonRenderChunkKeys', 'renderOriginChunkX', 'renderOriginChunkZ',
             'updatedAt'
           ]))

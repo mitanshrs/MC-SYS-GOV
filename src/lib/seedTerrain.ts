@@ -721,3 +721,83 @@ export function renderSeedChunkBandToDataUrl(
     heightBlocks: rows * 16,
   };
 }
+
+/**
+ * Generates an 8x8 pixel natural Minecraft green grass tile for chunks when Seed View is disabled.
+ */
+export function getGrassTilePixels8x8(chunkX: number, chunkZ: number): Uint8ClampedArray {
+  const pixels = new Uint8ClampedArray(8 * 8 * 4);
+  const baseX = chunkX * 16;
+  const baseZ = chunkZ * 16;
+
+  for (let pz = 0; pz < 8; pz++) {
+    for (let px = 0; px < 8; px++) {
+      const wx = baseX + px * 2;
+      const wz = baseZ + pz * 2;
+      const n = hash2D(wx, wz, 0x2f6e2b1);
+      const checker = ((Math.floor(wx / 16) + Math.floor(wz / 16)) & 1) === 0 ? 2 : -2;
+      const delta = Math.round((n - 0.5) * 14) + checker;
+
+      const idx = (pz * 8 + px) * 4;
+      pixels[idx] = Math.max(82, Math.min(138, 108 + delta));
+      pixels[idx + 1] = Math.max(148, Math.min(196, 169 + delta));
+      pixels[idx + 2] = Math.max(54, Math.min(96, 72 + delta));
+      pixels[idx + 3] = 255;
+    }
+  }
+  return pixels;
+}
+
+/**
+ * Renders a pure green grass background band across [minChunkX..maxChunkX, minChunkZ..maxChunkZ]
+ * whenever Seed View is globally disabled (all unphotographed chunks stay green grass).
+ */
+export function renderGrassChunkBandToDataUrl(
+  minChunkX: number,
+  maxChunkX: number,
+  minChunkZ: number,
+  maxChunkZ: number
+): { dataUrl: string; minX: number; minZ: number; widthBlocks: number; heightBlocks: number } | null {
+  if (typeof document === 'undefined') return null;
+  const cols = Math.max(1, maxChunkX - minChunkX + 1);
+  const rows = Math.max(1, maxChunkZ - minChunkZ + 1);
+  if (cols * rows > 1600) return null;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = cols * 8;
+  canvas.height = rows * 8;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const imgData = ctx.createImageData(canvas.width, canvas.height);
+  const out = imgData.data;
+
+  for (let cz = minChunkZ; cz <= maxChunkZ; cz++) {
+    const rowOff = (cz - minChunkZ) * 8;
+    for (let cx = minChunkX; cx <= maxChunkX; cx++) {
+      const colOff = (cx - minChunkX) * 8;
+      const tile = getGrassTilePixels8x8(cx, cz);
+
+      for (let py = 0; py < 8; py++) {
+        for (let px = 0; px < 8; px++) {
+          const srcIdx = (py * 8 + px) * 4;
+          const dstIdx = ((rowOff + py) * canvas.width + colOff + px) * 4;
+          out[dstIdx] = tile[srcIdx];
+          out[dstIdx + 1] = tile[srcIdx + 1];
+          out[dstIdx + 2] = tile[srcIdx + 2];
+          out[dstIdx + 3] = 255;
+        }
+      }
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  return {
+    dataUrl: canvas.toDataURL('image/png'),
+    minX: minChunkX * 16,
+    minZ: minChunkZ * 16,
+    widthBlocks: cols * 16,
+    heightBlocks: rows * 16,
+  };
+}
+

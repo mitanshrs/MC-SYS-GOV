@@ -81,6 +81,7 @@ export interface RegistryMeta {
   worldSeed?: string;
   worldVersion?: string;
   worldEdition?: 'Bedrock' | 'Java';
+  disableSeedViewForEveryone?: boolean;
   nonRenderCutoffChunks?: number;
   nonRenderChunkKeys?: string[];
   renderOriginChunkX?: number;

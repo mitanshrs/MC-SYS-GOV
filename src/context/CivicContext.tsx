@@ -387,6 +387,7 @@ export interface CivicContextValue {
         | 'worldSeed'
         | 'worldVersion'
         | 'worldEdition'
+        | 'disableSeedViewForEveryone'
         | 'nonRenderCutoffChunks'
         | 'nonRenderChunkKeys'
         | 'renderOriginChunkX'
@@ -614,6 +615,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
                 d.worldEdition === 'Bedrock' || d.worldEdition === 'Java'
                   ? d.worldEdition
                   : undefined,
+              disableSeedViewForEveryone: Boolean(d.disableSeedViewForEveryone),
               nonRenderCutoffChunks:
                 typeof d.nonRenderCutoffChunks === 'number' ? d.nonRenderCutoffChunks : undefined,
               nonRenderChunkKeys: Array.isArray(d.nonRenderChunkKeys)
@@ -976,7 +978,18 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       patch: Partial<
         Pick<
           RegistryMeta,
-          'name' | 'emrPerIon' | 'tierConfigs' | 'discountConfig' | 'worldSeed' | 'worldVersion' | 'worldEdition'
+          | 'name'
+          | 'emrPerIon'
+          | 'tierConfigs'
+          | 'discountConfig'
+          | 'worldSeed'
+          | 'worldVersion'
+          | 'worldEdition'
+          | 'disableSeedViewForEveryone'
+          | 'nonRenderCutoffChunks'
+          | 'nonRenderChunkKeys'
+          | 'renderOriginChunkX'
+          | 'renderOriginChunkZ'
         >
       >
     ) => {

@@ -16,6 +16,7 @@
         "worldSeed": { "type": "string", "maxLength": 64 },
         "worldVersion": { "type": "string", "maxLength": 40 },
         "worldEdition": { "type": "string", "enum": ["Bedrock", "Java"] },
+        "disableSeedViewForEveryone": { "type": "boolean" },
         "nonRenderCutoffChunks": { "type": "number" },
         "nonRenderChunkKeys": { "type": "array" },
         "renderOriginChunkX": { "type": "number" },
