@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  BellOff,
   Building2,
+  Compass,
   Database,
   Download,
   Eye,
@@ -11,8 +13,12 @@ import {
   Landmark,
   Lock,
   LogOut,
+  RotateCcw,
   ShieldCheck,
+  Sparkles,
+  Trash2,
   UserCheck,
+  Zap,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import {
@@ -25,7 +31,98 @@ import {
   isConditionalPasskeySupported,
   isPasskeySupported,
 } from '../lib/deviceAuth';
+import { SavedQuickAccount } from '../lib/quickResign';
 import { InstallAppsModal, PWAInstallButton } from './InstallAppsHub';
+
+function AppOpeningScreen({ appMode }: { appMode: 'hub' | 'bank' | 'cz' | 'worker' }) {
+  const theme =
+    appMode === 'bank'
+      ? {
+          bg: 'bg-gradient-to-br from-emerald-950 via-emerald-900 to-slate-950',
+          badge: 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200',
+          iconWrap: 'bg-emerald-600/30 border-emerald-400/50 text-emerald-100',
+          bar: 'bg-emerald-400',
+          title: 'Civic Bank & UPI',
+          subtitle: 'Initializing encrypted Vaults, UPI Rails & Item Calculators...',
+          tag: 'Bank Security Terminal',
+          Icon: Landmark,
+        }
+      : appMode === 'worker'
+      ? {
+          bg: 'bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950',
+          badge: 'bg-indigo-500/20 border-indigo-400/40 text-indigo-200',
+          iconWrap: 'bg-indigo-600/25 border-indigo-400/40 text-indigo-100',
+          bar: 'bg-indigo-400',
+          title: 'Gov Worker Terminal',
+          subtitle: 'Mounting Checkpoints, Bank Branch Desk & Civic World Atlas...',
+          tag: 'Municipal Operations Console',
+          Icon: Building2,
+        }
+      : appMode === 'cz'
+      ? {
+          bg: 'bg-gradient-to-br from-blue-950 via-slate-900 to-slate-950',
+          badge: 'bg-blue-500/20 border-blue-400/40 text-blue-200',
+          iconWrap: 'bg-blue-600/25 border-blue-400/40 text-blue-100',
+          bar: 'bg-blue-400',
+          title: 'CZ Citizen Portal',
+          subtitle: 'Preparing your Citizen ID, Plots, World Map & Transit Passes...',
+          tag: 'Citizen Services Portal',
+          Icon: UserCheck,
+        }
+      : {
+          bg: 'bg-gradient-to-br from-slate-950 via-blue-950 to-emerald-950',
+          badge: 'bg-white/10 border-white/20 text-slate-100',
+          iconWrap: 'bg-white/10 border-white/25 text-white',
+          bar: 'bg-emerald-400',
+          title: 'Federal Civic Registry',
+          subtitle: 'Opening Universal Civic Sign-In, Land Atlas & Banking Gateway...',
+          tag: 'Unified Nation Network',
+          Icon: Compass,
+        };
+
+  const Icon = theme.Icon;
+
+  return (
+    <div className={`min-h-screen ${theme.bg} text-white flex items-center justify-center p-6`}>
+      <div className="w-full max-w-md bg-white/5 backdrop-blur-md border border-white/15 rounded-2xl p-8 text-center space-y-5 shadow-2xl">
+        <div
+          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-mono ${theme.badge}`}
+        >
+          <Sparkles className="w-3 h-3" />
+          <span>{theme.tag}</span>
+        </div>
+
+        <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
+          <div className="absolute inset-0 rounded-2xl border border-white/20 animate-ping opacity-20" />
+          <div
+            className={`relative w-16 h-16 rounded-2xl border flex items-center justify-center ${theme.iconWrap}`}
+          >
+            {appMode !== 'hub' ? (
+              <img
+                src={INSTALLABLE_APPS[appMode].icon192}
+                alt={theme.title}
+                className="w-10 h-10 rounded-lg"
+              />
+            ) : (
+              <Icon className="w-8 h-8" />
+            )}
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <h1 className="font-display text-xl font-bold tracking-tight text-white">
+            {theme.title}
+          </h1>
+          <p className="text-xs text-slate-300 leading-relaxed">{theme.subtitle}</p>
+        </div>
+
+        <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+          <div className={`h-full w-1/2 ${theme.bar} rounded-full animate-pulse`} />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function PortalEntry() {
   const {
@@ -33,12 +130,20 @@ export function PortalEntry() {
     authReady,
     registryReady,
     busy,
+    anonAuthError,
     registry,
     citizens,
     isRegistryOwner,
     adminLockConfigured,
     signInWithGoogle,
+    connectAnonymously,
     signOutGoogle,
+    quickResignPrefs,
+    removeQuickResignAccount,
+    toggleAccountGoogleQuickResign,
+    setDontAskQuickResignAccount,
+    setDontAskQuickResignGlobal,
+    signInWithQuickResign,
     signInCitizenWithSetupCode,
     signInCitizenWithPasskey,
     completeCitizenPasskeySignIn,
@@ -53,6 +158,10 @@ export function PortalEntry() {
     appMode === 'worker' ? 'gov' : 'citizen'
   );
   const [showInstallHub, setShowInstallHub] = useState(false);
+  const [showSavedPrefs, setShowSavedPrefs] = useState(false);
+  const [quickBusyId, setQuickBusyId] = useState<string | null>(null);
+  const [quickError, setQuickError] = useState('');
+
   const [czIdentifier, setCzIdentifier] = useState('');
   const [czSecret, setCzSecret] = useState('');
   const [showCzSecret, setShowCzSecret] = useState(false);
@@ -108,6 +217,19 @@ export function PortalEntry() {
   const [adminError, setAdminError] = useState('');
   const [adminBusy, setAdminBusy] = useState(false);
 
+  const handleQuickResignClick = async (account: SavedQuickAccount) => {
+    setQuickError('');
+    setQuickBusyId(account.id);
+    try {
+      const res = await signInWithQuickResign(account);
+      if (!res.ok) {
+        setQuickError(res.error || 'Quick Re-Sign failed.');
+      }
+    } finally {
+      setQuickBusyId(null);
+    }
+  };
+
   const handleCitizenSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setCzError('');
@@ -122,7 +244,6 @@ export function PortalEntry() {
 
   const handleCitizenPasskeySignIn = async () => {
     setCzError('');
-    // Abort any background conditional passkey listener before launching modal prompt
     if (conditionalAbortRef.current) {
       conditionalAbortRef.current.abort();
       conditionalAbortRef.current = null;
@@ -193,47 +314,59 @@ export function PortalEntry() {
   };
 
   if (!authReady || (user && !registryReady)) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8 text-center">
-          <div className="w-8 h-8 border-2 border-blue-700 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-          <p className="text-sm font-medium text-slate-900">Connecting to Federal Civic Registry</p>
-          <p className="text-xs text-slate-500 mt-1">Synchronizing Firebase project mc-gov-sys</p>
-        </div>
-      </div>
-    );
+    return <AppOpeningScreen appMode={appMode} />;
   }
 
-  // Step 1: Firebase Cloud Authentication Gate
+  // Fallback Cloud Session Screen (shown only if disconnected or Anonymous Sign-In failed/disabled)
   if (!user) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col">
         <header className="bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between gap-8">
           <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-            Federal Civic Registry
+            {appMode !== 'hub' ? INSTALLABLE_APPS[appMode].name : 'Federal Civic Registry'}
           </span>
           <span className="text-xs font-mono text-slate-500 hidden sm:inline">
-            CZ Identity · Plots · Transit · Banking &amp; UPI
+            CZ Identity · World Atlas · Transit · Banking &amp; UPI
           </span>
         </header>
 
         <main className="flex-1 flex items-center justify-center p-6">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8">
-            <p className="text-xs font-mono text-blue-700 mb-2">Cloud Registry Access</p>
-            <h1 className="text-2xl font-bold text-slate-900 tracking-tight mb-2">
-              Connect to your server government
-            </h1>
-            <p className="text-sm text-slate-600 leading-relaxed mb-6">
-              Sign in with Google to connect to the live Firebase database, then enter your Citizen ID (<span className="font-mono text-slate-800">CZ</span>) with your Setup Code or private password, or access Government Tools.
-            </p>
-            <button
-              onClick={() => void signInWithGoogle()}
-              disabled={busy}
-              className="w-full flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <span>{busy ? 'Connecting...' : 'Sign in with Google'}</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-8 space-y-5">
+            <div>
+              <p className="text-xs font-mono text-blue-700 mb-1.5">Cloud Session Connection</p>
+              <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
+                Connect to Civic Cloud
+              </h1>
+              <p className="text-sm text-slate-600 leading-relaxed mt-2">
+                Use instant Anonymous Guest access to jump straight into the Universal CZ &amp; Worker Sign-In menu, or optionally connect with your Google account.
+              </p>
+            </div>
+
+            {anonAuthError && (
+              <div className="bg-amber-50 border border-amber-300 rounded-xl p-3.5 text-xs text-amber-950 space-y-1">
+                <p className="font-semibold">Anonymous Sign-In Unavailable</p>
+                <p>{anonAuthError}</p>
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <button
+                onClick={() => void connectAnonymously()}
+                disabled={busy}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                <span>{busy ? 'Connecting...' : 'Continue Anonymously (Recommended)'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+
+              <button
+                onClick={() => void signInWithGoogle()}
+                disabled={busy}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                <span>Sign in with Google (Optional)</span>
+              </button>
+            </div>
           </div>
         </main>
       </div>
@@ -259,12 +392,27 @@ export function PortalEntry() {
               : registry?.name || 'Federal Civic Registry'}
           </span>
         </div>
-        <div className="flex items-center gap-2.5 sm:gap-4 text-xs text-slate-600 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 text-xs text-slate-600 shrink-0">
           <PWAInstallButton compact />
-          <span className="hidden md:inline truncate max-w-[180px]">{user.email}</span>
+          {user.isAnonymous ? (
+            <button
+              type="button"
+              onClick={() => void signInWithGoogle()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer whitespace-nowrap"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Google Sign-In (Optional)</span>
+              <span className="sm:hidden">Google</span>
+            </button>
+          ) : (
+            <span className="hidden md:inline truncate max-w-[180px] font-mono text-[11px]">
+              {user.email}
+            </span>
+          )}
           <button
             onClick={() => void signOutGoogle()}
             className="inline-flex items-center gap-1.5 text-slate-600 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title="Disconnect session"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Disconnect</span>
@@ -296,9 +444,186 @@ export function PortalEntry() {
             </div>
           )}
 
+          {/* Universal Quick Re-Sign Saved Accounts Card */}
+          {(quickResignPrefs.accounts.length > 0 ||
+            quickResignPrefs.dontAskGlobal ||
+            quickResignPrefs.dontAskIds.length > 0) && (
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Zap className="w-4 h-4 text-blue-700" />
+                  <p className="text-xs font-bold text-slate-900">
+                    Quick Re-Sign Saved Accounts ({quickResignPrefs.accounts.length})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSavedPrefs((v) => !v)}
+                  className="text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
+                >
+                  {showSavedPrefs ? 'Hide Settings' : 'Prompt Settings'}
+                </button>
+              </div>
+
+              {quickResignPrefs.accounts.length > 0 && (
+                <div className="space-y-2">
+                  {quickResignPrefs.accounts.map((acct) => (
+                    <div
+                      key={acct.id}
+                      className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold text-slate-900 truncate">
+                          {acct.displayName}{' '}
+                          <span className="font-mono text-[10px] text-slate-500">
+                            ({acct.kind === 'citizen' ? 'CZ' : acct.kind === 'agent' ? 'Agent' : 'Worker'})
+                          </span>
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-500 truncate">
+                          {acct.subtitle}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            toggleAccountGoogleQuickResign(
+                              acct.id,
+                              !acct.googleQuickResign,
+                              !user.isAnonymous ? user.email || undefined : undefined
+                            )
+                          }
+                          title="Toggle Google Sign-In verification on Quick Re-Sign"
+                          className={`px-2 py-1 text-[10px] font-semibold rounded border cursor-pointer ${
+                            acct.googleQuickResign
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          {acct.googleQuickResign ? 'Google: ON' : 'Google: OFF'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={quickBusyId === acct.id}
+                          onClick={() => void handleQuickResignClick(acct)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded disabled:opacity-60 cursor-pointer"
+                        >
+                          <span>
+                            {quickBusyId === acct.id ? 'Signing in...' : 'Quick Re-Sign'}
+                          </span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeQuickResignAccount(acct.id)}
+                          aria-label={`Remove ${acct.displayName}`}
+                          className="p-1 text-slate-400 hover:text-red-700 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {quickError && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                  {quickError}
+                </p>
+              )}
+
+              {showSavedPrefs && (
+                <div className="pt-2 border-t border-slate-200 space-y-2 text-[11px] text-slate-600">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5">
+                      <BellOff className="w-3.5 h-3.5 text-slate-500" />
+                      <span>
+                        Save Prompts:{' '}
+                        <strong className="text-slate-900">
+                          {quickResignPrefs.dontAskGlobal ? 'Disabled for All Accounts' : 'Enabled'}
+                        </strong>
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDontAskQuickResignGlobal(!quickResignPrefs.dontAskGlobal)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>
+                        {quickResignPrefs.dontAskGlobal
+                          ? 'Re-enable Prompts for All'
+                          : 'Deactivate Prompts for All'}
+                      </span>
+                    </button>
+                  </div>
+                  {quickResignPrefs.dontAskIds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>Muted accounts:</span>
+                      {quickResignPrefs.dontAskIds.map((mutedId) => (
+                        <button
+                          key={mutedId}
+                          type="button"
+                          onClick={() => setDontAskQuickResignAccount(mutedId, false)}
+                          className="px-2 py-0.5 font-mono text-[10px] bg-slate-100 hover:bg-blue-50 border border-slate-300 rounded cursor-pointer"
+                          title="Click to re-enable save prompt for this account"
+                        >
+                          {mutedId} ×
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Universal Portal Mode Switcher */}
+          <div className="grid grid-cols-2 gap-2 p-1 bg-white border border-slate-200 rounded-xl">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('citizen');
+                setCzError('');
+              }}
+              className={`flex items-center justify-center gap-2 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                mode === 'citizen'
+                  ? appMode === 'bank'
+                    ? 'bg-emerald-700 text-white'
+                    : 'bg-blue-700 text-white'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              }`}
+            >
+              {appMode === 'bank' ? (
+                <Landmark className="w-4 h-4" />
+              ) : (
+                <UserCheck className="w-4 h-4" />
+              )}
+              <span>{appMode === 'bank' ? 'Civic Bank Sign-In' : 'Universal CZ Sign-In'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('gov');
+                setStaffError('');
+                setAdminError('');
+              }}
+              className={`flex items-center justify-center gap-2 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                mode === 'gov'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              }`}
+            >
+              <Building2 className="w-4 h-4" />
+              <span>Gov Workers &amp; Agents</span>
+            </button>
+          </div>
+
           {mode === 'citizen' ? (
             <>
-              {/* Primary Card: Sign in to CZ / Civic Bank */}
+              {/* Primary Card: Universal Sign in to CZ / Civic Bank */}
               <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
                 <div
                   className={`flex items-center gap-2 text-xs font-mono mb-2 ${
@@ -312,8 +637,10 @@ export function PortalEntry() {
                   )}
                   <span>
                     {appMode === 'bank'
-                      ? 'Civic Bank App · Bank PIN, UPI PIN, Cards & Device Auth'
-                      : 'Citizen Portal · CZ Dossier & UPI Pay'}
+                      ? 'Civic Bank App · Redirects straight to Banking & Item Calc'
+                      : appMode === 'cz'
+                      ? 'Citizen Portal · Redirects straight to CZ & World Map'
+                      : 'Universal CZ Sign-In · Choose Citizen Portal or Civic Bank after login'}
                   </span>
                 </div>
                 <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
@@ -419,56 +746,22 @@ export function PortalEntry() {
                   )}
                 </form>
               </div>
-
-              {/* Secondary Button Below: Access Government Tools */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 flex items-center justify-between gap-4">
-                <div>
-                  <p className="text-sm font-semibold text-slate-900">
-                    Gov Doc Offices, Field Checkers &amp; Agent Sellers
-                  </p>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Sign in with your Username or Official ID and private PIN.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('gov');
-                    setStaffError('');
-                    setAdminError('');
-                  }}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Building2 className="w-4 h-4 text-slate-700" />
-                  <span>Access Government Tools</span>
-                </button>
-              </div>
             </>
           ) : (
             /* Government Tools Login Card */
             <div className="space-y-4">
-              <div className="bg-white border border-slate-200 rounded-xl p-8">
+              <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
                 <div className="flex items-center justify-between gap-4 mb-2">
                   <div className="flex items-center gap-2 text-xs font-mono text-slate-700">
                     <ShieldCheck className="w-4 h-4 text-blue-700" />
                     <span>Gov Workers, Doc Offices &amp; Agent Login</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('citizen');
-                      setShowAdminUnlock(false);
-                    }}
-                    className="text-xs text-blue-700 hover:underline cursor-pointer whitespace-nowrap"
-                  >
-                    Back to CZ Sign-In
-                  </button>
                 </div>
                 <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
                   Access Government &amp; Agent Tools
                 </h1>
                 <p className="text-sm text-slate-600 mt-1.5 mb-4">
-                  Enter your Minecraft username or official worker/agent ID to open only your assigned tools:
+                  Enter your Minecraft username or official worker/agent ID to open your assigned tools:
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-5 text-[11px]">
                   <div className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2">
@@ -538,7 +831,7 @@ export function PortalEntry() {
                   <button
                     type="submit"
                     disabled={staffBusy}
-                    className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-60 transition-colors cursor-pointer"
+                    className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 transition-colors cursor-pointer"
                   >
                     <KeyRound className="w-4 h-4" />
                     <span>{staffBusy ? 'Verifying...' : 'Sign In to Assigned Tools'}</span>
@@ -640,15 +933,15 @@ export function PortalEntry() {
             </div>
           )}
 
-          {/* Installable Standalone Apps Bar (PC & Mobile) */}
+          {/* Dedicated Apps & Launchers Bar */}
           <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-semibold text-slate-900">
-                  Install as Dedicated Apps (PC &amp; Mobile)
+                  Dedicated Civic Apps (PC &amp; Mobile)
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  Launch or install Civic Bank, CZ Portal, and Gov Worker separately on your home screen or desktop.
+                  Open directly into Civic Bank, CZ Portal, or Gov Worker Terminal — or install individually.
                 </p>
               </div>
               <button

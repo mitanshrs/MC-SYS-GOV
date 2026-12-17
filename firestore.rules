@@ -24,11 +24,15 @@ service cloud.firestore {
     }
 
     function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null && (
+        request.auth.token.firebase.sign_in_provider == 'anonymous' ||
+        request.auth.token.email_verified == true
+      );
     }
 
     function isAdmin() {
       return isSignedIn() && (
+        request.auth.token.email_verified == true &&
         request.auth.token.email == 'mitanshrs@gmail.com'
       );
     }
@@ -59,6 +63,14 @@ service cloud.firestore {
 
     function isValidOptionalNumber(data, field) {
       return !(field in data) || data[field] == null || (data[field] is number);
+    }
+
+    function isValidOptionalNonNegNumber(data, field) {
+      return !(field in data) || data[field] == null || (data[field] is number && data[field] >= 0);
+    }
+
+    function isValidOptionalEnum(data, field, allowedValues) {
+      return !(field in data) || data[field] == null || (data[field] in allowedValues);
     }
 
     function isValidOptionalBool(data, field) {
@@ -183,6 +195,37 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMapFeature(data) {
+      return data.keys().hasAll(['docId', 'kind', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'docId', 'kind', 'name', 'areaCode', 'status', 'ownerCitizenDocId',
+          'claimPriceIon', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
+          'points', 'notes', 'colorHint', 'madeByMark', 'approvedByMark',
+          'createdAt', 'updatedAt'
+        ])
+        && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
+        && data.kind in [
+          'highway', 'road', 'no_info', 'ready_to_claim_plot', 'claimable_port',
+          'taken_plot', 'gov_land', 'private_land', 'border', 'checkpoint',
+          'city_boundary', 'landmark', 'building'
+        ]
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidOptionalString(data, 'areaCode', 40)
+        && isValidOptionalString(data, 'status', 40)
+        && isValidOptionalString(data, 'ownerCitizenDocId', 40)
+        && isValidOptionalNonNegNumber(data, 'claimPriceIon')
+        && data.minX is number && data.maxX is number
+        && data.minY is number && data.maxY is number
+        && data.minZ is number && data.maxZ is number
+        && isValidBoundedList(data, 'points', 60)
+        && isValidOptionalString(data, 'notes', 320)
+        && isValidOptionalString(data, 'colorHint', 32)
+        && isValidOptionalString(data, 'madeByMark', 80)
+        && isValidOptionalString(data, 'approvedByMark', 80)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidStation(data) {
       return data.keys().hasAll(['code', 'name', 'areaCode', 'tiersServed', 'transferStationIds', 'accessMode', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['code', 'name', 'areaCode', 'tiersServed', 'transferStationIds', 'accessMode', 'createdAt', 'updatedAt'])
@@ -236,7 +279,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'tier', 40)
         && isValidOptionalString(data, 'laneCode', 32)
         && isValidOptionalString(data, 'laneName', 60)
-        && isValidOptionalNumber(data, 'laneSurchargeIon')
+        && isValidOptionalNonNegNumber(data, 'laneSurchargeIon')
         && isValidOptionalString(data, 'originAreaCode', 40)
         && isValidOptionalString(data, 'destinationAreaCode', 40)
         && isValidBoundedList(data, 'routeStops', 30)
@@ -248,16 +291,16 @@ service cloud.firestore {
         && data.status in ['Pending', 'Active', 'Used', 'Expired', 'Revoked', 'Declined', 'Suspended']
         && isValidOptionalBool(data, 'readyForUse')
         && isValidOptionalString(data, 'declineReason', 240)
-        && isValidOptionalNumber(data, 'creditLimitIon')
+        && isValidOptionalNonNegNumber(data, 'creditLimitIon')
         && isValidBoundedList(data, 'trips', 120)
-        && isValidOptionalNumber(data, 'ticketsPerCycle')
+        && isValidOptionalNonNegNumber(data, 'ticketsPerCycle')
         && isValidOptionalString(data, 'cadence', 30)
         && isValidOptionalString(data, 'scheduleDay', 30)
-        && isValidOptionalNumber(data, 'durationMonths')
-        && isValidOptionalNumber(data, 'totalTickets')
-        && isValidOptionalNumber(data, 'ticketsUsed')
-        && isValidOptionalNumber(data, 'durationDiscountPct')
-        && isValidOptionalNumber(data, 'scheduleDiscountPct')
+        && isValidOptionalNonNegNumber(data, 'durationMonths')
+        && isValidOptionalNonNegNumber(data, 'totalTickets')
+        && isValidOptionalNonNegNumber(data, 'ticketsUsed')
+        && isValidOptionalNonNegNumber(data, 'durationDiscountPct')
+        && isValidOptionalNonNegNumber(data, 'scheduleDiscountPct')
         && data.madeByMark is string && data.madeByMark.size() >= 1 && data.madeByMark.size() <= 80
         && data.approvedByMark is string && data.approvedByMark.size() >= 1 && data.approvedByMark.size() <= 80
         && isValidApprovalStatus(data.approvalStatus)
@@ -274,7 +317,7 @@ service cloud.firestore {
         && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.officialMark is string && data.officialMark.size() >= 1 && data.officialMark.size() <= 80
-        && isValidOptionalNumber(data, 'workerNumber')
+        && isValidOptionalNonNegNumber(data, 'workerNumber')
         && isValidOptionalString(data, 'username', 40)
         && isValidOptionalString(data, 'rank', 40)
         && isValidOptionalString(data, 'buildingId', 128)
@@ -286,12 +329,12 @@ service cloud.firestore {
         && isValidOptionalBool(data, 'instantApproval')
         && isValidOptionalBool(data, 'handlesIntercity')
         && isValidOptionalString(data, 'ownerCitizenDocId', 40)
-        && isValidOptionalNumber(data, 'commissionRate')
-        && isValidOptionalNumber(data, 'commissionEarnedIon')
-        && isValidOptionalNumber(data, 'commissionPaidIon')
-        && isValidOptionalNumber(data, 'cashCollectedIon')
-        && isValidOptionalNumber(data, 'cashRemittedIon')
-        && isValidOptionalNumber(data, 'onlineSalesIon')
+        && isValidOptionalNonNegNumber(data, 'commissionRate')
+        && isValidOptionalNonNegNumber(data, 'commissionEarnedIon')
+        && isValidOptionalNonNegNumber(data, 'commissionPaidIon')
+        && isValidOptionalNonNegNumber(data, 'cashCollectedIon')
+        && isValidOptionalNonNegNumber(data, 'cashRemittedIon')
+        && isValidOptionalNonNegNumber(data, 'onlineSalesIon')
         && isValidBoundedList(data, 'settlementHistory', 80)
         && isValidBoundedList(data, 'sellers', 30)
         && data.active is bool
@@ -329,7 +372,7 @@ service cloud.firestore {
         && isValidOptionalBool(data, 'paidOnSubmit')
         && isValidOptionalString(data, 'paymentTxId', 40)
         && isValidOptionalBool(data, 'isPriority')
-        && isValidOptionalNumber(data, 'priorityFeeIon')
+        && isValidOptionalNonNegNumber(data, 'priorityFeeIon')
         && isValidOptionalString(data, 'priorityTier', 24)
         && isValidOptionalString(data, 'priorityPaidByCitizenDocId', 40)
         && isValidOptionalString(data, 'priorityPaymentMethod', 32)
@@ -346,6 +389,33 @@ service cloud.firestore {
     // Finance Record Validation (Partitioned by `kind` to stay well under
     // Firestore's 1,000-expression evaluation limit per request)
     // -------------------------------------------------------------------------
+    function isValidBankAccountFields(data) {
+      return isValidOptionalString(data, 'citizenDocId', 40)
+        && isValidOptionalString(data, 'branchCode', 32)
+        && isValidOptionalString(data, 'branchName', 120)
+        && isValidOptionalString(data, 'areaCode', 40)
+        && isValidOptionalString(data, 'accountType', 30)
+        && isValidOptionalString(data, 'accountLabel', 100)
+        && isValidBoundedList(data, 'upiIds', 20)
+        && isValidOptionalString(data, 'upiPinHash', 160)
+        && isValidOptionalBool(data, 'upiPinSet')
+        && isValidOptionalBool(data, 'isDefaultUsernameReceive')
+        && isValidOptionalNonNegNumber(data, 'usernameWithdrawLimitEmr')
+        && isValidOptionalNonNegNumber(data, 'appCodeWithdrawLimitEmr')
+        && isValidOptionalNonNegNumber(data, 'bigPaymentAlertEmr')
+        && isValidOptionalNonNegNumber(data, 'upiPayLimitEmr')
+        && isValidOptionalString(data, 'lastInterestCreditedAt', 40)
+        && isValidOptionalNonNegNumber(data, 'totalInterestEarnedEmr')
+        && isValidOptionalString(data, 'lastMovementAt', 40)
+        && isValidOptionalNonNegNumber(data, 'emeraldBalance')
+        && isValidOptionalNonNegNumber(data, 'matVaultIon')
+        && isValidBoundedList(data, 'transactions', 120)
+        && isValidOptionalString(data, 'status', 40)
+        && isValidOptionalString(data, 'madeByMark', 80)
+        && isValidOptionalString(data, 'approvedByMark', 80)
+        && isValidOptionalString(data, 'approvalStatus', 40);
+    }
+
     function isValidBankAccountRecord(data) {
       return data.keys().hasOnly([
           'kind', 'docId', 'citizenDocId', 'branchCode', 'branchName', 'areaCode',
@@ -356,26 +426,13 @@ service cloud.firestore {
           'transactions', 'status', 'madeByMark', 'approvedByMark', 'approvalStatus',
           'createdAt', 'updatedAt'
         ])
-        && isValidOptionalString(data, 'citizenDocId', 40)
-        && isValidOptionalString(data, 'branchCode', 32)
+        && isValidBankAccountFields(data);
+    }
+
+    function isValidBranchFields(data) {
+      return isValidOptionalString(data, 'branchCode', 32)
         && isValidOptionalString(data, 'branchName', 120)
         && isValidOptionalString(data, 'areaCode', 40)
-        && isValidOptionalString(data, 'accountType', 30)
-        && isValidOptionalString(data, 'accountLabel', 100)
-        && isValidBoundedList(data, 'upiIds', 20)
-        && isValidOptionalString(data, 'upiPinHash', 160)
-        && isValidOptionalBool(data, 'upiPinSet')
-        && isValidOptionalBool(data, 'isDefaultUsernameReceive')
-        && isValidOptionalNumber(data, 'usernameWithdrawLimitEmr')
-        && isValidOptionalNumber(data, 'appCodeWithdrawLimitEmr')
-        && isValidOptionalNumber(data, 'bigPaymentAlertEmr')
-        && isValidOptionalNumber(data, 'upiPayLimitEmr')
-        && isValidOptionalString(data, 'lastInterestCreditedAt', 40)
-        && isValidOptionalNumber(data, 'totalInterestEarnedEmr')
-        && isValidOptionalString(data, 'lastMovementAt', 40)
-        && isValidOptionalNumber(data, 'emeraldBalance')
-        && isValidOptionalNumber(data, 'matVaultIon')
-        && isValidBoundedList(data, 'transactions', 120)
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'madeByMark', 80)
         && isValidOptionalString(data, 'approvedByMark', 80)
@@ -387,9 +444,33 @@ service cloud.firestore {
           'kind', 'docId', 'branchCode', 'branchName', 'areaCode',
           'status', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
         ])
+        && isValidBranchFields(data);
+    }
+
+    function isValidCardFields(data) {
+      return isValidOptionalString(data, 'citizenDocId', 40)
+        && isValidOptionalString(data, 'bankAccountId', 128)
+        && isValidOptionalString(data, 'bankDocId', 40)
         && isValidOptionalString(data, 'branchCode', 32)
-        && isValidOptionalString(data, 'branchName', 120)
-        && isValidOptionalString(data, 'areaCode', 40)
+        && isValidOptionalEnum(data, 'cardType', ['Debit', 'Credit'])
+        && isValidOptionalString(data, 'cardNetwork', 24)
+        && isValidOptionalString(data, 'cardNumber', 32)
+        && isValidOptionalString(data, 'cardLast4', 8)
+        && isValidOptionalString(data, 'cardExpiry', 10)
+        && isValidOptionalString(data, 'cardPinHash', 160)
+        && isValidOptionalBool(data, 'cardPinSet')
+        && isValidOptionalNonNegNumber(data, 'cardExpThresholdPct')
+        && isValidOptionalNonNegNumber(data, 'cardWithdrawalLimitEmr')
+        && isValidOptionalNonNegNumber(data, 'transactionLimitEmr')
+        && isValidOptionalBool(data, 'quickPayEnabled')
+        && isValidOptionalNonNegNumber(data, 'quickPayLimitEmr')
+        && isValidOptionalNonNegNumber(data, 'upiPayLimitEmr')
+        && isValidOptionalNonNegNumber(data, 'creditLimitEmr')
+        && isValidOptionalNonNegNumber(data, 'creditUsedEmr')
+        && isValidOptionalNonNegNumber(data, 'interestRatePct')
+        && isValidOptionalNonNegNumber(data, 'creditInterestAccruedEmr')
+        && isValidOptionalString(data, 'lastInterestAppliedAt', 40)
+        && isValidOptionalBool(data, 'upiCreditEnabled')
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'madeByMark', 80)
         && isValidOptionalString(data, 'approvedByMark', 80)
@@ -406,29 +487,33 @@ service cloud.firestore {
           'lastInterestAppliedAt', 'upiCreditEnabled', 'status',
           'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
         ])
-        && isValidOptionalString(data, 'citizenDocId', 40)
+        && isValidCardFields(data);
+    }
+
+    function isValidBankRequestFields(data) {
+      return isValidOptionalString(data, 'citizenDocId', 40)
         && isValidOptionalString(data, 'bankAccountId', 128)
         && isValidOptionalString(data, 'bankDocId', 40)
         && isValidOptionalString(data, 'branchCode', 32)
-        && isValidOptionalString(data, 'cardType', 16)
-        && isValidOptionalString(data, 'cardNetwork', 24)
-        && isValidOptionalString(data, 'cardNumber', 32)
+        && isValidOptionalString(data, 'requestType', 32)
+        && isValidOptionalString(data, 'fromBranchCode', 32)
+        && isValidOptionalString(data, 'toBranchCode', 32)
+        && isValidOptionalString(data, 'toBranchName', 120)
+        && isValidOptionalString(data, 'toAreaCode', 40)
+        && isValidOptionalString(data, 'verificationCode', 16)
+        && isValidOptionalNonNegNumber(data, 'requestedAmountEmr')
+        && isValidOptionalNonNegNumber(data, 'requestedAmountIon')
+        && isValidOptionalString(data, 'reason', 240)
+        && isValidOptionalString(data, 'disputedTxId', 64)
+        && isValidOptionalNonNegNumber(data, 'disputedAmountEmr')
+        && isValidOptionalString(data, 'disputeSourceType', 24)
+        && isValidOptionalString(data, 'fraudProof', 320)
+        && isValidOptionalString(data, 'merchantId', 128)
+        && isValidOptionalString(data, 'merchantDocId', 40)
+        && isValidOptionalString(data, 'merchantName', 100)
+        && isValidOptionalString(data, 'cardId', 128)
         && isValidOptionalString(data, 'cardLast4', 8)
-        && isValidOptionalString(data, 'cardExpiry', 10)
-        && isValidOptionalString(data, 'cardPinHash', 160)
-        && isValidOptionalBool(data, 'cardPinSet')
-        && isValidOptionalNumber(data, 'cardExpThresholdPct')
-        && isValidOptionalNumber(data, 'cardWithdrawalLimitEmr')
-        && isValidOptionalNumber(data, 'transactionLimitEmr')
-        && isValidOptionalBool(data, 'quickPayEnabled')
-        && isValidOptionalNumber(data, 'quickPayLimitEmr')
-        && isValidOptionalNumber(data, 'upiPayLimitEmr')
-        && isValidOptionalNumber(data, 'creditLimitEmr')
-        && isValidOptionalNumber(data, 'creditUsedEmr')
-        && isValidOptionalNumber(data, 'interestRatePct')
-        && isValidOptionalNumber(data, 'creditInterestAccruedEmr')
-        && isValidOptionalString(data, 'lastInterestAppliedAt', 40)
-        && isValidOptionalBool(data, 'upiCreditEnabled')
+        && isValidOptionalString(data, 'cardNetwork', 24)
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'madeByMark', 80)
         && isValidOptionalString(data, 'approvedByMark', 80)
@@ -444,29 +529,20 @@ service cloud.firestore {
           'merchantId', 'merchantDocId', 'merchantName', 'cardId', 'cardLast4', 'cardNetwork',
           'status', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
         ])
-        && isValidOptionalString(data, 'citizenDocId', 40)
+        && isValidBankRequestFields(data);
+    }
+
+    function isValidBankAlertFields(data) {
+      return isValidOptionalString(data, 'citizenDocId', 40)
         && isValidOptionalString(data, 'bankAccountId', 128)
         && isValidOptionalString(data, 'bankDocId', 40)
         && isValidOptionalString(data, 'branchCode', 32)
-        && isValidOptionalString(data, 'requestType', 32)
-        && isValidOptionalString(data, 'fromBranchCode', 32)
-        && isValidOptionalString(data, 'toBranchCode', 32)
-        && isValidOptionalString(data, 'toBranchName', 120)
-        && isValidOptionalString(data, 'toAreaCode', 40)
-        && isValidOptionalString(data, 'verificationCode', 16)
-        && isValidOptionalNumber(data, 'requestedAmountEmr')
-        && isValidOptionalNumber(data, 'requestedAmountIon')
-        && isValidOptionalString(data, 'reason', 240)
-        && isValidOptionalString(data, 'disputedTxId', 64)
-        && isValidOptionalNumber(data, 'disputedAmountEmr')
-        && isValidOptionalString(data, 'disputeSourceType', 24)
-        && isValidOptionalString(data, 'fraudProof', 320)
-        && isValidOptionalString(data, 'merchantId', 128)
-        && isValidOptionalString(data, 'merchantDocId', 40)
-        && isValidOptionalString(data, 'merchantName', 100)
-        && isValidOptionalString(data, 'cardId', 128)
-        && isValidOptionalString(data, 'cardLast4', 8)
-        && isValidOptionalString(data, 'cardNetwork', 24)
+        && isValidOptionalString(data, 'alertType', 32)
+        && isValidOptionalString(data, 'severity', 16)
+        && isValidOptionalString(data, 'title', 120)
+        && isValidOptionalString(data, 'message', 320)
+        && isValidOptionalNonNegNumber(data, 'amountEmr')
+        && isValidOptionalBool(data, 'read')
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'madeByMark', 80)
         && isValidOptionalString(data, 'approvedByMark', 80)
@@ -479,17 +555,16 @@ service cloud.firestore {
           'alertType', 'severity', 'title', 'message', 'amountEmr', 'read',
           'status', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
         ])
-        && isValidOptionalString(data, 'citizenDocId', 40)
-        && isValidOptionalString(data, 'bankAccountId', 128)
-        && isValidOptionalString(data, 'bankDocId', 40)
-        && isValidOptionalString(data, 'branchCode', 32)
-        && isValidOptionalString(data, 'alertType', 32)
-        && isValidOptionalString(data, 'severity', 16)
-        && isValidOptionalString(data, 'title', 120)
-        && isValidOptionalString(data, 'message', 320)
-        && isValidOptionalNumber(data, 'amountEmr')
-        && isValidOptionalBool(data, 'read')
+        && isValidBankAlertFields(data);
+    }
+
+    function isValidTaxFields(data) {
+      return isValidOptionalString(data, 'citizenDocId', 40)
+        && isValidOptionalString(data, 'category', 40)
+        && isValidOptionalString(data, 'linkedPlotDocId', 40)
+        && isValidOptionalNonNegNumber(data, 'amountIon')
         && isValidOptionalString(data, 'status', 40)
+        && isValidOptionalString(data, 'paidCurrency', 20)
         && isValidOptionalString(data, 'madeByMark', 80)
         && isValidOptionalString(data, 'approvedByMark', 80)
         && isValidOptionalString(data, 'approvalStatus', 40);
@@ -501,24 +576,11 @@ service cloud.firestore {
           'status', 'paidCurrency', 'madeByMark', 'approvedByMark', 'approvalStatus',
           'createdAt', 'updatedAt'
         ])
-        && isValidOptionalString(data, 'citizenDocId', 40)
-        && isValidOptionalString(data, 'category', 40)
-        && isValidOptionalString(data, 'linkedPlotDocId', 40)
-        && isValidOptionalNumber(data, 'amountIon')
-        && isValidOptionalString(data, 'status', 40)
-        && isValidOptionalString(data, 'paidCurrency', 20)
-        && isValidOptionalString(data, 'madeByMark', 80)
-        && isValidOptionalString(data, 'approvedByMark', 80)
-        && isValidOptionalString(data, 'approvalStatus', 40);
+        && isValidTaxFields(data);
     }
 
-    function isValidScanRecord(data) {
-      return data.keys().hasOnly([
-          'kind', 'docId', 'checkpointCode', 'lane', 'workerUsername', 'workerMark',
-          'travelerUsername', 'passCode', 'fromArea', 'toArea', 'verdict',
-          'createdAt', 'updatedAt'
-        ])
-        && isValidOptionalString(data, 'checkpointCode', 40)
+    function isValidScanFields(data) {
+      return isValidOptionalString(data, 'checkpointCode', 40)
         && isValidOptionalString(data, 'lane', 60)
         && isValidOptionalString(data, 'workerUsername', 40)
         && isValidOptionalString(data, 'workerMark', 80)
@@ -527,6 +589,39 @@ service cloud.firestore {
         && isValidOptionalString(data, 'fromArea', 40)
         && isValidOptionalString(data, 'toArea', 40)
         && isValidOptionalString(data, 'verdict', 160);
+    }
+
+    function isValidScanRecord(data) {
+      return data.keys().hasOnly([
+          'kind', 'docId', 'checkpointCode', 'lane', 'workerUsername', 'workerMark',
+          'travelerUsername', 'passCode', 'fromArea', 'toArea', 'verdict',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidScanFields(data);
+    }
+
+    function isValidMerchantFields(data) {
+      return isValidOptionalString(data, 'citizenDocId', 40)
+        && isValidOptionalString(data, 'businessName', 100)
+        && isValidOptionalString(data, 'businessCategory', 40)
+        && isValidOptionalString(data, 'areaCode', 40)
+        && isValidOptionalString(data, 'branchCode', 32)
+        && isValidOptionalString(data, 'branchName', 120)
+        && isValidOptionalString(data, 'bankAccountId', 128)
+        && isValidOptionalString(data, 'bankDocId', 40)
+        && isValidOptionalString(data, 'businessUpiId', 80)
+        && isValidOptionalNonNegNumber(data, 'taxRatePct')
+        && isValidOptionalNonNegNumber(data, 'totalSalesEmr')
+        && isValidOptionalNonNegNumber(data, 'totalTaxAccruedEmr')
+        && isValidOptionalNonNegNumber(data, 'totalTaxPaidEmr')
+        && isValidOptionalNonNegNumber(data, 'cardTaxCollectedEmr')
+        && isValidOptionalNonNegNumber(data, 'cardTaxPaidEmr')
+        && isValidOptionalBool(data, 'fraudFlagged')
+        && isValidOptionalString(data, 'fraudReason', 240)
+        && isValidOptionalString(data, 'status', 40)
+        && isValidOptionalString(data, 'madeByMark', 80)
+        && isValidOptionalString(data, 'approvedByMark', 80)
+        && isValidOptionalString(data, 'approvalStatus', 40);
     }
 
     function isValidMerchantRecord(data) {
@@ -538,27 +633,7 @@ service cloud.firestore {
           'fraudFlagged', 'fraudReason', 'status', 'madeByMark', 'approvedByMark',
           'approvalStatus', 'createdAt', 'updatedAt'
         ])
-        && isValidOptionalString(data, 'citizenDocId', 40)
-        && isValidOptionalString(data, 'businessName', 100)
-        && isValidOptionalString(data, 'businessCategory', 40)
-        && isValidOptionalString(data, 'areaCode', 40)
-        && isValidOptionalString(data, 'branchCode', 32)
-        && isValidOptionalString(data, 'branchName', 120)
-        && isValidOptionalString(data, 'bankAccountId', 128)
-        && isValidOptionalString(data, 'bankDocId', 40)
-        && isValidOptionalString(data, 'businessUpiId', 80)
-        && isValidOptionalNumber(data, 'taxRatePct')
-        && isValidOptionalNumber(data, 'totalSalesEmr')
-        && isValidOptionalNumber(data, 'totalTaxAccruedEmr')
-        && isValidOptionalNumber(data, 'totalTaxPaidEmr')
-        && isValidOptionalNumber(data, 'cardTaxCollectedEmr')
-        && isValidOptionalNumber(data, 'cardTaxPaidEmr')
-        && isValidOptionalBool(data, 'fraudFlagged')
-        && isValidOptionalString(data, 'fraudReason', 240)
-        && isValidOptionalString(data, 'status', 40)
-        && isValidOptionalString(data, 'madeByMark', 80)
-        && isValidOptionalString(data, 'approvedByMark', 80)
-        && isValidOptionalString(data, 'approvalStatus', 40);
+        && isValidMerchantFields(data);
     }
 
     function isValidQuickPayFields(data) {
@@ -569,9 +644,9 @@ service cloud.firestore {
         && isValidOptionalString(data, 'cardLast4', 8)
         && isValidOptionalString(data, 'cardNetwork', 24)
         && isValidOptionalString(data, 'quickPayCode', 16)
-        && isValidOptionalString(data, 'codeType', 16)
-        && isValidOptionalNumber(data, 'maxAmountEmr')
-        && isValidOptionalNumber(data, 'usesCount')
+        && isValidOptionalEnum(data, 'codeType', ['OneTime', 'Recurring'])
+        && isValidOptionalNonNegNumber(data, 'maxAmountEmr')
+        && isValidOptionalNonNegNumber(data, 'usesCount')
         && isValidOptionalString(data, 'lastUsedAt', 40)
         && isValidOptionalString(data, 'lastMerchantName', 100)
         && isValidOptionalString(data, 'status', 40)
@@ -602,7 +677,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'merchantName', 100)
         && isValidOptionalString(data, 'payeeName', 100)
         && isValidOptionalString(data, 'payeeUpiId', 80)
-        && isValidOptionalNumber(data, 'amountEmr')
+        && isValidOptionalNonNegNumber(data, 'amountEmr')
         && isValidOptionalString(data, 'paymentNote', 200)
         && isValidOptionalString(data, 'requestedFromUpiId', 80)
         && isValidOptionalString(data, 'requestedFromCitizenDocId', 40)
@@ -636,26 +711,27 @@ service cloud.firestore {
         && isValidOptionalString(data, 'branchCode', 32)
         && isValidOptionalString(data, 'branchName', 120)
         && isValidOptionalString(data, 'depositTxId', 40)
-        && isValidOptionalString(data, 'chestStatus', 24)
-        && isValidOptionalString(data, 'verificationStatus', 32)
-        && isValidOptionalString(data, 'depositAssetType', 12)
-        && isValidOptionalNumber(data, 'expectedEmr')
-        && isValidOptionalNumber(data, 'expectedMatIon')
-        && isValidOptionalNumber(data, 'creditedEmr')
-        && isValidOptionalNumber(data, 'creditedMatIon')
+        && isValidOptionalEnum(data, 'chestStatus', ['InChest', 'InSafe', 'HeldMismatch'])
+        && isValidOptionalEnum(data, 'verificationStatus', ['PendingCheck', 'RecheckRequired', 'Verified', 'ReversedMismatch', 'Closed'])
+        && isValidOptionalEnum(data, 'depositAssetType', ['EMR', 'MAT', 'MIXED'])
+        && isValidOptionalNonNegNumber(data, 'expectedEmr')
+        && isValidOptionalNonNegNumber(data, 'expectedMatIon')
+        && isValidOptionalNonNegNumber(data, 'creditedEmr')
+        && isValidOptionalNonNegNumber(data, 'creditedMatIon')
         && isValidOptionalBool(data, 'conversionApplied')
-        && isValidOptionalNumber(data, 'conversionFeePct')
-        && isValidOptionalNumber(data, 'conversionFeeEmr')
-        && isValidOptionalNumber(data, 'stacksUsed')
+        && isValidOptionalNonNegNumber(data, 'conversionFeePct')
+        && isValidOptionalNonNegNumber(data, 'conversionFeeEmr')
+        && isValidOptionalNonNegNumber(data, 'stacksUsed')
         && isValidOptionalBool(data, 'boxUsed')
         && isValidOptionalString(data, 'expectedCountsSummary', 320)
         && isValidOptionalString(data, 'counted1Summary', 320)
         && isValidOptionalString(data, 'counted2Summary', 320)
-        && isValidOptionalNumber(data, 'mismatchAttempts')
+        && isValidOptionalNonNegNumber(data, 'mismatchAttempts')
+        && (!('mismatchAttempts' in data) || data.mismatchAttempts == null || data.mismatchAttempts <= 10)
         && isValidOptionalString(data, 'reversalTxId', 40)
-        && isValidOptionalString(data, 'depositorCheckStatus', 24)
+        && isValidOptionalEnum(data, 'depositorCheckStatus', ['Pending', 'Responded'])
         && isValidOptionalString(data, 'depositorResponse', 320)
-        && isValidOptionalString(data, 'tellerCheckStatus', 24)
+        && isValidOptionalEnum(data, 'tellerCheckStatus', ['Pending', 'Responded'])
         && isValidOptionalString(data, 'tellerResponse', 320)
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'madeByMark', 80)
@@ -697,68 +773,97 @@ service cloud.firestore {
         );
     }
 
-    // Validates mutable finance fields on update without failing on untouched legacy keys
-    function isValidFinanceUpdate(data) {
+    // Strict per-kind update validation & field allowlists (prevents cross-kind field injection)
+    function canUpdateFinanceRecord(data, diffKeys) {
       return data.keys().hasAll(['kind', 'docId', 'createdAt', 'updatedAt'])
         && data.docId is string && data.docId.size() >= 2 && data.docId.size() <= 40
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
-        && data.kind in ['bank', 'branch', 'card', 'bank_request', 'bank_alert', 'merchant', 'quick_pay', 'payment_request', 'deposit_check', 'tax', 'scan']
         && (
-          (data.kind == 'quick_pay' && isValidQuickPayFields(data)) ||
-          (data.kind == 'payment_request' && isValidPaymentRequestFields(data)) ||
-          (data.kind == 'deposit_check' && isValidDepositCheckFields(data)) ||
-          (data.kind == 'card'
-            && isValidOptionalString(data, 'citizenDocId', 40)
-            && isValidOptionalBool(data, 'quickPayEnabled')
-            && isValidOptionalNumber(data, 'quickPayLimitEmr')
-            && isValidOptionalNumber(data, 'transactionLimitEmr')
-            && isValidOptionalNumber(data, 'cardWithdrawalLimitEmr')
-            && isValidOptionalNumber(data, 'cardExpThresholdPct')
-            && isValidOptionalNumber(data, 'creditLimitEmr')
-            && isValidOptionalNumber(data, 'creditUsedEmr')
-            && isValidOptionalNumber(data, 'creditInterestAccruedEmr')
-            && isValidOptionalNumber(data, 'interestRatePct')
-            && isValidOptionalNumber(data, 'upiPayLimitEmr')
-            && isValidOptionalString(data, 'cardPinHash', 160)
-            && isValidOptionalBool(data, 'cardPinSet')
-            && isValidOptionalBool(data, 'upiCreditEnabled')
-            && isValidOptionalString(data, 'lastInterestAppliedAt', 40)
-            && isValidOptionalString(data, 'status', 40)) ||
           (data.kind == 'bank'
-            && isValidOptionalString(data, 'citizenDocId', 40)
-            && isValidOptionalNumber(data, 'emeraldBalance')
-            && isValidOptionalNumber(data, 'matVaultIon')
-            && isValidBoundedList(data, 'transactions', 120)
-            && isValidBoundedList(data, 'upiIds', 20)
-            && isValidOptionalString(data, 'upiPinHash', 160)
-            && isValidOptionalBool(data, 'upiPinSet')
-            && isValidOptionalNumber(data, 'upiPayLimitEmr')
-            && isValidOptionalNumber(data, 'usernameWithdrawLimitEmr')
-            && isValidOptionalNumber(data, 'appCodeWithdrawLimitEmr')
-            && isValidOptionalNumber(data, 'bigPaymentAlertEmr')
-            && isValidOptionalNumber(data, 'totalInterestEarnedEmr')
-            && isValidOptionalString(data, 'lastInterestCreditedAt', 40)
-            && isValidOptionalString(data, 'lastMovementAt', 40)
-            && isValidOptionalString(data, 'status', 40)) ||
+            && isValidBankAccountFields(data)
+            && diffKeys.hasOnly([
+              'citizenDocId', 'branchCode', 'branchName', 'areaCode',
+              'accountType', 'accountLabel', 'upiIds', 'upiPinHash', 'upiPinSet',
+              'isDefaultUsernameReceive', 'usernameWithdrawLimitEmr', 'appCodeWithdrawLimitEmr',
+              'bigPaymentAlertEmr', 'upiPayLimitEmr', 'lastInterestCreditedAt',
+              'totalInterestEarnedEmr', 'lastMovementAt', 'emeraldBalance', 'matVaultIon',
+              'transactions', 'status', 'approvedByMark', 'approvalStatus',
+              'createdAt', 'updatedAt'
+            ])) ||
+          (data.kind == 'branch'
+            && isValidBranchFields(data)
+            && diffKeys.hasOnly([
+              'branchCode', 'branchName', 'areaCode', 'status',
+              'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
+            ])) ||
+          (data.kind == 'card'
+            && isValidCardFields(data)
+            && diffKeys.hasOnly([
+              'citizenDocId', 'branchCode', 'cardPinHash', 'cardPinSet',
+              'cardExpThresholdPct', 'cardWithdrawalLimitEmr', 'transactionLimitEmr',
+              'quickPayEnabled', 'quickPayLimitEmr', 'upiPayLimitEmr',
+              'creditLimitEmr', 'creditUsedEmr', 'interestRatePct',
+              'creditInterestAccruedEmr', 'lastInterestAppliedAt', 'upiCreditEnabled',
+              'status', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
+            ])) ||
+          (data.kind == 'bank_request'
+            && isValidBankRequestFields(data)
+            && diffKeys.hasOnly([
+              'citizenDocId', 'reason', 'disputedTxId', 'disputedAmountEmr',
+              'disputeSourceType', 'fraudProof', 'merchantId', 'merchantDocId',
+              'merchantName', 'cardId', 'cardLast4', 'cardNetwork',
+              'status', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
+            ])) ||
+          (data.kind == 'bank_alert'
+            && isValidBankAlertFields(data)
+            && diffKeys.hasOnly([
+              'citizenDocId', 'read', 'status',
+              'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
+            ])) ||
           (data.kind == 'merchant'
-            && isValidOptionalString(data, 'citizenDocId', 40)
-            && isValidOptionalString(data, 'businessName', 100)
-            && isValidOptionalString(data, 'businessCategory', 40)
-            && isValidOptionalString(data, 'businessUpiId', 80)
-            && isValidOptionalNumber(data, 'taxRatePct')
-            && isValidOptionalNumber(data, 'totalSalesEmr')
-            && isValidOptionalNumber(data, 'totalTaxAccruedEmr')
-            && isValidOptionalNumber(data, 'totalTaxPaidEmr')
-            && isValidOptionalNumber(data, 'cardTaxCollectedEmr')
-            && isValidOptionalNumber(data, 'cardTaxPaidEmr')
-            && isValidOptionalBool(data, 'fraudFlagged')
-            && isValidOptionalString(data, 'fraudReason', 240)
-            && isValidOptionalString(data, 'status', 40)) ||
-          (data.kind in ['branch', 'bank_request', 'bank_alert', 'tax', 'scan']
-            && isValidOptionalString(data, 'citizenDocId', 40)
-            && isValidOptionalString(data, 'status', 40)
-            && isValidOptionalBool(data, 'read'))
+            && isValidMerchantFields(data)
+            && diffKeys.hasOnly([
+              'citizenDocId', 'businessName', 'businessCategory', 'areaCode',
+              'branchCode', 'branchName', 'bankAccountId', 'bankDocId',
+              'businessUpiId', 'taxRatePct', 'totalSalesEmr', 'totalTaxAccruedEmr',
+              'totalTaxPaidEmr', 'cardTaxCollectedEmr', 'cardTaxPaidEmr',
+              'fraudFlagged', 'fraudReason', 'status',
+              'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
+            ])) ||
+          (data.kind == 'quick_pay'
+            && isValidQuickPayFields(data)
+            && diffKeys.hasOnly([
+              'citizenDocId', 'maxAmountEmr', 'usesCount', 'lastUsedAt',
+              'lastMerchantName', 'status', 'approvedByMark', 'approvalStatus',
+              'createdAt', 'updatedAt'
+            ])) ||
+          (data.kind == 'payment_request'
+            && isValidPaymentRequestFields(data)
+            && diffKeys.hasOnly([
+              'citizenDocId', 'paidByCitizenDocId', 'paidByName',
+              'paidByBankDocId', 'paidByCardLast4', 'paidMethod', 'paidTxId',
+              'status', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
+            ])) ||
+          (data.kind == 'deposit_check'
+            && isValidDepositCheckFields(data)
+            && diffKeys.hasOnly([
+              'chestStatus', 'verificationStatus', 'counted1Summary', 'counted2Summary',
+              'mismatchAttempts', 'reversalTxId', 'depositorCheckStatus',
+              'depositorResponse', 'tellerCheckStatus', 'tellerResponse',
+              'status', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
+            ])) ||
+          (data.kind == 'tax'
+            && isValidTaxFields(data)
+            && diffKeys.hasOnly([
+              'citizenDocId', 'amountIon', 'status', 'paidCurrency',
+              'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
+            ])) ||
+          (data.kind == 'scan'
+            && isValidScanFields(data)
+            && diffKeys.hasOnly([
+              'verdict', 'createdAt', 'updatedAt'
+            ]))
         );
     }
 
@@ -957,6 +1062,7 @@ service cloud.firestore {
           && isValidTransitPass(incoming())
           && incoming().docId == existing().docId
           && incoming().kind == existing().kind
+          && incoming().citizenDocId == existing().citizenDocId
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'readyForUse', 'declineReason', 'creditLimitIon', 'trips', 'ticketsUsed', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
@@ -1000,6 +1106,13 @@ service cloud.firestore {
             isAdmin() ||
             (
               existing().status == 'Pending'
+              && incoming().docType == existing().docType
+              && incoming().targetCollection == existing().targetCollection
+              && incoming().targetDocKey == existing().targetDocKey
+              && incoming().targetDocId == existing().targetDocId
+              && incoming().citizenDocId == existing().citizenDocId
+              && incoming().amountIon == existing().amountIon
+              && incoming().isAgentSubmission == existing().isAgentSubmission
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'approvedByMark', 'reviewNote', 'paidViaOnline',
                 'isPriority', 'priorityFeeIon', 'priorityTier',
@@ -1022,39 +1135,34 @@ service cloud.firestore {
           && incoming().updatedAt == request.time;
         allow update: if isSignedIn() && isValidId(registryId) && isValidId(financeId)
           && (isAdmin() || isRegistryMember(registryId))
-          && isValidFinanceUpdate(incoming())
           && incoming().docId == existing().docId
           && incoming().kind == existing().kind
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'citizenDocId',
-            'branchCode', 'branchName', 'areaCode', 'accountType', 'accountLabel', 'upiIds',
-            'upiPinHash', 'upiPinSet',
-            'isDefaultUsernameReceive', 'usernameWithdrawLimitEmr', 'appCodeWithdrawLimitEmr',
-            'bigPaymentAlertEmr', 'upiPayLimitEmr', 'lastInterestCreditedAt',
-            'totalInterestEarnedEmr', 'lastMovementAt', 'emeraldBalance', 'matVaultIon', 'transactions',
-            'cardPinHash', 'cardPinSet', 'cardExpThresholdPct', 'cardWithdrawalLimitEmr',
-            'transactionLimitEmr', 'quickPayEnabled', 'quickPayLimitEmr', 'creditLimitEmr',
-            'creditUsedEmr', 'interestRatePct', 'creditInterestAccruedEmr', 'lastInterestAppliedAt',
-            'upiCreditEnabled', 'businessName', 'businessCategory', 'bankAccountId', 'bankDocId',
-            'businessUpiId', 'taxRatePct', 'totalSalesEmr', 'totalTaxAccruedEmr', 'totalTaxPaidEmr',
-            'cardTaxCollectedEmr', 'cardTaxPaidEmr', 'fraudFlagged', 'fraudReason',
-            'cardId', 'cardLast4', 'cardNetwork', 'quickPayCode', 'codeType',
-            'maxAmountEmr', 'usesCount', 'lastUsedAt', 'lastMerchantName',
-            'paidByCitizenDocId', 'paidByName', 'paidByBankDocId', 'paidByCardLast4', 'paidMethod', 'paidTxId',
-            'depositTxId', 'chestStatus', 'verificationStatus', 'depositAssetType',
-            'expectedEmr', 'expectedMatIon', 'creditedEmr', 'creditedMatIon',
-            'conversionApplied', 'conversionFeePct', 'conversionFeeEmr',
-            'stacksUsed', 'boxUsed', 'expectedCountsSummary', 'counted1Summary', 'counted2Summary',
-            'mismatchAttempts', 'reversalTxId', 'depositorCheckStatus', 'depositorResponse',
-            'tellerCheckStatus', 'tellerResponse',
-            'disputedTxId', 'disputedAmountEmr', 'disputeSourceType', 'fraudProof',
-            'merchantId', 'merchantDocId', 'merchantName',
-            'status', 'paidCurrency', 'amountIon', 'reason', 'read',
-            'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
-          ]);
+          && canUpdateFinanceRecord(incoming(), incoming().diff(existing()).affectedKeys());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(financeId) && (isAdmin() || isRegistryMember(registryId));
+      }
+
+      match /mapFeatures/{featureId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(featureId) && (isAdmin() || isRegistryMember(registryId));
+        allow list: if isSignedIn() && (isAdmin() || isRegistryMember(registryId));
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(featureId)
+          && (isAdmin() || isRegistryMember(registryId))
+          && isValidMapFeature(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(featureId)
+          && (isAdmin() || isRegistryMember(registryId))
+          && isValidMapFeature(incoming())
+          && incoming().docId == existing().docId
+          && isValidImmutableCreatedAt()
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'kind', 'name', 'areaCode', 'status', 'ownerCitizenDocId',
+            'claimPriceIon', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
+            'points', 'notes', 'colorHint', 'approvedByMark', 'createdAt', 'updatedAt'
+          ]);
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(featureId) && (isAdmin() || isRegistryMember(registryId));
       }
     }
   }

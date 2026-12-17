@@ -172,6 +172,49 @@ export interface Plot {
   approvalStatus: ApprovalStatus;
 }
 
+export type MapFeatureKind =
+  | 'highway'
+  | 'road'
+  | 'no_info'
+  | 'ready_to_claim_plot'
+  | 'claimable_port'
+  | 'taken_plot'
+  | 'gov_land'
+  | 'private_land'
+  | 'border'
+  | 'checkpoint'
+  | 'city_boundary'
+  | 'landmark'
+  | 'building';
+
+export interface MapPoint3D {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface MapFeature {
+  id: string;
+  docId: string; // MAP-XXXX
+  kind: MapFeatureKind;
+  name: string;
+  areaCode?: string;
+  status?: string;
+  ownerCitizenDocId?: string;
+  claimPriceIon?: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  points?: MapPoint3D[];
+  notes?: string;
+  colorHint?: string;
+  madeByMark?: string;
+  approvedByMark?: string;
+}
+
 export interface Station {
   id: string;
   code: string;

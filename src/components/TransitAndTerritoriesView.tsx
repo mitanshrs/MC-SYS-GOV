@@ -117,8 +117,11 @@ export function TransitAndTerritoriesView() {
 
   const [editingLane, setEditingLane] = useState<{
     hwId: string;
+    originalCode: string;
     code: string;
+    name: string;
     surchargeIon: string;
+    citizenHomeFree: boolean;
   } | null>(null);
 
   const areas = territories.filter((t) => t.kind === 'city' || t.kind === 'special');
@@ -561,24 +564,49 @@ export function TransitAndTerritoriesView() {
     notify(`Added lane "${name}" (${code}) to ${hw.code}`, 'success');
   };
 
-  const handleSaveLaneSurcharge = async (e: React.FormEvent, hwId: string, laneCode: string) => {
+  const handleSaveLaneSurcharge = async (
+    e: React.FormEvent,
+    hwId: string,
+    originalCode: string
+  ) => {
     e.preventDefault();
-    if (!editingLane || editingLane.hwId !== hwId || editingLane.code !== laneCode) return;
+    if (!editingLane || editingLane.hwId !== hwId || editingLane.originalCode !== originalCode) return;
     const hw = highways.find((h) => h.id === hwId);
     if (!hw) return;
+    const nextCode = editingLane.code.trim().toUpperCase();
+    const nextName = editingLane.name.trim();
+    if (!nextCode || !nextName) {
+      notify('Enter both a lane code and a lane name.', 'error');
+      return;
+    }
     const raw = Number(editingLane.surchargeIon);
     if (!Number.isFinite(raw) || raw < 0) {
       notify('Enter a valid non-negative ION surcharge.', 'error');
       return;
     }
-    const nextSurcharge = Math.floor(raw);
+    const nextSurcharge = editingLane.citizenHomeFree ? 0 : Math.floor(raw);
     const currentLanes = getHighwayLanes(hw);
+    if (
+      nextCode !== originalCode &&
+      currentLanes.some((l) => l.code.toUpperCase() === nextCode)
+    ) {
+      notify(`Another lane already uses code ${nextCode}.`, 'error');
+      return;
+    }
     const nextLanes = currentLanes.map((l) =>
-      l.code === laneCode ? { ...l, surchargeIon: nextSurcharge } : l
+      l.code === originalCode
+        ? {
+            ...l,
+            code: nextCode,
+            name: nextName,
+            surchargeIon: nextSurcharge,
+            citizenHomeFree: editingLane.citizenHomeFree,
+          }
+        : l
     );
     await upsertDoc('highways', hw.id, { lanes: nextLanes }, false);
     setEditingLane(null);
-    notify(`Updated ${laneCode} lane surcharge to +${nextSurcharge} ION`, 'success');
+    notify(`Updated lane "${nextName}" (${nextCode})`, 'success');
   };
 
   const handleRemoveHighwayLane = async (hwId: string, laneCode: string) => {
@@ -1453,48 +1481,77 @@ export function TransitAndTerritoriesView() {
                 {addingLaneHwId === hw.id && (
                   <form
                     onSubmit={(e) => void handleAddHighwayLane(e, hw.id)}
-                    className="grid grid-cols-1 sm:grid-cols-5 gap-2.5 bg-slate-50 border border-slate-200 rounded-lg p-3 items-end text-xs"
+                    className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3 text-xs"
                   >
-                    <div>
-                      <label className="block text-[11px] text-slate-600 mb-1">Lane Code</label>
-                      <input
-                        type="text"
-                        required
-                        value={newLaneCode}
-                        onChange={(e) => setNewLaneCode(e.target.value)}
-                        placeholder="EXPRESS"
-                        className="w-full px-2.5 py-1.5 font-mono uppercase bg-white border border-slate-300 rounded"
-                      />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-slate-500 mr-1">
+                        Quick Presets (or type any custom name):
+                      </span>
+                      {[
+                        { code: 'NONVIP', name: 'Non-VIP / Standard', fee: 0, homeFree: false },
+                        { code: 'FAST', name: 'Fast Lane', fee: 10, homeFree: false },
+                        { code: 'VIP', name: 'VIP Express', fee: 25, homeFree: false },
+                        { code: 'EX-VIP', name: 'EX-VIP (Express VIP)', fee: 40, homeFree: false },
+                        { code: 'DELUXE', name: 'Deluxe Corridor', fee: 60, homeFree: false },
+                      ].map((p) => (
+                        <button
+                          key={p.code}
+                          type="button"
+                          onClick={() => {
+                            setNewLaneCode(p.code);
+                            setNewLaneName(p.name);
+                            setNewLaneSurcharge(p.fee);
+                            setNewLaneHomeFree(p.homeFree);
+                          }}
+                          className="px-2 py-0.5 text-[11px] font-medium bg-white border border-slate-300 rounded hover:bg-blue-50 hover:border-blue-300 cursor-pointer"
+                        >
+                          {p.name}
+                        </button>
+                      ))}
                     </div>
-                    <div className="sm:col-span-2">
-                      <label className="block text-[11px] text-slate-600 mb-1">Lane Name</label>
-                      <input
-                        type="text"
-                        required
-                        value={newLaneName}
-                        onChange={(e) => setNewLaneName(e.target.value)}
-                        placeholder="Super Express Lane"
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded"
-                      />
+
+                    <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5 items-end">
+                      <div>
+                        <label className="block text-[11px] text-slate-600 mb-1">Lane Code</label>
+                        <input
+                          type="text"
+                          required
+                          value={newLaneCode}
+                          onChange={(e) => setNewLaneCode(e.target.value)}
+                          placeholder="EX-VIP or DELUXE"
+                          className="w-full px-2.5 py-1.5 font-mono uppercase bg-white border border-slate-300 rounded"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] text-slate-600 mb-1">Custom Lane Name</label>
+                        <input
+                          type="text"
+                          required
+                          value={newLaneName}
+                          onChange={(e) => setNewLaneName(e.target.value)}
+                          placeholder="Non-VIP / Fast / VIP / EX-VIP / Deluxe..."
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-600 mb-1">Extra Fee / CP (ION)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          disabled={newLaneHomeFree}
+                          value={newLaneHomeFree ? 0 : newLaneSurcharge}
+                          onChange={(e) => setNewLaneSurcharge(Number(e.target.value))}
+                          className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-300 rounded disabled:bg-slate-100"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        className="px-3 py-1.5 font-medium text-white bg-blue-700 rounded hover:bg-blue-800 cursor-pointer whitespace-nowrap"
+                      >
+                        Save Lane
+                      </button>
                     </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-600 mb-1">Extra Fee / CP (ION)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        disabled={newLaneHomeFree}
-                        value={newLaneHomeFree ? 0 : newLaneSurcharge}
-                        onChange={(e) => setNewLaneSurcharge(Number(e.target.value))}
-                        className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-300 rounded disabled:bg-slate-100"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="px-3 py-1.5 font-medium text-white bg-blue-700 rounded hover:bg-blue-800 cursor-pointer whitespace-nowrap"
-                    >
-                      Save Lane
-                    </button>
-                    <label className="sm:col-span-5 inline-flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+                    <label className="inline-flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={newLaneHomeFree}
@@ -1508,78 +1565,124 @@ export function TransitAndTerritoriesView() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                   {getHighwayLanes(hw).map((lane) => {
-                    const isEd = editingLane?.hwId === hw.id && editingLane?.code === lane.code;
+                    const isEd = editingLane?.hwId === hw.id && editingLane?.originalCode === lane.code;
                     return (
                       <div
                         key={lane.code}
                         className="border border-slate-200 rounded-lg p-3 text-xs space-y-1.5 bg-slate-50/50"
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <p className="font-mono font-semibold text-slate-900">{lane.code}</p>
-                            <p className="text-slate-700 font-medium">{lane.name}</p>
+                          <div className="min-w-0">
+                            <p className="font-mono font-semibold text-slate-900 truncate">{lane.code}</p>
+                            <p className="text-slate-700 font-medium truncate">{lane.name}</p>
                           </div>
                           {canDelete && getHighwayLanes(hw).length > 1 && (
                             <button
                               type="button"
                               onClick={() => void handleRemoveHighwayLane(hw.id, lane.code)}
                               title="Remove lane"
-                              className="text-slate-400 hover:text-red-700 cursor-pointer"
+                              className="text-slate-400 hover:text-red-700 cursor-pointer shrink-0"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           )}
                         </div>
-                        {lane.citizenHomeFree ? (
-                          <p className="text-[11px] font-medium text-emerald-700">
-                            0 ION · Home-City Final Stop Arrival
-                          </p>
-                        ) : isEd ? (
+                        {isEd ? (
                           <form
                             onSubmit={(e) => void handleSaveLaneSurcharge(e, hw.id, lane.code)}
-                            className="flex items-center gap-1.5 pt-1"
+                            className="space-y-2 pt-1.5 border-t border-slate-200"
                           >
                             <input
-                              type="number"
-                              min={0}
-                              value={editingLane.surchargeIon}
+                              type="text"
+                              required
+                              value={editingLane.name}
                               onChange={(e) =>
-                                setEditingLane({ ...editingLane, surchargeIon: e.target.value })
+                                setEditingLane({ ...editingLane, name: e.target.value })
                               }
-                              className="w-16 px-2 py-1 font-mono bg-white border border-slate-300 rounded"
+                              placeholder="Custom Lane Name"
+                              className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded"
                             />
-                            <span className="font-mono text-[11px] text-slate-500">ION</span>
-                            <button
-                              type="submit"
-                              className="px-2 py-1 text-[11px] font-medium text-white bg-blue-700 rounded cursor-pointer"
-                            >
-                              Save
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingLane(null)}
-                              className="text-[11px] text-slate-500 cursor-pointer"
-                            >
-                              Cancel
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                required
+                                value={editingLane.code}
+                                onChange={(e) =>
+                                  setEditingLane({ ...editingLane, code: e.target.value })
+                                }
+                                placeholder="CODE"
+                                className="w-20 px-2 py-1 font-mono uppercase bg-white border border-slate-300 rounded"
+                              />
+                              <input
+                                type="number"
+                                min={0}
+                                disabled={editingLane.citizenHomeFree}
+                                value={editingLane.citizenHomeFree ? '0' : editingLane.surchargeIon}
+                                onChange={(e) =>
+                                  setEditingLane({ ...editingLane, surchargeIon: e.target.value })
+                                }
+                                className="w-16 px-2 py-1 font-mono bg-white border border-slate-300 rounded disabled:bg-slate-100"
+                              />
+                              <span className="font-mono text-[10px] text-slate-500">ION</span>
+                            </div>
+                            <label className="inline-flex items-center gap-1.5 text-[10px] text-slate-600 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editingLane.citizenHomeFree}
+                                onChange={(e) =>
+                                  setEditingLane({
+                                    ...editingLane,
+                                    citizenHomeFree: e.target.checked,
+                                  })
+                                }
+                                className="rounded border-slate-300"
+                              />
+                              <span>Home-City Free Arrival</span>
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="submit"
+                                className="px-2.5 py-1 text-[11px] font-medium text-white bg-blue-700 rounded cursor-pointer"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingLane(null)}
+                                className="text-[11px] text-slate-500 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
                           </form>
                         ) : (
                           <div className="flex items-center justify-between pt-0.5">
-                            <span className="font-mono text-slate-600">
-                              +{lane.surchargeIon} ION / checkpoint
+                            <span
+                              className={`font-mono ${
+                                lane.citizenHomeFree
+                                  ? 'text-emerald-700 font-medium text-[11px]'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              {lane.citizenHomeFree
+                                ? '0 ION · Home Arrival'
+                                : `+${lane.surchargeIon} ION / cp`}
                             </span>
                             <button
                               type="button"
                               onClick={() =>
                                 setEditingLane({
                                   hwId: hw.id,
+                                  originalCode: lane.code,
                                   code: lane.code,
+                                  name: lane.name,
                                   surchargeIon: String(lane.surchargeIon),
+                                  citizenHomeFree: Boolean(lane.citizenHomeFree),
                                 })
                               }
                               className="text-[11px] text-blue-700 hover:underline cursor-pointer"
                             >
-                              Edit Fee
+                              Edit Name / Fee
                             </button>
                           </div>
                         )}

@@ -43,6 +43,7 @@ import {
   ionToEmr,
   matToIon,
 } from '../lib/currency';
+import { WithdrawalItemHelper } from './MoneyItemCalculatorPanel';
 import { formatUpiId, sanitizeUpiName, UPI_PROVIDERS, verifySecret } from '../lib/security';
 import {
   CREDIT_WITHDRAWAL_MAX_PCT,
@@ -412,8 +413,15 @@ export function CivicBankView({
   const [depositConvertMatToEmr, setDepositConvertMatToEmr] = useState(false);
   const [depositMatFeePct, setDepositMatFeePct] = useState(DEFAULT_MAT_TO_EMR_FEE_PCT);
 
-  // Bank Deposit Checker (Blind Verification Console + Mismatch Dual Audit)
+  // Bank Deposit Checker (Blind Verification Console + Mismatch Dual Audit + History)
   const [checkerDepositLookup, setCheckerDepositLookup] = useState('');
+  const [selectedCheckId, setSelectedCheckId] = useState('');
+  const [checkerAllBranches, setCheckerAllBranches] = useState(true);
+  const [checkerHistoryFilter, setCheckerHistoryFilter] = useState<
+    'checked' | 'all' | 'Verified' | 'Closed' | 'ReversedMismatch' | 'Pending'
+  >('checked');
+  const [checkerHistoryFind, setCheckerHistoryFind] = useState('');
+  const [verifyingCheckBusy, setVerifyingCheckBusy] = useState(false);
   const [checkerCounts, setCheckerCounts] = useState<PhysicalCurrencyCounts>({
     ...EMPTY_PHYSICAL_COUNTS,
   });
@@ -1525,11 +1533,21 @@ export function CivicBankView({
     }
 
     await runSafe(async () => {
-      const branchCode = activeBranch.branchCode || activeBranch.docId;
+      const branchCode = (activeBranch.branchCode || activeBranch.docId).toUpperCase();
       const branchName = activeBranch.branchName || branchCode;
       const tellerMark = (operatorSession?.officialMark || 'MC-01-GOV-D3-028').slice(0, 80);
-      const txId = generateBankTxId('DP', activeBranch.areaCode || branchCode);
-      const dckDocId = generateDocId('DCK', branchCode);
+      const knownDepositIds: string[] = [];
+      for (const dc of depositChecks) {
+        if (dc.depositTxId) knownDepositIds.push(dc.depositTxId);
+        if (dc.docId) knownDepositIds.push(dc.docId);
+      }
+      for (const b of bankAccounts) {
+        for (const t of b.transactions || []) {
+          if (t.txId) knownDepositIds.push(t.txId);
+        }
+      }
+      const txId = generateBankTxId('DP', activeBranch.areaCode || branchCode, knownDepositIds);
+      const dckDocId = generateDocId('DCK', branchCode, knownDepositIds);
 
       const conversionApplied = Boolean(depositConvertMatToEmr && evaluated.totalMatIon > 0);
       const conv = conversionApplied
@@ -1584,9 +1602,10 @@ export function CivicBankView({
         false
       );
 
+      const dckRecordId = `fin_dck_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
       await upsertDoc(
         'finance',
-        `fin_dck_${Date.now()}`,
+        dckRecordId,
         {
           kind: 'deposit_check',
           docId: dckDocId.slice(0, 40),
@@ -1643,7 +1662,7 @@ export function CivicBankView({
 
   // Bank Deposit Checker: Blind Verification -> Money Safe OR Recheck -> Reversal + Dual Audit
   const handleVerifyChestDeposit = async (chk: FinanceRecord) => {
-    if (!isDepositChecker) return;
+    if (!isDepositChecker || verifyingCheckBusy) return;
     const counted = evaluatePhysicalCurrencyCounts(checkerCounts);
     if (counted.totalEmr <= 0 && counted.totalMatIon <= 0) {
       notify('Enter the physical items you counted before verifying.', 'error');
@@ -1656,145 +1675,155 @@ export function CivicBankView({
       counted.totalEmr === expectedEmr && counted.totalMatIon === expectedMatIon;
     const checkerMark = (operatorSession?.officialMark || 'BANK-CHECKER').slice(0, 80);
 
-    await runSafe(async () => {
-      if (isExactMatch) {
-        const attempts = chk.mismatchAttempts ?? 0;
+    setVerifyingCheckBusy(true);
+    try {
+      await runSafe(async () => {
+        if (isExactMatch) {
+          const attempts = chk.mismatchAttempts ?? 0;
+          await upsertDoc(
+            'finance',
+            chk.id,
+            {
+              chestStatus: 'InSafe',
+              verificationStatus: 'Verified',
+              status: 'Approved',
+              approvedByMark: checkerMark,
+              approvalStatus: 'Approved',
+              ...(attempts === 0
+                ? { counted1Summary: counted.summary.slice(0, 240) }
+                : { counted2Summary: counted.summary.slice(0, 240) }),
+            },
+            false
+          );
+          setCheckerCounts({ ...EMPTY_PHYSICAL_COUNTS });
+          setCheckerDepositLookup('');
+          setSelectedCheckId('');
+          notify(
+            `${chk.depositTxId || chk.docId} MATCHED (${counted.summary})! Moved from Chest to Money Safe.`,
+            'success'
+          );
+          return;
+        }
+
+        // Mismatch #1 -> Require Recheck (do NOT reverse yet)
+        if ((chk.mismatchAttempts ?? 0) === 0) {
+          await upsertDoc(
+            'finance',
+            chk.id,
+            {
+              verificationStatus: 'RecheckRequired',
+              mismatchAttempts: 1,
+              counted1Summary: counted.summary.slice(0, 240),
+            },
+            false
+          );
+          setSelectedCheckId(chk.id);
+          setCheckerDepositLookup(chk.depositTxId || chk.docId);
+          setCheckerCounts({ ...EMPTY_PHYSICAL_COUNTS });
+          notify(
+            `1st Count Mismatch on ${chk.depositTxId || chk.docId} (You counted: ${counted.summary}). Please RECHECK carefully and submit a 2nd blind count.`,
+            'error'
+          );
+          return;
+        }
+
+        // Mismatch #2 -> Undo / Reverse Deposit + Open Dual Audit with Depositor & Teller
+        const targetBank = bankAccounts.find(
+          (b) => b.id === chk.bankAccountId || b.docId === chk.bankDocId
+        );
+        const reversalTxId = generateBankTxId('RF', chk.branchCode || 'REV');
+        const revEmr = chk.creditedEmr ?? 0;
+        const revIon = chk.creditedMatIon ?? 0;
+
+        if (targetBank && (revEmr > 0 || revIon > 0)) {
+          const reversalTx: BankTransaction = {
+            id: `tx_${Date.now()}_rev`,
+            txId: reversalTxId,
+            timestamp: nowStr(),
+            type: 'DepositReversal',
+            ...(revEmr > 0 ? { amountEmr: -revEmr } : {}),
+            ...(revIon > 0 ? { amountIon: -revIon } : {}),
+            branchCode: chk.branchCode,
+            branchName: chk.branchName,
+            tellerMark: checkerMark,
+            note: `Auto-Reversed Deposit ${chk.depositTxId || chk.docId} after 2nd Deposit Checker count mismatch (Pending Depositor & Teller audit)`,
+          };
+          await upsertDoc(
+            'finance',
+            targetBank.id,
+            {
+              ...(revEmr > 0
+                ? {
+                    emeraldBalance: Number(
+                      Math.max(0, (targetBank.emeraldBalance ?? 0) - revEmr).toFixed(2)
+                    ),
+                  }
+                : {}),
+              ...(revIon > 0
+                ? { matVaultIon: Math.max(0, (targetBank.matVaultIon ?? 0) - revIon) }
+                : {}),
+              transactions: [reversalTx, ...(targetBank.transactions || [])].slice(0, 100),
+            },
+            false
+          );
+        }
+
         await upsertDoc(
           'finance',
           chk.id,
           {
-            chestStatus: 'InSafe',
-            verificationStatus: 'Verified',
-            status: 'Approved',
+            chestStatus: 'HeldMismatch',
+            verificationStatus: 'ReversedMismatch',
+            status: 'Declined',
+            mismatchAttempts: 2,
+            counted2Summary: counted.summary.slice(0, 240),
+            reversalTxId: reversalTxId.slice(0, 40),
+            depositorCheckStatus: 'Pending',
+            tellerCheckStatus: 'Pending',
             approvedByMark: checkerMark,
-            approvalStatus: 'Approved',
-            ...(attempts === 0
-              ? { counted1Summary: counted.summary.slice(0, 240) }
-              : { counted2Summary: counted.summary.slice(0, 240) }),
+            approvalStatus: 'Declined',
           },
           false
         );
+
+        if (chk.citizenDocId) {
+          const alrDocId = generateDocId('ALR', chk.branchCode || 'CHK');
+          await upsertDoc(
+            'finance',
+            `fin_alr_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+            {
+              kind: 'bank_alert',
+              docId: alrDocId.slice(0, 40),
+              citizenDocId: chk.citizenDocId.slice(0, 40),
+              bankAccountId: (chk.bankAccountId || '').slice(0, 128),
+              bankDocId: (chk.bankDocId || '').slice(0, 40),
+              branchCode: (chk.branchCode || 'BR-MAIN').slice(0, 32),
+              alertType: 'DepositMismatch',
+              severity: 'high',
+              title: `Deposit ${chk.depositTxId || chk.docId} Undone — Count Mismatch`.slice(0, 120),
+              message: `Deposit ${chk.depositTxId} (${chk.expectedCountsSummary}) did not match the Chest Check twice (Checker counted ${counted.summary}). Reversed (${reversalTxId}). Open Requests & Alerts to submit your Depositor check response alongside Teller ${chk.madeByMark || ''}.`.slice(0, 320),
+              amountEmr: revEmr,
+              read: false,
+              status: 'Active',
+              madeByMark: checkerMark,
+              approvedByMark: checkerMark,
+              approvalStatus: 'Approved',
+            },
+            true
+          );
+        }
+
         setCheckerCounts({ ...EMPTY_PHYSICAL_COUNTS });
         setCheckerDepositLookup('');
+        setSelectedCheckId('');
         notify(
-          `${chk.depositTxId || chk.docId} MATCHED (${counted.summary})! Moved from Chest to Money Safe.`,
-          'success'
-        );
-        return;
-      }
-
-      // Mismatch #1 -> Require Recheck (do NOT reverse yet)
-      if ((chk.mismatchAttempts ?? 0) === 0) {
-        await upsertDoc(
-          'finance',
-          chk.id,
-          {
-            verificationStatus: 'RecheckRequired',
-            mismatchAttempts: 1,
-            counted1Summary: counted.summary.slice(0, 240),
-          },
-          false
-        );
-        setCheckerCounts({ ...EMPTY_PHYSICAL_COUNTS });
-        notify(
-          `1st Count Mismatch on ${chk.depositTxId || chk.docId} (You counted: ${counted.summary}). Please RECHECK carefully and submit a 2nd blind count.`,
+          `${chk.depositTxId || chk.docId} REVERSED (${reversalTxId}) after 2nd mismatch! Audit queries sent to Depositor & Teller.`,
           'error'
         );
-        return;
-      }
-
-      // Mismatch #2 -> Undo / Reverse Deposit + Open Dual Audit with Depositor & Teller
-      const targetBank = bankAccounts.find(
-        (b) => b.id === chk.bankAccountId || b.docId === chk.bankDocId
-      );
-      const reversalTxId = generateBankTxId('RF', chk.branchCode || 'REV');
-      const revEmr = chk.creditedEmr ?? 0;
-      const revIon = chk.creditedMatIon ?? 0;
-
-      if (targetBank && (revEmr > 0 || revIon > 0)) {
-        const reversalTx: BankTransaction = {
-          id: `tx_${Date.now()}_rev`,
-          txId: reversalTxId,
-          timestamp: nowStr(),
-          type: 'DepositReversal',
-          ...(revEmr > 0 ? { amountEmr: -revEmr } : {}),
-          ...(revIon > 0 ? { amountIon: -revIon } : {}),
-          branchCode: chk.branchCode,
-          branchName: chk.branchName,
-          tellerMark: checkerMark,
-          note: `Auto-Reversed Deposit ${chk.depositTxId || chk.docId} after 2nd Deposit Checker count mismatch (Pending Depositor & Teller audit)`,
-        };
-        await upsertDoc(
-          'finance',
-          targetBank.id,
-          {
-            ...(revEmr > 0
-              ? {
-                  emeraldBalance: Number(
-                    Math.max(0, (targetBank.emeraldBalance ?? 0) - revEmr).toFixed(2)
-                  ),
-                }
-              : {}),
-            ...(revIon > 0
-              ? { matVaultIon: Math.max(0, (targetBank.matVaultIon ?? 0) - revIon) }
-              : {}),
-            transactions: [reversalTx, ...(targetBank.transactions || [])].slice(0, 100),
-          },
-          false
-        );
-      }
-
-      await upsertDoc(
-        'finance',
-        chk.id,
-        {
-          chestStatus: 'HeldMismatch',
-          verificationStatus: 'ReversedMismatch',
-          status: 'Declined',
-          mismatchAttempts: 2,
-          counted2Summary: counted.summary.slice(0, 240),
-          reversalTxId: reversalTxId.slice(0, 40),
-          depositorCheckStatus: 'Pending',
-          tellerCheckStatus: 'Pending',
-          approvedByMark: checkerMark,
-          approvalStatus: 'Declined',
-        },
-        false
-      );
-
-      if (chk.citizenDocId) {
-        const alrDocId = generateDocId('ALR', chk.branchCode || 'CHK');
-        await upsertDoc(
-          'finance',
-          `fin_alr_${Date.now()}`,
-          {
-            kind: 'bank_alert',
-            docId: alrDocId.slice(0, 40),
-            citizenDocId: chk.citizenDocId.slice(0, 40),
-            bankAccountId: (chk.bankAccountId || '').slice(0, 128),
-            bankDocId: (chk.bankDocId || '').slice(0, 40),
-            branchCode: (chk.branchCode || 'BR-MAIN').slice(0, 32),
-            alertType: 'DepositMismatch',
-            severity: 'high',
-            title: `Deposit ${chk.depositTxId || chk.docId} Undone — Count Mismatch`.slice(0, 120),
-            message: `Deposit ${chk.depositTxId} (${chk.expectedCountsSummary}) did not match the Chest Check twice (Checker counted ${counted.summary}). Reversed (${reversalTxId}). Open Requests & Alerts to submit your Depositor check response alongside Teller ${chk.madeByMark || ''}.`.slice(0, 320),
-            amountEmr: revEmr,
-            read: false,
-            status: 'Active',
-            madeByMark: checkerMark,
-            approvedByMark: checkerMark,
-            approvalStatus: 'Approved',
-          },
-          true
-        );
-      }
-
-      setCheckerCounts({ ...EMPTY_PHYSICAL_COUNTS });
-      notify(
-        `${chk.depositTxId || chk.docId} REVERSED (${reversalTxId}) after 2nd mismatch! Audit queries sent to Depositor & Teller.`,
-        'error'
-      );
-    });
+      });
+    } finally {
+      setVerifyingCheckBusy(false);
+    }
   };
 
   const handleSubmitTellerAuditResponse = async (chk: FinanceRecord) => {
@@ -3115,36 +3144,99 @@ export function CivicBankView({
 
       {/* BANK DEPOSIT CHECKER — CHEST TO MONEY SAFE BLIND VERIFICATION STATION */}
       {isDepositChecker && (() => {
-        const branchDepositChecks = depositChecks.filter((d) => {
+        const sortedDeposits = [...depositChecks].sort((a, b) => b.id.localeCompare(a.id));
+        const accessibleDeposits = sortedDeposits.filter((d) => {
           if (lockedBranchCodes.length > 0) {
             return lockedBranchCodes.includes((d.branchCode || '').toUpperCase());
           }
-          if (activeBranchCode) {
+          return true;
+        });
+        const branchDepositChecks = accessibleDeposits.filter((d) => {
+          if (lockedBranchCodes.length === 0 && !checkerAllBranches && activeBranchCode) {
             return (d.branchCode || '').toUpperCase() === activeBranchCode;
           }
           return true;
         });
-        const pendingChestChecks = branchDepositChecks.filter(
-          (d) =>
-            d.verificationStatus === 'PendingCheck' ||
-            d.verificationStatus === 'RecheckRequired'
+
+        const leftToCheckList = branchDepositChecks.filter(
+          (d) => !d.verificationStatus || d.verificationStatus === 'PendingCheck'
         );
+        const recheckList = branchDepositChecks.filter(
+          (d) => d.verificationStatus === 'RecheckRequired'
+        );
+        const pendingChestChecks = [...recheckList, ...leftToCheckList];
         const mismatchAudits = branchDepositChecks.filter(
           (d) => d.verificationStatus === 'ReversedMismatch'
         );
-        const safeVerifiedCount = branchDepositChecks.filter(
+        const safeVerifiedList = branchDepositChecks.filter(
           (d) => d.verificationStatus === 'Verified' || d.chestStatus === 'InSafe'
-        ).length;
+        );
+        const closedAuditList = branchDepositChecks.filter(
+          (d) => d.verificationStatus === 'Closed'
+        );
+        const checkedHistoryList = branchDepositChecks.filter(
+          (d) =>
+            d.verificationStatus === 'Verified' ||
+            d.chestStatus === 'InSafe' ||
+            d.verificationStatus === 'Closed' ||
+            d.verificationStatus === 'ReversedMismatch'
+        );
 
         const lookupClean = checkerDepositLookup.trim().toLowerCase();
         const activeCheckTarget =
+          (selectedCheckId
+            ? accessibleDeposits.find((d) => d.id === selectedCheckId)
+            : undefined) ||
           (lookupClean
-            ? branchDepositChecks.find(
+            ? accessibleDeposits.find(
                 (d) =>
                   (d.depositTxId || '').toLowerCase() === lookupClean ||
                   d.docId.toLowerCase() === lookupClean
               )
-            : pendingChestChecks[0]) || null;
+            : pendingChestChecks[0]) ||
+          null;
+
+        const historyQuery = checkerHistoryFind.trim().toLowerCase();
+        const baseHistory =
+          checkerHistoryFilter === 'checked'
+            ? checkedHistoryList
+            : checkerHistoryFilter === 'all'
+            ? branchDepositChecks
+            : checkerHistoryFilter === 'Verified'
+            ? safeVerifiedList
+            : checkerHistoryFilter === 'Closed'
+            ? closedAuditList
+            : checkerHistoryFilter === 'ReversedMismatch'
+            ? mismatchAudits
+            : pendingChestChecks;
+
+        const filteredPreviousDeposits = baseHistory.filter((d) => {
+          if (!historyQuery) return true;
+          const cz = citizens.find((c) => c.docId === d.citizenDocId);
+          return [
+            d.depositTxId || '',
+            d.docId,
+            d.bankDocId || '',
+            d.citizenDocId || '',
+            cz?.username || '',
+            d.branchCode || '',
+            d.verificationStatus || '',
+            d.chestStatus || '',
+            d.expectedCountsSummary || '',
+            d.counted1Summary || '',
+            d.counted2Summary || '',
+            d.madeByMark || '',
+            d.approvedByMark || '',
+          ]
+            .join(' ')
+            .toLowerCase()
+            .includes(historyQuery);
+        });
+
+        const isPendingStatus = (d: FinanceRecord) =>
+          !d.verificationStatus ||
+          d.verificationStatus === 'PendingCheck' ||
+          d.verificationStatus === 'RecheckRequired';
 
         return (
           <div className="bg-white border border-indigo-200 rounded-xl p-5 space-y-4">
@@ -3156,22 +3248,60 @@ export function CivicBankView({
                     Bank Deposit Checker — Chest → Money Safe Station
                   </h3>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Enter the tagged <strong>Deposit ID (DP-...)</strong> from the chest bag/box and blind-count all physical Emeralds &amp; MAT items. Match moves funds to the <strong>Money Safe</strong>; 1st mismatch triggers a <strong>Recheck</strong>; 2nd mismatch reverses the deposit and opens a <strong>Depositor + Teller Audit</strong>.
+                    Select or enter a tagged <strong>Deposit ID (DP-...)</strong> from the chest bag/box and blind-count all physical Emeralds &amp; MAT items. Match moves funds to the <strong>Money Safe</strong>; 1st mismatch triggers a <strong>Recheck</strong>; 2nd mismatch reverses the deposit and opens a <strong>Depositor + Teller Audit</strong>.
                   </p>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                <span className="px-2.5 py-1 bg-indigo-50 border border-indigo-200 text-indigo-900 rounded-md font-semibold">
+                  Left to Check: {leftToCheckList.length}
+                </span>
                 <span className="px-2.5 py-1 bg-amber-50 border border-amber-200 text-amber-900 rounded-md font-semibold">
-                  In Chest: {pendingChestChecks.length}
+                  To Be Rechecked: {recheckList.length}
                 </span>
                 <span className="px-2.5 py-1 bg-red-50 border border-red-200 text-red-900 rounded-md font-semibold">
                   Mismatch Audits: {mismatchAudits.length}
                 </span>
                 <span className="px-2.5 py-1 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-md font-semibold">
-                  In Safe: {safeVerifiedCount}
+                  In Safe: {safeVerifiedList.length}
                 </span>
               </div>
             </div>
+
+            {lockedBranchCodes.length === 0 && activeBranchCode && (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs">
+                <span className="text-slate-600">
+                  Branch Scope:{' '}
+                  <strong className="font-mono text-slate-900">
+                    {checkerAllBranches ? 'All Bank Branches' : activeBranchCode}
+                  </strong>
+                </span>
+                <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setCheckerAllBranches(true)}
+                    className={`px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                      checkerAllBranches
+                        ? 'bg-indigo-700 text-white'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    All Branches ({accessibleDeposits.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCheckerAllBranches(false)}
+                    className={`px-2.5 py-1 text-[11px] font-medium cursor-pointer border-l border-slate-300 ${
+                      !checkerAllBranches
+                        ? 'bg-indigo-700 text-white'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {activeBranchCode} Only
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
               <div className="md:col-span-5">
@@ -3182,16 +3312,28 @@ export function CivicBankView({
                   type="text"
                   value={checkerDepositLookup}
                   onChange={(e) => {
-                    setCheckerDepositLookup(e.target.value);
+                    const val = e.target.value;
+                    setCheckerDepositLookup(val);
+                    const q = val.trim().toLowerCase();
+                    const exact = q
+                      ? accessibleDeposits.find(
+                          (d) =>
+                            (d.depositTxId || '').toLowerCase() === q ||
+                            d.docId.toLowerCase() === q
+                        )
+                      : undefined;
+                    setSelectedCheckId(exact?.id || '');
                     setCheckerCounts({ ...EMPTY_PHYSICAL_COUNTS });
                   }}
-                  placeholder="e.g. DP-MC01-4812"
+                  placeholder="e.g. DP-MC03-4812"
                   className="w-full px-3 py-2 text-xs font-mono uppercase bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-700"
                 />
               </div>
               {pendingChestChecks.length > 0 && (
                 <div className="md:col-span-7 flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-slate-500 mr-1">Pending in Chest:</span>
+                  <span className="text-[11px] text-slate-500 mr-1">
+                    Chest Queue ({pendingChestChecks.length}):
+                  </span>
                   {pendingChestChecks.map((d) => {
                     const selected = activeCheckTarget?.id === d.id;
                     return (
@@ -3199,6 +3341,7 @@ export function CivicBankView({
                         key={d.id}
                         type="button"
                         onClick={() => {
+                          setSelectedCheckId(d.id);
                           setCheckerDepositLookup(d.depositTxId || d.docId);
                           setCheckerCounts({ ...EMPTY_PHYSICAL_COUNTS });
                         }}
@@ -3212,6 +3355,7 @@ export function CivicBankView({
                       >
                         <Tag className="w-3 h-3" />
                         <span>{d.depositTxId || d.docId}</span>
+                        <span className="opacity-75">({d.branchCode})</span>
                         {d.boxUsed && <span className="opacity-80">[BOX]</span>}
                         {d.verificationStatus === 'RecheckRequired' && (
                           <span className="font-sans font-bold">· RECHECK</span>
@@ -3230,6 +3374,8 @@ export function CivicBankView({
                     <span className="font-bold text-indigo-800">
                       Tag {activeCheckTarget.depositTxId || activeCheckTarget.docId}
                     </span>
+                    <span className="text-slate-400">·</span>
+                    <span>{activeCheckTarget.branchCode || 'BR-MAIN'}</span>
                     <span className="text-slate-400">·</span>
                     <span>Account {activeCheckTarget.bankDocId}</span>
                     <span className="text-slate-400">·</span>
@@ -3251,27 +3397,32 @@ export function CivicBankView({
                   </div>
                   <span
                     className={`font-semibold text-xs ${
-                      activeCheckTarget.verificationStatus === 'Verified'
+                      activeCheckTarget.verificationStatus === 'Verified' ||
+                      activeCheckTarget.chestStatus === 'InSafe'
                         ? 'text-emerald-700'
                         : activeCheckTarget.verificationStatus === 'RecheckRequired'
                         ? 'text-amber-700'
                         : activeCheckTarget.verificationStatus === 'ReversedMismatch'
                         ? 'text-red-700'
+                        : activeCheckTarget.verificationStatus === 'Closed'
+                        ? 'text-slate-700'
                         : 'text-indigo-700'
                     }`}
                   >
                     {activeCheckTarget.verificationStatus === 'RecheckRequired'
                       ? 'RECHECK REQUIRED (Attempt #2)'
-                      : activeCheckTarget.verificationStatus === 'Verified'
+                      : activeCheckTarget.verificationStatus === 'Verified' ||
+                        activeCheckTarget.chestStatus === 'InSafe'
                       ? 'In Money Safe (Verified)'
                       : activeCheckTarget.verificationStatus === 'ReversedMismatch'
                       ? 'Reversed — Mismatch Audit Open'
-                      : 'Staged in Chest (Blind Count)'}
+                      : activeCheckTarget.verificationStatus === 'Closed'
+                      ? 'Audit Closed'
+                      : 'Left to Check (In Chest)'}
                   </span>
                 </div>
 
-                {(activeCheckTarget.verificationStatus === 'PendingCheck' ||
-                  activeCheckTarget.verificationStatus === 'RecheckRequired') && (
+                {isPendingStatus(activeCheckTarget) ? (
                   <>
                     {activeCheckTarget.verificationStatus === 'RecheckRequired' && (
                       <div className="bg-amber-50 border border-amber-300 rounded-lg px-3 py-2 text-xs text-amber-950">
@@ -3293,18 +3444,39 @@ export function CivicBankView({
                     <div className="flex justify-end">
                       <button
                         type="button"
+                        disabled={verifyingCheckBusy}
                         onClick={() => void handleVerifyChestDeposit(activeCheckTarget)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 rounded-lg cursor-pointer"
                       >
                         <ClipboardCheck className="w-4 h-4" />
                         <span>
-                          {activeCheckTarget.verificationStatus === 'RecheckRequired'
+                          {verifyingCheckBusy
+                            ? 'Updating Deposit...'
+                            : activeCheckTarget.verificationStatus === 'RecheckRequired'
                             ? 'Submit 2nd Recheck Count'
                             : 'Verify & Move to Money Safe'}
                         </span>
                       </button>
                     </div>
                   </>
+                ) : (
+                  <div className="bg-white border border-slate-200 rounded-lg p-3 text-xs space-y-1.5">
+                    <p className="font-semibold text-slate-900">
+                      Inspection Summary ({activeCheckTarget.docId})
+                    </p>
+                    <p className="text-slate-600 font-mono text-[11px]">
+                      Teller Logged: {activeCheckTarget.expectedCountsSummary || '—'}
+                      {activeCheckTarget.counted1Summary
+                        ? ` · 1st Count: ${activeCheckTarget.counted1Summary}`
+                        : ''}
+                      {activeCheckTarget.counted2Summary
+                        ? ` · 2nd Count: ${activeCheckTarget.counted2Summary}`
+                        : ''}
+                    </p>
+                    <p className="text-slate-500 text-[11px]">
+                      Verified / Closed by: <span className="font-mono">{activeCheckTarget.approvedByMark || '—'}</span>
+                    </p>
+                  </div>
                 )}
               </div>
             ) : (
@@ -3407,6 +3579,170 @@ export function CivicBankView({
                 ))}
               </div>
             )}
+
+            {/* PREVIOUS & CHECKED DEPOSITS HISTORY */}
+            <div className="space-y-3 pt-4 border-t border-slate-200">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Archive className="w-4 h-4 text-slate-700" />
+                  <h4 className="text-xs font-bold text-slate-900">
+                    Previous &amp; Checked Deposits ({checkedHistoryList.length} checked · {branchDepositChecks.length} total)
+                  </h4>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      { id: 'checked', label: `Previous Checked (${checkedHistoryList.length})` },
+                      { id: 'Verified', label: `In Safe (${safeVerifiedList.length})` },
+                      { id: 'Closed', label: `Closed (${closedAuditList.length})` },
+                      { id: 'ReversedMismatch', label: `Reversed (${mismatchAudits.length})` },
+                      { id: 'Pending', label: `Pending / Recheck (${pendingChestChecks.length})` },
+                      { id: 'all', label: `All (${branchDepositChecks.length})` },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setCheckerHistoryFilter(tab.id)}
+                      className={`px-2 py-1 text-[11px] rounded-md font-medium cursor-pointer ${
+                        checkerHistoryFilter === tab.id
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <FindBar
+                value={checkerHistoryFind}
+                onChange={setCheckerHistoryFind}
+                placeholder="Search previous deposits by DP- ID, DCK- ID, CZ-, BK-, branch, teller, checker, or status..."
+                matchCount={filteredPreviousDeposits.length}
+                totalCount={baseHistory.length}
+                compact
+              />
+
+              {filteredPreviousDeposits.length === 0 ? (
+                <p className="text-xs text-slate-500 text-center py-4 bg-slate-50/70 rounded-lg border border-slate-200/70">
+                  {branchDepositChecks.length === 0
+                    ? 'No tagged chest deposits recorded yet.'
+                    : 'No deposits match the selected filter/search.'}
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  {filteredPreviousDeposits.map((dc) => {
+                    const cz = citizens.find((c) => c.docId === dc.citizenDocId);
+                    const vStatus =
+                      dc.verificationStatus ||
+                      (dc.chestStatus === 'InSafe' ? 'Verified' : 'PendingCheck');
+                    const badgeClass =
+                      vStatus === 'Verified' || dc.chestStatus === 'InSafe'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : vStatus === 'Closed'
+                        ? 'bg-slate-100 border-slate-300 text-slate-800'
+                        : vStatus === 'ReversedMismatch'
+                        ? 'bg-red-50 border-red-200 text-red-800'
+                        : vStatus === 'RecheckRequired'
+                        ? 'bg-amber-50 border-amber-300 text-amber-900'
+                        : 'bg-indigo-50 border-indigo-200 text-indigo-800';
+                    const badgeLabel =
+                      vStatus === 'Verified' || dc.chestStatus === 'InSafe'
+                        ? 'Verified · In Money Safe'
+                        : vStatus === 'Closed'
+                        ? 'Audit Closed'
+                        : vStatus === 'ReversedMismatch'
+                        ? 'Reversed (Mismatch)'
+                        : vStatus === 'RecheckRequired'
+                        ? 'To Be Rechecked'
+                        : 'Left to Check';
+                    const showTellerExpected = !isPendingStatus(dc);
+
+                    return (
+                      <div
+                        key={dc.id}
+                        className="border border-slate-200 rounded-lg p-3 bg-slate-50/40 text-xs flex flex-wrap items-start justify-between gap-2"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono">
+                            <strong className="text-slate-900">
+                              {dc.depositTxId || dc.docId}
+                            </strong>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-600">{dc.docId}</span>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-blue-700 font-semibold">{dc.bankDocId}</span>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-600">{dc.branchCode || 'BR-MAIN'}</span>
+                            <span
+                              className={`font-sans text-[10px] font-semibold px-2 py-0.5 rounded border ${badgeClass}`}
+                            >
+                              {badgeLabel}
+                            </span>
+                            <span className="font-sans text-[10px] text-slate-600 bg-white border border-slate-200 rounded px-1.5 py-0.5">
+                              {dc.boxUsed ? `BOX (${dc.stacksUsed ?? 2}+ stacks)` : 'Single Tag'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-700">
+                            Depositor:{' '}
+                            <strong className="font-mono">
+                              {cz ? `${cz.username} (${dc.citizenDocId})` : dc.citizenDocId || '—'}
+                            </strong>
+                            {' · '}
+                            Credited:{' '}
+                            <strong className="font-mono">
+                              {[
+                                (dc.creditedEmr ?? 0) > 0
+                                  ? `${(dc.creditedEmr ?? 0).toLocaleString()} EMR`
+                                  : '',
+                                (dc.creditedMatIon ?? 0) > 0
+                                  ? formatMat(dc.creditedMatIon ?? 0)
+                                  : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' + ') || '0'}
+                            </strong>
+                            {dc.conversionApplied
+                              ? ` (MAT→EMR @ ${dc.conversionFeePct ?? 0}% fee)`
+                              : ''}
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-600">
+                            {showTellerExpected
+                              ? `Teller: ${dc.expectedCountsSummary || '—'}`
+                              : 'Teller count hidden until verified'}
+                            {dc.counted1Summary ? ` · Count #1: ${dc.counted1Summary}` : ''}
+                            {dc.counted2Summary ? ` · Count #2: ${dc.counted2Summary}` : ''}
+                          </p>
+                          <p className="text-[10px] font-mono text-slate-500">
+                            Teller: {dc.madeByMark || '—'}
+                            {dc.approvedByMark ? ` · Checker: ${dc.approvedByMark}` : ''}
+                            {dc.reversalTxId ? ` · Reversal: ${dc.reversalTxId}` : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isPendingStatus(dc) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedCheckId(dc.id);
+                                setCheckerDepositLookup(dc.depositTxId || dc.docId);
+                                setCheckerCounts({ ...EMPTY_PHYSICAL_COUNTS });
+                              }}
+                              className="px-2.5 py-1 text-[11px] font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md cursor-pointer"
+                            >
+                              {vStatus === 'RecheckRequired' ? 'Recheck Now' : 'Count Now'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         );
       })()}
@@ -4178,6 +4514,68 @@ export function CivicBankView({
                                 </div>
                               );
                             })()}
+
+                            {(() => {
+                              const accountDeposits = [...depositChecks]
+                                .filter(
+                                  (d) =>
+                                    d.bankAccountId === activeBank.id ||
+                                    d.bankDocId === activeBank.docId
+                                )
+                                .sort((a, b) => b.id.localeCompare(a.id))
+                                .slice(0, 5);
+                              if (accountDeposits.length === 0) return null;
+                              return (
+                                <div className="pt-2 border-t border-emerald-200/80 space-y-1.5">
+                                  <p className="text-[11px] font-semibold text-slate-800">
+                                    Recent Tagged Deposits on {activeBank.docId}
+                                  </p>
+                                  <div className="space-y-1">
+                                    {accountDeposits.map((dc) => {
+                                      const st =
+                                        dc.verificationStatus ||
+                                        (dc.chestStatus === 'InSafe'
+                                          ? 'Verified'
+                                          : 'PendingCheck');
+                                      const badgeClass =
+                                        st === 'Verified' || dc.chestStatus === 'InSafe'
+                                          ? 'text-emerald-800 bg-emerald-100 border-emerald-300'
+                                          : st === 'ReversedMismatch'
+                                          ? 'text-red-800 bg-red-100 border-red-300'
+                                          : st === 'RecheckRequired'
+                                          ? 'text-amber-900 bg-amber-100 border-amber-300'
+                                          : st === 'Closed'
+                                          ? 'text-slate-700 bg-slate-100 border-slate-300'
+                                          : 'text-indigo-800 bg-indigo-100 border-indigo-300';
+                                      return (
+                                        <div
+                                          key={dc.id}
+                                          className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white border border-emerald-200/70 rounded-md px-2.5 py-1.5"
+                                        >
+                                          <span className="font-mono text-slate-900">
+                                            <strong>{dc.depositTxId || dc.docId}</strong> ·{' '}
+                                            {dc.expectedCountsSummary}
+                                          </span>
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${badgeClass}`}
+                                          >
+                                            {st === 'Verified' || dc.chestStatus === 'InSafe'
+                                              ? 'In Safe (Verified)'
+                                              : st === 'RecheckRequired'
+                                              ? 'Recheck Required'
+                                              : st === 'ReversedMismatch'
+                                              ? 'Reversed (Audit)'
+                                              : st === 'Closed'
+                                              ? 'Closed'
+                                              : 'In Chest (Left to Check)'}
+                                          </span>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })()}
                           </div>
 
                           {/* In-Branch Quick Withdrawals (EMR & MAT Vault) */}
@@ -4202,6 +4600,7 @@ export function CivicBankView({
                                   Withdraw EMR
                                 </button>
                               </div>
+                              <WithdrawalItemHelper mode="emr" emrAmount={emrAmount} />
                             </div>
 
                             <div className="space-y-2">
@@ -4221,6 +4620,13 @@ export function CivicBankView({
                               >
                                 Withdraw Mat
                               </button>
+                              <WithdrawalItemHelper
+                                mode="mat"
+                                net={matNet}
+                                dia={matDia}
+                                gol={matGol}
+                                ion={matIon}
+                              />
                             </div>
                           </div>
                         </div>

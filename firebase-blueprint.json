@@ -436,6 +436,41 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["kind", "docId", "createdAt", "updatedAt"]
+    },
+    "MapFeature": {
+      "title": "MapFeature",
+      "description": "High-accuracy 3D/2D Civic World Map zone representing highways, roads, uncharted areas, ready-to-claim plots, claimable ports, taken plots, government lands, private lands, borders, and checkpoints.",
+      "type": "object",
+      "properties": {
+        "docId": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "highway", "road", "no_info", "ready_to_claim_plot", "claimable_port",
+            "taken_plot", "gov_land", "private_land", "border", "checkpoint",
+            "city_boundary", "landmark", "building"
+          ]
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "areaCode": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "maxLength": 40 },
+        "ownerCitizenDocId": { "type": "string", "maxLength": 40 },
+        "claimPriceIon": { "type": "number" },
+        "minX": { "type": "number" },
+        "maxX": { "type": "number" },
+        "minY": { "type": "number" },
+        "maxY": { "type": "number" },
+        "minZ": { "type": "number" },
+        "maxZ": { "type": "number" },
+        "points": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 320 },
+        "colorHint": { "type": "string", "maxLength": 32 },
+        "madeByMark": { "type": "string", "maxLength": 80 },
+        "approvedByMark": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docId", "kind", "name", "minX", "maxX", "minY", "maxY", "minZ", "maxZ", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -490,6 +525,10 @@
     "/registries/{registryId}/finance/{financeId}": {
       "schema": { "$ref": "#/entities/FinanceRecord" },
       "description": "Civic Bank Accounts (BK), Tax Bills (TX), and Checkpoint Lane scan logs."
+    },
+    "/registries/{registryId}/mapFeatures/{featureId}": {
+      "schema": { "$ref": "#/entities/MapFeature" },
+      "description": "Civic World Map coordinate zones (highways, roads, ready-to-claim plots, ports, gov/private lands, borders, checkpoints)."
     }
   }
 }

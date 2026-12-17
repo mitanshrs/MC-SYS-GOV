@@ -92,13 +92,124 @@ export function formatSellerMark(
   return `${areaCode.toUpperCase()}-${shopCode.toUpperCase()}-${cleanNum}`;
 }
 
-export function generateDocId(prefix: string, scopeCode?: string): string {
-  const rand = Math.floor(1000 + Math.random() * 9000);
-  if (scopeCode) {
-    const cleanScope = scopeCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6);
-    return `${prefix.toUpperCase()}-${cleanScope}-${rand}`;
+const knownCivicIds = new Set<string>();
+let idOverflowCounter = 0;
+
+/**
+ * Registers existing IDs from Firestore snapshots so ID generators never
+ * collide and automatically trigger overflow fallbacks when 4-digit pools fill.
+ */
+export function registerKnownCivicIds(ids: Iterable<string | undefined | null>): void {
+  for (const id of ids) {
+    if (typeof id === 'string') {
+      const clean = id.trim().toUpperCase();
+      if (clean) knownCivicIds.add(clean);
+    }
   }
-  return `${prefix.toUpperCase()}-${rand}`;
+}
+
+function buildTakenSet(extraUsedIds?: Iterable<string | undefined | null>): Set<string> {
+  if (!extraUsedIds) return knownCivicIds;
+  const combined = new Set<string>(knownCivicIds);
+  for (const id of extraUsedIds) {
+    if (typeof id === 'string') {
+      const clean = id.trim().toUpperCase();
+      if (clean) combined.add(clean);
+    }
+  }
+  return combined;
+}
+
+function pickUniqueNumericSuffix(
+  base: string,
+  min: number,
+  maxInclusive: number,
+  taken: Set<string>,
+  maxRandomAttempts = 40,
+  fullScanThreshold = 10000
+): string | null {
+  const span = maxInclusive - min + 1;
+  if (span <= 0) return null;
+
+  for (let i = 0; i < maxRandomAttempts; i++) {
+    const num = min + Math.floor(Math.random() * span);
+    const candidate = `${base}-${num}`;
+    if (!taken.has(candidate)) {
+      return candidate;
+    }
+  }
+
+  // Deterministic scan from a random offset so we find ANY free number if pool is nearly full
+  const scanLimit = Math.min(span, fullScanThreshold);
+  const offset = Math.floor(Math.random() * span);
+  for (let i = 0; i < scanLimit; i++) {
+    const num = min + ((offset + i) % span);
+    const candidate = `${base}-${num}`;
+    if (!taken.has(candidate)) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+export function allocateScopedDocId(
+  prefix: string,
+  scopeCode?: string,
+  extraUsedIds?: Iterable<string | undefined | null>
+): string {
+  const cleanPrefix = prefix.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6) || 'DOC';
+  const cleanScope = scopeCode
+    ? scopeCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6)
+    : '';
+  const base = cleanScope ? `${cleanPrefix}-${cleanScope}` : cleanPrefix;
+  const taken = buildTakenSet(extraUsedIds);
+
+  // Tier 1: Primary 4-digit pool (1000 - 9999)
+  const fourDigit = pickUniqueNumericSuffix(base, 1000, 9999, taken, 48, 9000);
+  if (fourDigit) {
+    knownCivicIds.add(fourDigit);
+    return fourDigit;
+  }
+
+  // Tier 2 Fallback (no 4-digit XXXX left): 5-digit pool (10000 - 99999)
+  const fiveDigit = pickUniqueNumericSuffix(base, 10000, 99999, taken, 60, 12000);
+  if (fiveDigit) {
+    knownCivicIds.add(fiveDigit);
+    return fiveDigit;
+  }
+
+  // Tier 3 Fallback: 6-digit pool (100000 - 999999)
+  const sixDigit = pickUniqueNumericSuffix(base, 100000, 999999, taken, 60, 12000);
+  if (sixDigit) {
+    knownCivicIds.add(sixDigit);
+    return sixDigit;
+  }
+
+  // Tier 4 Ultimate Fallback: Compact base36 alphanumeric suffix (<= 40 chars total)
+  for (let attempt = 0; attempt < 50; attempt++) {
+    idOverflowCounter = (idOverflowCounter + 1) % 1679616;
+    const tsPart = Date.now().toString(36).toUpperCase().slice(-5);
+    const cntPart = idOverflowCounter.toString(36).toUpperCase().padStart(2, '0');
+    const rndPart = Math.floor(Math.random() * 1296).toString(36).toUpperCase().padStart(2, '0');
+    const candidate = `${base}-${tsPart}${cntPart}${rndPart}`.slice(0, 40);
+    if (!taken.has(candidate)) {
+      knownCivicIds.add(candidate);
+      return candidate;
+    }
+  }
+
+  const finalFallback = `${base}-${Date.now().toString(36).toUpperCase()}`.slice(0, 40);
+  knownCivicIds.add(finalFallback);
+  return finalFallback;
+}
+
+export function generateDocId(
+  prefix: string,
+  scopeCode?: string,
+  usedIds?: Iterable<string | undefined | null>
+): string {
+  return allocateScopedDocId(prefix, scopeCode, usedIds);
 }
 
 export function generateSetupCode(): string {
@@ -117,14 +228,10 @@ export function generateAgentAccessCode(): string {
 
 export function generateBankTxId(
   prefix: 'DP' | 'WD' | 'UP' | 'CC' | 'QP' | 'MR' | 'RF' | 'IN' | 'TR' | 'PN' | 'PR',
-  branchOrScope?: string
+  branchOrScope?: string,
+  usedIds?: Iterable<string | undefined | null>
 ): string {
-  const rand = Math.floor(1000 + Math.random() * 9000);
-  if (branchOrScope) {
-    const clean = branchOrScope.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6);
-    return `${prefix}-${clean}-${rand}`;
-  }
-  return `${prefix}-${rand}`;
+  return allocateScopedDocId(prefix, branchOrScope, usedIds);
 }
 
 export function generatePaymentNumber(): string {
@@ -142,11 +249,17 @@ export function generatePaymentNumber(): string {
 
 export function generateAvailablePaymentNumber(usedNumbers: Iterable<string> = []): string {
   const taken = new Set(Array.from(usedNumbers).map((n) => n.replace(/\D/g, '')));
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 60; i++) {
     const candidate = generatePaymentNumber();
     if (!taken.has(candidate)) return candidate;
   }
-  return generatePaymentNumber();
+  // Fallback to 9-digit / 10-digit numeric string (paymentNumber maxLength is 16)
+  for (let i = 0; i < 60; i++) {
+    const candidate = String(100000000 + Math.floor(Math.random() * 900000000));
+    if (!taken.has(candidate)) return candidate;
+  }
+  const tsTail = String(Date.now()).slice(-10);
+  return taken.has(tsTail) ? `${tsTail}${Math.floor(10 + Math.random() * 90)}` : tsTail;
 }
 
 export interface PhysicalCurrencyCounts {
@@ -369,4 +482,196 @@ export function generateQuickPayCode(digits: 6 | 7 | 8 = 6): string {
 
 export function sanitizeDocKey(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || `doc_${Date.now()}`;
+}
+
+export interface ItemPackBreakdown {
+  totalUnits: number;
+  blockStacks: number; // 576 units each (64 blocks of 9)
+  blocks: number;      // 9 units each
+  stacks: number;      // 64 units each (used in stack-first mode or exact 64 remainder)
+  singles: number;     // 1 unit each
+  slots: number;       // Minecraft inventory slots consumed
+  boxUsed: boolean;    // > 1 stack slot or > 64 loose units
+  parts: string[];
+  formatted: string;
+}
+
+/**
+ * Computes the optimal Minecraft inventory packing for a given count of units
+ * (`compact_blocks` minimizes total inventory slots via 576-unit Block Stacks + 9-unit Blocks + Singles;
+ * `stack_first` minimizes block crafting via 64-unit Stacks + Singles).
+ */
+export function packUnitsToItems(
+  rawUnits: number,
+  unitLabel: string,
+  mode: 'compact_blocks' | 'stack_first' = 'compact_blocks'
+): ItemPackBreakdown {
+  const safe = Math.max(0, Math.round(Number(rawUnits) || 0));
+  if (safe === 0) {
+    return {
+      totalUnits: 0,
+      blockStacks: 0,
+      blocks: 0,
+      stacks: 0,
+      singles: 0,
+      slots: 0,
+      boxUsed: false,
+      parts: [],
+      formatted: `0 ${unitLabel}`,
+    };
+  }
+
+  let blockStacks = 0;
+  let blocks = 0;
+  let stacks = 0;
+  let singles = 0;
+
+  if (mode === 'stack_first') {
+    blockStacks = Math.floor(safe / 576);
+    const remAfterBs = safe % 576;
+    stacks = Math.floor(remAfterBs / 64);
+    const remAfterSt = remAfterBs % 64;
+    if (remAfterSt > 0 && remAfterSt % 9 === 0) {
+      blocks = remAfterSt / 9;
+    } else {
+      singles = remAfterSt;
+    }
+  } else {
+    blockStacks = Math.floor(safe / 576);
+    const rem = safe % 576;
+    if (rem > 0) {
+      if (rem % 9 === 0) {
+        blocks = rem / 9;
+      } else if (rem === 64) {
+        stacks = 1;
+      } else if (rem < 64) {
+        // Carrying <= 63 loose items uses 1 slot vs (blocks + singles = 2 slots)
+        singles = rem;
+      } else {
+        blocks = Math.floor(rem / 9);
+        singles = rem % 9;
+      }
+    }
+  }
+
+  const slots =
+    blockStacks +
+    (blocks > 0 ? Math.ceil(blocks / 64) : 0) +
+    stacks +
+    (singles > 0 ? Math.ceil(singles / 64) : 0);
+
+  const boxUsed = slots > 1 || safe > 64;
+  const parts: string[] = [];
+  if (blockStacks > 0) {
+    parts.push(`${blockStacks} Block Stack${blockStacks === 1 ? '' : 's'} (576×)`);
+  }
+  if (blocks > 0) {
+    parts.push(`${blocks} Block${blocks === 1 ? '' : 's'} (9×)`);
+  }
+  if (stacks > 0) {
+    parts.push(`${stacks} Stack${stacks === 1 ? '' : 's'} (64×)`);
+  }
+  if (singles > 0) {
+    parts.push(`${singles} ${unitLabel}`);
+  }
+
+  return {
+    totalUnits: safe,
+    blockStacks,
+    blocks,
+    stacks,
+    singles,
+    slots,
+    boxUsed,
+    parts,
+    formatted: parts.join(' + '),
+  };
+}
+
+export interface EmrCarryPlan {
+  roundedEmr: number;
+  optimal: ItemPackBreakdown;
+  stackFirst: ItemPackBreakdown;
+  inventoryAdvice: string;
+}
+
+export function decomposeEmrToItems(emrAmount: number): EmrCarryPlan {
+  const roundedEmr = Math.max(0, Math.round(Number(emrAmount) || 0));
+  const optimal = packUnitsToItems(roundedEmr, 'EMR', 'compact_blocks');
+  const stackFirst = packUnitsToItems(roundedEmr, 'EMR', 'stack_first');
+
+  const slots = optimal.slots;
+  const inventoryAdvice =
+    slots === 0
+      ? '0 slots needed'
+      : slots <= 1
+      ? '1 inventory slot (Tag only)'
+      : slots <= 27
+      ? `${slots} slots · Fits in 1 Shulker Box (${27 - slots} spare slots)`
+      : slots <= 36
+      ? `${slots} slots · Fits in player inventory or ${Math.ceil(slots / 27)} Shulker Boxes`
+      : `${slots} slots · Requires ${Math.ceil(slots / 27)} Shulker Boxes`;
+
+  return {
+    roundedEmr,
+    optimal,
+    stackFirst,
+    inventoryAdvice,
+  };
+}
+
+export interface MatCarryPlan {
+  totalIon: number;
+  breakdown: MatBreakdown;
+  net: ItemPackBreakdown;
+  dia: ItemPackBreakdown;
+  gol: ItemPackBreakdown;
+  ion: ItemPackBreakdown;
+  totalSlots: number;
+  boxUsed: boolean;
+  formattedParts: string[];
+  formatted: string;
+  inventoryAdvice: string;
+}
+
+export function decomposeIonToMatItems(
+  totalIon: number,
+  mode: 'compact_blocks' | 'stack_first' = 'compact_blocks'
+): MatCarryPlan {
+  const safeIon = Math.max(0, Math.round(Number(totalIon) || 0));
+  const bd = ionToMat(safeIon);
+  const net = packUnitsToItems(bd.net, 'NET', mode);
+  const dia = packUnitsToItems(bd.dia, 'DIA', mode);
+  const gol = packUnitsToItems(bd.gol, 'GOL', mode);
+  const ion = packUnitsToItems(bd.ion, 'ION', mode);
+
+  const totalSlots = net.slots + dia.slots + gol.slots + ion.slots;
+  const boxUsed = totalSlots > 1 || bd.net + bd.dia + bd.gol + bd.ion > 64;
+  const formattedParts = [net, dia, gol, ion]
+    .filter((p) => p.totalUnits > 0)
+    .map((p) => p.formatted);
+
+  const formatted = formattedParts.length > 0 ? formattedParts.join(' · ') : '0 MAT items';
+  const inventoryAdvice =
+    totalSlots === 0
+      ? '0 slots needed'
+      : totalSlots <= 1
+      ? '1 inventory slot'
+      : totalSlots <= 27
+      ? `${totalSlots} slots · Fits in 1 Shulker Box`
+      : `${totalSlots} slots · Requires ${Math.ceil(totalSlots / 27)} Shulker Boxes`;
+
+  return {
+    totalIon: safeIon,
+    breakdown: bd,
+    net,
+    dia,
+    gol,
+    ion,
+    totalSlots,
+    boxUsed,
+    formattedParts,
+    formatted,
+    inventoryAdvice,
+  };
 }

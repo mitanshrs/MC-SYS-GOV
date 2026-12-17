@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
+  Calculator,
   ClipboardCheck,
+  Compass,
   CreditCard,
   FileSearch,
   KeyRound,
@@ -34,12 +36,15 @@ import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { UniversalDocSearchView } from './UniversalDocSearchView';
 import { AgentSettlementView } from './AgentSettlementView';
 import { PWAInstallButton } from './InstallAppsHub';
+import { WorldMapView } from './WorldMapView';
+import { MoneyItemCalculatorPanel } from './MoneyItemCalculatorPanel';
 
 type GovTab =
   | 'overview'
   | 'doc_search'
   | 'vip_lane'
   | 'routes'
+  | 'world_map'
   | 'citizens'
   | 'plots'
   | 'transit'
@@ -47,6 +52,7 @@ type GovTab =
   | 'queue_staff'
   | 'agent_settlements'
   | 'bank'
+  | 'calculator'
   | 'merchants'
   | 'requests_alerts';
 
@@ -184,6 +190,16 @@ export function GovToolsPortal() {
         items: [
           { id: 'citizens', label: 'CZ Maker & Citizens', icon: Users, allowed: hasTool('citizens') },
           { id: 'plots', label: 'Plots & X/Y/Z Mapper', icon: Map, allowed: hasTool('plots') },
+          {
+            id: 'world_map',
+            label: 'World Map & Atlas',
+            icon: Compass,
+            allowed:
+              hasTool('overview') ||
+              hasTool('plots') ||
+              hasTool('transit') ||
+              hasTool('routes'),
+          },
           { id: 'transit', label: 'Transit & Territories', icon: TrainFront, allowed: hasTool('transit') },
           { id: 'passes', label: 'Passes, PP & Memberships', icon: CreditCard, allowed: hasTool('passes') },
         ],
@@ -219,6 +235,12 @@ export function GovToolsPortal() {
                 : 'Civic Bank & Taxes',
             icon: Landmark,
             allowed: hasTool('bank') || hasTool('taxes'),
+          },
+          {
+            id: 'calculator',
+            label: 'Money ↔ Items Calc',
+            icon: Calculator,
+            allowed: hasTool('bank') || hasTool('taxes') || hasTool('overview') || operatorSession.type === 'agent',
           },
           {
             id: 'merchants',
@@ -549,6 +571,13 @@ export function GovToolsPortal() {
           {tab === 'routes' && hasTool('routes') && <RoutePlannerView />}
           {tab === 'citizens' && hasTool('citizens') && <CitizensAndBansView />}
           {tab === 'plots' && hasTool('plots') && <PlotMapperView />}
+          {tab === 'world_map' &&
+            (hasTool('overview') ||
+              hasTool('plots') ||
+              hasTool('transit') ||
+              hasTool('routes')) && (
+              <WorldMapView canEdit={hasTool('plots') || hasTool('transit') || hasTool('overview')} />
+            )}
           {tab === 'transit' && hasTool('transit') && <TransitAndTerritoriesView />}
           {tab === 'passes' && hasTool('passes') && <PassesPostpaidMembershipView />}
           {tab === 'queue_staff' &&
@@ -563,6 +592,7 @@ export function GovToolsPortal() {
           {tab === 'bank' && (hasTool('bank') || hasTool('taxes')) && (
             <CivicBankView isGovMode />
           )}
+          {tab === 'calculator' && <MoneyItemCalculatorPanel emrPerIon={emrPerIon} />}
           {tab === 'merchants' && (hasTool('bank') || hasTool('taxes')) && (
             <MerchantHubView />
           )}

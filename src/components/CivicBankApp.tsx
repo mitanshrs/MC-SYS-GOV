@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  Calculator,
   Download,
   ExternalLink,
   Fingerprint,
@@ -26,8 +27,9 @@ import { MerchantHubView } from './MerchantHubView';
 import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { BankSecurityPinsPanel } from './BankSecurityPinsPanel';
 import { InstallAppsModal, PWAInstallButton } from './InstallAppsHub';
+import { MoneyItemCalculatorPanel } from './MoneyItemCalculatorPanel';
 
-type BankAppTab = 'pay' | 'merchant' | 'banking' | 'alerts' | 'security';
+type BankAppTab = 'pay' | 'merchant' | 'banking' | 'alerts' | 'calculator' | 'security';
 
 export function CivicBankApp() {
   const {
@@ -300,6 +302,7 @@ export function CivicBankApp() {
     { id: 'banking', label: 'Accounts, Cards & UPI', mobileLabel: 'Accounts', icon: Landmark },
     { id: 'pay', label: 'Pay & Quick Pay', mobileLabel: 'Pay', icon: Send },
     { id: 'merchant', label: 'Merchant & POS', mobileLabel: 'Merchant', icon: Store },
+    { id: 'calculator', label: 'Item & Carry Calc', mobileLabel: 'Calc', icon: Calculator },
     {
       id: 'alerts',
       label: 'Requests & Alerts',
@@ -516,6 +519,10 @@ export function CivicBankApp() {
             <BankRequestsAlertsView scopedCitizenDocId={activeCitizen.docId} />
           )}
 
+          {tab === 'calculator' && (
+            <MoneyItemCalculatorPanel emrPerIon={emrPerIon} />
+          )}
+
           {tab === 'security' && (
             <BankSecurityPinsPanel
               citizen={activeCitizen}
@@ -528,7 +535,7 @@ export function CivicBankApp() {
 
       {/* Mobile Bottom Navigation Bar (Thumb-Friendly, Safe Area Aware) */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 pb-safe">
-        <div className="grid grid-cols-5 h-14">
+        <div className="grid grid-cols-6 h-14">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -537,7 +544,7 @@ export function CivicBankApp() {
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
                   active ? 'text-emerald-700' : 'text-slate-500'
                 }`}
               >

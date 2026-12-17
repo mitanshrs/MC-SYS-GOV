@@ -163,12 +163,16 @@ export function BankRequestsAlertsView({
 
   const visibleDepositChecks = useMemo(() => {
     const q = findQuery.trim().toLowerCase();
+    const statusPriority = (st: string | undefined) => {
+      if (st === 'ReversedMismatch') return 0;
+      if (st === 'RecheckRequired') return 1;
+      if (st === 'PendingCheck') return 2;
+      if (st === 'Verified') return 3;
+      if (st === 'Closed') return 4;
+      return 5;
+    };
     return depositChecks
       .filter((dc) => {
-        const st = dc.verificationStatus || '';
-        if (st !== 'ReversedMismatch' && st !== 'RecheckRequired' && st !== 'Closed') {
-          return false;
-        }
         if (scopedCitizenDocId) {
           return dc.citizenDocId === scopedCitizenDocId;
         }
@@ -189,6 +193,7 @@ export function BankRequestsAlertsView({
           dc.citizenDocId || '',
           cz?.username || '',
           dc.verificationStatus || '',
+          dc.chestStatus || '',
           dc.depositorResponse || '',
           dc.tellerResponse || '',
         ]
@@ -197,9 +202,10 @@ export function BankRequestsAlertsView({
           .includes(q);
       })
       .sort((a, b) => {
-        const aOpen = a.verificationStatus === 'ReversedMismatch' ? 0 : 1;
-        const bOpen = b.verificationStatus === 'ReversedMismatch' ? 0 : 1;
-        if (aOpen !== bOpen) return aOpen - bOpen;
+        const diff =
+          statusPriority(a.verificationStatus) -
+          statusPriority(b.verificationStatus);
+        if (diff !== 0) return diff;
         return b.id.localeCompare(a.id);
       });
   }, [depositChecks, scopedCitizenDocId, tellerLockedBranchCodes, findQuery, citizens]);
@@ -1404,14 +1410,14 @@ export function BankRequestsAlertsView({
         </div>
       )}
 
-      {/* SECTION 2C: DEPOSIT MISMATCH AUDITS (DEPOSITOR + BANK TELLER DUAL CHECK) */}
+      {/* SECTION 2C: DEPOSIT VERIFICATION TRACKER & MISMATCH AUDITS */}
       {showAudits && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-700" />
               <h3 className="text-sm font-semibold text-slate-900">
-                Deposit Mismatch Audits (Depositor &amp; Bank Teller Dual Check)
+                Deposit Verification Tracker &amp; Mismatch Audits
               </h3>
             </div>
             <span className="text-xs font-mono text-slate-500">
@@ -1420,33 +1426,58 @@ export function BankRequestsAlertsView({
           </div>
 
           <p className="text-xs text-slate-600">
-            When a Deposit Checker finds a mismatch twice after a blind recount, the deposit is automatically reversed and both the <strong>Depositor</strong> and the <strong>Bank Teller</strong> must explain whether there was a counting error, entry mistake, or package issue.
+            Tracks tagged chest deposits from <strong>Left to Check</strong> through <strong>In Safe</strong>. If a Deposit Checker finds a mismatch twice after a blind recount, the deposit is automatically reversed and both the <strong>Depositor</strong> and the <strong>Bank Teller</strong> must explain whether there was a counting error, entry mistake, or package issue.
           </p>
 
           {visibleDepositChecks.length === 0 ? (
             <p className="text-xs text-slate-500 py-4 text-center">
-              No reversed deposit mismatch audits at this time.
+              No tagged deposits or mismatch audits recorded yet.
             </p>
           ) : (
             <div className="space-y-3">
               {visibleDepositChecks.map((dc) => {
                 const cz = citizens.find((c) => c.docId === dc.citizenDocId);
-                const isReversed = dc.verificationStatus === 'ReversedMismatch';
-                const isClosed = dc.verificationStatus === 'Closed';
+                const st = dc.verificationStatus || 'PendingCheck';
+                const isPending = st === 'PendingCheck';
+                const isRecheck = st === 'RecheckRequired';
+                const isVerified = st === 'Verified';
+                const isReversed = st === 'ReversedMismatch';
+                const isClosed = st === 'Closed';
+                const showAuditBoxes =
+                  isReversed ||
+                  isClosed ||
+                  Boolean(dc.depositorResponse) ||
+                  Boolean(dc.tellerResponse);
+                const revealExpectedBreakdown =
+                  isVerified || isReversed || isClosed;
                 const canDepositorReply =
                   (!isGovMode || Boolean(scopedCitizenDocId)) &&
-                  dc.verificationStatus === 'ReversedMismatch';
+                  st === 'ReversedMismatch';
                 const canTellerReply =
-                  isGovMode && dc.verificationStatus === 'ReversedMismatch';
+                  isGovMode && st === 'ReversedMismatch';
+                const statusBadgeLabel =
+                  isPending
+                    ? 'Left to Check'
+                    : isRecheck
+                    ? 'To Be Rechecked (Attempt #2)'
+                    : isVerified
+                    ? 'Verified · In Safe'
+                    : isReversed
+                    ? 'Reversed · Mismatch Audit'
+                    : 'Closed';
                 return (
                   <div
                     key={dc.id}
                     className={`border rounded-xl p-4 space-y-3 ${
                       isReversed
                         ? 'bg-red-50/50 border-red-200'
-                        : isClosed
-                        ? 'bg-slate-50/70 border-slate-200'
-                        : 'bg-amber-50/50 border-amber-200'
+                        : isRecheck
+                        ? 'bg-amber-50/50 border-amber-200'
+                        : isPending
+                        ? 'bg-blue-50/40 border-blue-200'
+                        : isVerified
+                        ? 'bg-emerald-50/40 border-emerald-200'
+                        : 'bg-slate-50/70 border-slate-200'
                     }`}
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1459,17 +1490,27 @@ export function BankRequestsAlertsView({
                           <span className="text-slate-700">{dc.docId}</span>
                           <span className="text-slate-400">·</span>
                           <span className="text-blue-700 font-semibold">{dc.bankDocId}</span>
+                          {dc.branchCode && (
+                            <>
+                              <span className="text-slate-400">·</span>
+                              <span className="text-slate-600">{dc.branchCode}</span>
+                            </>
+                          )}
                           <span className="text-slate-400">·</span>
                           <span
                             className={`font-sans text-[11px] font-semibold ${
                               isReversed
                                 ? 'text-red-700'
-                                : isClosed
+                                : isRecheck
+                                ? 'text-amber-700'
+                                : isPending
+                                ? 'text-blue-700'
+                                : isVerified || isClosed
                                 ? 'text-emerald-700'
-                                : 'text-amber-700'
+                                : 'text-slate-700'
                             }`}
                           >
-                            {dc.verificationStatus}
+                            {statusBadgeLabel}
                           </span>
                         </div>
                         <p className="text-xs text-slate-700">
@@ -1477,7 +1518,7 @@ export function BankRequestsAlertsView({
                           <strong className="font-mono text-slate-900">
                             {cz ? `${cz.username} (${dc.citizenDocId})` : dc.citizenDocId}
                           </strong>{' '}
-                          · Credited Before Reversal:{' '}
+                          · {isReversed ? 'Credited Before Reversal' : 'Credited'}:{' '}
                           <strong className="font-mono text-slate-900">
                             {dc.creditedEmr && dc.creditedEmr > 0
                               ? `${dc.creditedEmr.toLocaleString()} EMR`
@@ -1486,10 +1527,10 @@ export function BankRequestsAlertsView({
                           {dc.reversalTxId ? ` · Reversal Tx: ${dc.reversalTxId}` : ''}
                         </p>
                         <p className="text-[11px] font-mono text-slate-500">
-                          Teller: {dc.madeByMark || '—'} · Checker: {dc.approvedByMark || '—'} · Attempts: {dc.mismatchAttempts ?? 0}
+                          Teller: {dc.madeByMark || '—'} · Checker: {dc.approvedByMark || '—'} · Chest: {dc.chestStatus || 'InChest'} · Mismatches: {dc.mismatchAttempts ?? 0}
                           {dc.boxUsed ? ' · Boxed (>1 stack)' : ' · Single Tag'}
                         </p>
-                        {dc.expectedCountsSummary && (
+                        {revealExpectedBreakdown && dc.expectedCountsSummary && (
                           <p className="text-[11px] text-slate-600">
                             <span className="font-semibold">Teller Tagged Count:</span>{' '}
                             {dc.expectedCountsSummary}
@@ -1525,101 +1566,103 @@ export function BankRequestsAlertsView({
                         )}
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                      {/* Depositor Check Box */}
-                      <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-900">
-                            1. Depositor Response
-                          </span>
-                          <span
-                            className={`text-[11px] font-semibold ${
-                              dc.depositorCheckStatus === 'Responded'
-                                ? 'text-emerald-700'
-                                : 'text-amber-700'
-                            }`}
-                          >
-                            {dc.depositorCheckStatus || 'Pending'}
-                          </span>
-                        </div>
-                        {dc.depositorResponse && (
-                          <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded p-2">
-                            {dc.depositorResponse}
-                          </p>
-                        )}
-                        {canDepositorReply && (
-                          <div className="flex gap-2">
-                            <input
-                              type="text"
-                              value={auditDrafts[`dep_${dc.id}`] || ''}
-                              onChange={(e) =>
-                                setAuditDrafts((prev) => ({
-                                  ...prev,
-                                  [`dep_${dc.id}`]: e.target.value,
-                                }))
-                              }
-                              placeholder="Explain exact items handed to teller..."
-                              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                            />
-                            <button
-                              type="button"
-                              disabled={busyId === dc.id}
-                              onClick={() => void handleSubmitDepositorAuditResponse(dc)}
-                              className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer shrink-0"
+                    {showAuditBoxes && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                        {/* Depositor Check Box */}
+                        <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-slate-900">
+                              1. Depositor Response
+                            </span>
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                dc.depositorCheckStatus === 'Responded'
+                                  ? 'text-emerald-700'
+                                  : 'text-amber-700'
+                              }`}
                             >
-                              Submit
-                            </button>
+                              {dc.depositorCheckStatus || 'Pending'}
+                            </span>
                           </div>
-                        )}
-                      </div>
+                          {dc.depositorResponse && (
+                            <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded p-2">
+                              {dc.depositorResponse}
+                            </p>
+                          )}
+                          {canDepositorReply && (
+                            <div className="flex gap-2">
+                              <input
+                                type="text"
+                                value={auditDrafts[`dep_${dc.id}`] || ''}
+                                onChange={(e) =>
+                                  setAuditDrafts((prev) => ({
+                                    ...prev,
+                                    [`dep_${dc.id}`]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Explain exact items handed to teller..."
+                                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                              />
+                              <button
+                                type="button"
+                                disabled={busyId === dc.id}
+                                onClick={() => void handleSubmitDepositorAuditResponse(dc)}
+                                className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 cursor-pointer shrink-0"
+                              >
+                                Submit
+                              </button>
+                            </div>
+                          )}
+                        </div>
 
-                      {/* Bank Teller Check Box */}
-                      <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-900">
-                            2. Bank Teller Response
-                          </span>
-                          <span
-                            className={`text-[11px] font-semibold ${
-                              dc.tellerCheckStatus === 'Responded'
-                                ? 'text-emerald-700'
-                                : 'text-amber-700'
-                            }`}
-                          >
-                            {dc.tellerCheckStatus || 'Pending'}
-                          </span>
-                        </div>
-                        {dc.tellerResponse && (
-                          <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded p-2">
-                            {dc.tellerResponse}
-                          </p>
-                        )}
-                        {canTellerReply && (
-                          <div className="flex gap-2">
-                            <input
-                              type="text"
-                              value={auditDrafts[`tel_${dc.id}`] || ''}
-                              onChange={(e) =>
-                                setAuditDrafts((prev) => ({
-                                  ...prev,
-                                  [`tel_${dc.id}`]: e.target.value,
-                                }))
-                              }
-                              placeholder="Teller counter check / tag note..."
-                              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
-                            />
-                            <button
-                              type="button"
-                              disabled={busyId === dc.id}
-                              onClick={() => void handleSubmitTellerAuditResponse(dc)}
-                              className="px-3 py-1.5 text-xs font-medium text-white bg-amber-700 rounded-lg hover:bg-amber-800 disabled:opacity-50 cursor-pointer shrink-0"
+                        {/* Bank Teller Check Box */}
+                        <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-slate-900">
+                              2. Bank Teller Response
+                            </span>
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                dc.tellerCheckStatus === 'Responded'
+                                  ? 'text-emerald-700'
+                                  : 'text-amber-700'
+                              }`}
                             >
-                              Submit
-                            </button>
+                              {dc.tellerCheckStatus || 'Pending'}
+                            </span>
                           </div>
-                        )}
+                          {dc.tellerResponse && (
+                            <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded p-2">
+                              {dc.tellerResponse}
+                            </p>
+                          )}
+                          {canTellerReply && (
+                            <div className="flex gap-2">
+                              <input
+                                type="text"
+                                value={auditDrafts[`tel_${dc.id}`] || ''}
+                                onChange={(e) =>
+                                  setAuditDrafts((prev) => ({
+                                    ...prev,
+                                    [`tel_${dc.id}`]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Teller counter check / tag note..."
+                                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                              />
+                              <button
+                                type="button"
+                                disabled={busyId === dc.id}
+                                onClick={() => void handleSubmitTellerAuditResponse(dc)}
+                                className="px-3 py-1.5 text-xs font-medium text-white bg-amber-700 rounded-lg hover:bg-amber-800 disabled:opacity-50 cursor-pointer shrink-0"
+                              >
+                                Submit
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
                 );
               })}

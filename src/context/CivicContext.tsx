@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   User,
   onAuthStateChanged,
+  signInAnonymously,
   signInWithPopup,
   signOut as fbSignOut,
 } from 'firebase/auth';
@@ -17,6 +18,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -33,6 +35,7 @@ import {
   DiscountConfig,
   FinanceRecord,
   Highway,
+  MapFeature,
   OperatorSession,
   PermanentAgentGrant,
   Plot,
@@ -46,6 +49,16 @@ import {
   TransitPass,
 } from '../types/civic';
 import {
+  loadQuickResignPrefs,
+  PostSignInPromptState,
+  QuickResignAppChoice,
+  QuickResignPrefs,
+  SavedQuickAccount,
+  saveQuickResignPrefs,
+  shouldPromptToSaveAccount,
+} from '../lib/quickResign';
+import { getCurrentAppMode } from '../hooks/usePWAInstall';
+import {
   buildStarterSeed,
   DEFAULT_DISCOUNT_CONFIG,
   DEFAULT_ROLES,
@@ -56,6 +69,7 @@ import {
   generateVerificationCode,
   ionToEmr,
   normalizeStaffIdentifier,
+  registerKnownCivicIds,
   sanitizeDocKey,
 } from '../lib/currency';
 import { hashSecret, verifySecret } from '../lib/security';
@@ -252,10 +266,23 @@ export interface CivicContextValue {
   authReady: boolean;
   registryReady: boolean;
   busy: boolean;
+  anonAuthError: string | null;
   toast: { message: string; tone: 'info' | 'success' | 'error' } | null;
   notify: (message: string, tone?: 'info' | 'success' | 'error') => void;
-  signInWithGoogle: () => Promise<void>;
+  signInWithGoogle: () => Promise<User | null>;
+  connectAnonymously: () => Promise<void>;
   signOutGoogle: () => Promise<void>;
+
+  // Universal Quick Re-Sign & Post-Sign-In Chooser
+  quickResignPrefs: QuickResignPrefs;
+  postSignInPrompt: PostSignInPromptState | null;
+  dismissPostSignInPrompt: () => void;
+  saveQuickResignAccount: (account: Omit<SavedQuickAccount, 'savedAt'>) => void;
+  removeQuickResignAccount: (accountId: string) => void;
+  toggleAccountGoogleQuickResign: (accountId: string, enabled: boolean, googleEmail?: string) => void;
+  setDontAskQuickResignAccount: (accountId: string, dontAsk: boolean) => void;
+  setDontAskQuickResignGlobal: (dontAskGlobal: boolean) => void;
+  signInWithQuickResign: (account: SavedQuickAccount) => Promise<{ ok: boolean; error?: string }>;
 
   // Portal Sessions (Citizen CZ vs. Government Tools Operator)
   isRegistryOwner: boolean;
@@ -321,6 +348,7 @@ export interface CivicContextValue {
   territories: Territory[];
   citizens: Citizen[];
   plots: Plot[];
+  mapFeatures: MapFeature[];
   stations: Station[];
   railLines: RailLine[];
   highways: Highway[];
@@ -371,13 +399,33 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const [territories, setTerritories] = useState<Territory[]>([]);
   const [citizens, setCitizens] = useState<Citizen[]>([]);
   const [plots, setPlots] = useState<Plot[]>([]);
+  const [mapFeatures, setMapFeatures] = useState<MapFeature[]>([]);
   const [stations, setStations] = useState<Station[]>([]);
   const [railLines, setRailLines] = useState<RailLine[]>([]);
   const [highways, setHighways] = useState<Highway[]>([]);
   const [passes, setPasses] = useState<TransitPass[]>([]);
   const [staff, setStaff] = useState<StaffRecord[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
-  const [finance, setFinance] = useState<FinanceRecord[]>([]);
+  const [rawFinance, setRawFinance] = useState<FinanceRecord[]>([]);
+  const [dedicatedDepositChecks, setDedicatedDepositChecks] = useState<FinanceRecord[]>([]);
+  const [anonAuthError, setAnonAuthError] = useState<string | null>(null);
+  const [manualDisconnect, setManualDisconnect] = useState<boolean>(false);
+  const [quickResignPrefs, setQuickResignPrefs] = useState<QuickResignPrefs>(() =>
+    loadQuickResignPrefs()
+  );
+  const [postSignInPrompt, setPostSignInPrompt] = useState<PostSignInPromptState | null>(null);
+  const anonAttemptedRef = useRef(false);
+
+  const finance = useMemo(() => {
+    const byId = new Map<string, FinanceRecord>();
+    for (const item of rawFinance) {
+      byId.set(item.id, item);
+    }
+    for (const dc of dedicatedDepositChecks) {
+      byId.set(dc.id, dc);
+    }
+    return Array.from(byId.values());
+  }, [rawFinance, dedicatedDepositChecks]);
 
   const [activeCitizenId, setActiveCitizenId] = useState<string | null>(() => {
     try {
@@ -458,7 +506,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     ensuredMemberUidsRef.current.add(fbUser.uid);
   }, []);
 
-  // 1. Auth Readiness Gate
+  // 1. Auth Readiness Gate + Auto Anonymous Connection
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (fbUser) => {
       const nextUid = fbUser?.uid ?? null;
@@ -469,11 +517,32 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           setRegistry(null);
         }
       }
+      if (fbUser) {
+        setAnonAuthError(null);
+      }
       setUser(fbUser);
       setAuthReady(true);
     });
     return unsub;
   }, []);
+
+  useEffect(() => {
+    if (!authReady || user || manualDisconnect || anonAttemptedRef.current) return;
+    anonAttemptedRef.current = true;
+    void signInAnonymously(auth).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        msg.includes('operation-not-allowed') ||
+        msg.includes('admin-restricted-operation')
+      ) {
+        setAnonAuthError(
+          'Anonymous Sign-In is not enabled in Firebase Console yet. Use Google Sign-In below or enable Authentication → Sign-in method → Anonymous.'
+        );
+      } else {
+        setAnonAuthError(`Guest cloud connection paused: ${msg}`);
+      }
+    });
+  }, [authReady, user, manualDisconnect]);
 
   // 2. Ensure Root Registry + Member Master Gate once signed in
   useEffect(() => {
@@ -533,10 +602,11 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
     const bindCol = <T extends { id: string }>(
       sub: string,
-      setter: React.Dispatch<React.SetStateAction<T[]>>
+      setter: React.Dispatch<React.SetStateAction<T[]>>,
+      maxDocs = 250
     ) => {
       const path = `registries/${REGISTRY_ID}/${sub}`;
-      const q = query(collection(db, 'registries', REGISTRY_ID, sub), limit(200));
+      const q = query(collection(db, 'registries', REGISTRY_ID, sub), limit(maxDocs));
       unsubs.push(
         onSnapshot(
           q,
@@ -552,38 +622,114 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       );
     };
 
-    bindCol<CivicRole>('roles', setRawRoles);
-    bindCol<Territory>('territories', setTerritories);
-    bindCol<Citizen>('citizens', setCitizens);
-    bindCol<Plot>('plots', setPlots);
-    bindCol<Station>('stations', setStations);
-    bindCol<RailLine>('railLines', setRailLines);
-    bindCol<Highway>('highways', setHighways);
-    bindCol<TransitPass>('passes', setPasses);
-    bindCol<StaffRecord>('staff', setStaff);
-    bindCol<ApprovalRequest>('approvals', setApprovals);
-    bindCol<FinanceRecord>('finance', setFinance);
+    bindCol<CivicRole>('roles', setRawRoles, 100);
+    bindCol<Territory>('territories', setTerritories, 200);
+    bindCol<Citizen>('citizens', setCitizens, 300);
+    bindCol<Plot>('plots', setPlots, 300);
+    bindCol<MapFeature>('mapFeatures', setMapFeatures, 400);
+    bindCol<Station>('stations', setStations, 200);
+    bindCol<RailLine>('railLines', setRailLines, 200);
+    bindCol<Highway>('highways', setHighways, 200);
+    bindCol<TransitPass>('passes', setPasses, 400);
+    bindCol<StaffRecord>('staff', setStaff, 250);
+    bindCol<ApprovalRequest>('approvals', setApprovals, 400);
+    bindCol<FinanceRecord>('finance', setRawFinance, 600);
+
+    // Dedicated bounded listener for deposit_check records so high-volume alerts/scans never clip chest deposits
+    const depositChecksPath = `registries/${REGISTRY_ID}/finance`;
+    const depositChecksQuery = query(
+      collection(db, 'registries', REGISTRY_ID, 'finance'),
+      where('kind', '==', 'deposit_check'),
+      limit(300)
+    );
+    unsubs.push(
+      onSnapshot(
+        depositChecksQuery,
+        (snap) => {
+          const list = snap.docs.map((d) => ({
+            ...(d.data() as Omit<FinanceRecord, 'id'>),
+            id: d.id,
+          })) as FinanceRecord[];
+          setDedicatedDepositChecks(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, depositChecksPath)
+      )
+    );
 
     return () => {
       unsubs.forEach((u) => u());
     };
   }, [authReady, user, registryReady]);
 
+  // Keep in-memory ID collision registry synced with all loaded Civic IDs & Transaction IDs
+  useEffect(() => {
+    const ids: string[] = [];
+    for (const c of citizens) {
+      ids.push(c.docId);
+      for (const rec of c.civicRecords || []) ids.push(rec.docId);
+    }
+    for (const p of plots) ids.push(p.docId);
+    for (const mf of mapFeatures) ids.push(mf.docId);
+    for (const ps of passes) ids.push(ps.docId);
+    for (const s of staff) ids.push(s.docId);
+    for (const a of approvals) ids.push(a.targetDocId);
+    for (const f of finance) {
+      ids.push(f.docId);
+      if (f.depositTxId) ids.push(f.depositTxId);
+      if (f.reversalTxId) ids.push(f.reversalTxId);
+      for (const tx of f.transactions || []) {
+        if (tx.txId) ids.push(tx.txId);
+      }
+    }
+    registerKnownCivicIds(ids);
+  }, [citizens, plots, mapFeatures, passes, staff, approvals, finance]);
+
   const roles = useMemo(() => (rawRoles.length > 0 ? rawRoles : DEFAULT_ROLES), [rawRoles]);
 
-  const signInWithGoogle = useCallback(async () => {
+  const signInWithGoogle = useCallback(async (): Promise<User | null> => {
     setBusy(true);
+    setManualDisconnect(false);
+    setAnonAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
-      notify('Connected to Firebase cloud registry (mc-gov-sys)', 'success');
+      const cred = await signInWithPopup(auth, googleProvider);
+      notify(`Connected via Google (${cred.user.email || 'Verified'})`, 'success');
+      return cred.user;
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Google sign-in failed', 'error');
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }, [notify]);
+
+  const connectAnonymously = useCallback(async () => {
+    setBusy(true);
+    setManualDisconnect(false);
+    setAnonAuthError(null);
+    try {
+      await signInAnonymously(auth);
+      notify('Connected with Anonymous Cloud Session', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        msg.includes('operation-not-allowed') ||
+        msg.includes('admin-restricted-operation')
+      ) {
+        setAnonAuthError(
+          'Anonymous Sign-In is disabled in Firebase Console. Enable Anonymous Auth or use Google Sign-In.'
+        );
+      } else {
+        setAnonAuthError(msg);
+      }
+      notify('Could not start anonymous session', 'error');
     } finally {
       setBusy(false);
     }
   }, [notify]);
 
   const signOutGoogle = useCallback(async () => {
+    setManualDisconnect(true);
+    setPostSignInPrompt(null);
     await fbSignOut(auth);
     setActiveCitizenId(null);
     setRawOperatorSession(null);
@@ -595,11 +741,98 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const updateQuickPrefs = useCallback(
+    (updater: (prev: QuickResignPrefs) => QuickResignPrefs) => {
+      setQuickResignPrefs((prev) => {
+        const next = updater(prev);
+        saveQuickResignPrefs(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const dismissPostSignInPrompt = useCallback(() => {
+    setPostSignInPrompt(null);
+  }, []);
+
+  const saveQuickResignAccount = useCallback(
+    (account: Omit<SavedQuickAccount, 'savedAt'>) => {
+      const nowIso = new Date().toISOString();
+      updateQuickPrefs((prev) => {
+        const filtered = prev.accounts.filter((a) => a.id !== account.id);
+        return {
+          ...prev,
+          dontAskIds: prev.dontAskIds.filter((x) => x !== account.id),
+          accounts: [{ ...account, savedAt: nowIso }, ...filtered].slice(0, 20),
+        };
+      });
+      notify(
+        account.googleQuickResign
+          ? `Saved ${account.displayName} with Google Quick Re-Sign`
+          : `Saved ${account.displayName} for Quick Re-Sign on this device`,
+        'success'
+      );
+    },
+    [updateQuickPrefs, notify]
+  );
+
+  const removeQuickResignAccount = useCallback(
+    (accountId: string) => {
+      updateQuickPrefs((prev) => ({
+        ...prev,
+        accounts: prev.accounts.filter((a) => a.id !== accountId),
+      }));
+      notify('Removed saved account from Quick Re-Sign', 'info');
+    },
+    [updateQuickPrefs, notify]
+  );
+
+  const toggleAccountGoogleQuickResign = useCallback(
+    (accountId: string, enabled: boolean, googleEmail?: string) => {
+      updateQuickPrefs((prev) => ({
+        ...prev,
+        accounts: prev.accounts.map((a) =>
+          a.id === accountId
+            ? {
+                ...a,
+                googleQuickResign: enabled,
+                googleEmail: enabled ? googleEmail || a.googleEmail : a.googleEmail,
+              }
+            : a
+        ),
+      }));
+    },
+    [updateQuickPrefs]
+  );
+
+  const setDontAskQuickResignAccount = useCallback(
+    (accountId: string, dontAsk: boolean) => {
+      updateQuickPrefs((prev) => ({
+        ...prev,
+        dontAskIds: dontAsk
+          ? Array.from(new Set([...prev.dontAskIds, accountId])).slice(0, 60)
+          : prev.dontAskIds.filter((x) => x !== accountId),
+      }));
+    },
+    [updateQuickPrefs]
+  );
+
+  const setDontAskQuickResignGlobal = useCallback(
+    (dontAskGlobal: boolean) => {
+      updateQuickPrefs((prev) => ({
+        ...prev,
+        dontAskGlobal,
+      }));
+    },
+    [updateQuickPrefs]
+  );
+
   const upsertDoc = useCallback(
     async (subcollection: string, rawId: string, data: Record<string, unknown>, isCreate = false) => {
       const currentUser = auth.currentUser;
       if (!currentUser) {
-        const msg = 'Not signed in with Google. Please reconnect and try again.';
+        const msg = 'Not connected to cloud session. Please reconnect and try again.';
         notify(`Save failed: ${msg}`, 'error');
         throw new Error(msg);
       }
@@ -683,7 +916,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     async (subcollection: string, rawId: string) => {
       const currentUser = auth.currentUser;
       if (!currentUser) {
-        const msg = 'Not signed in with Google. Please reconnect and try again.';
+        const msg = 'Not connected to cloud session. Please reconnect and try again.';
         notify(`Delete failed: ${msg}`, 'error');
         throw new Error(msg);
       }
@@ -711,7 +944,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       patch: Partial<Pick<RegistryMeta, 'name' | 'emrPerIon' | 'tierConfigs' | 'discountConfig'>>
     ) => {
       if (!auth.currentUser) {
-        const msg = 'Not signed in with Google. Please reconnect and try again.';
+        const msg = 'Not connected to cloud session. Please reconnect and try again.';
         notify(`Settings update failed: ${msg}`, 'error');
         throw new Error(msg);
       }
@@ -802,6 +1035,28 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   );
   const adminLockConfigured = Boolean(registry?.adminPasscodeHash);
 
+  const maybePromptAfterSignIn = useCallback(
+    (
+      account: Omit<SavedQuickAccount, 'savedAt'>,
+      defaultApp: QuickResignAppChoice,
+      forceNoSavePrompt = false
+    ) => {
+      const appMode = getCurrentAppMode();
+      const askSave =
+        !forceNoSavePrompt && shouldPromptToSaveAccount(quickResignPrefs, account.id);
+      const askAppChooser = appMode === 'hub';
+      if (askSave || askAppChooser) {
+        setPostSignInPrompt({
+          account: { ...account, savedAt: new Date().toISOString() },
+          askSave,
+          askAppChooser,
+          defaultApp,
+        });
+      }
+    },
+    [quickResignPrefs]
+  );
+
   const signInCitizenWithSetupCode = useCallback(
     async (identifier: string, secret: string) => {
       const q = identifier.trim().toLowerCase();
@@ -853,6 +1108,20 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // ignore
       }
+      maybePromptAfterSignIn(
+        {
+          id: `cz_${match.docId}`,
+          kind: 'citizen',
+          targetId: match.id,
+          docId: match.docId,
+          displayName: match.username,
+          subtitle: `${match.docId} · Home ${match.homeAreaCode}`,
+          googleQuickResign: false,
+          googleEmail:
+            user && !user.isAnonymous && user.emailVerified ? user.email || undefined : undefined,
+        },
+        'cz'
+      );
       notify(
         hasPassword
           ? `Signed in to Citizen Portal as ${match.username} (${match.docId})`
@@ -861,7 +1130,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       );
       return { ok: true, needsPasswordSetup: !hasPassword };
     },
-    [citizens, upsertDoc, notify]
+    [citizens, upsertDoc, notify, maybePromptAfterSignIn, user]
   );
 
   const completeCitizenPasskeySignIn = useCallback(
@@ -897,10 +1166,24 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // ignore
       }
+      maybePromptAfterSignIn(
+        {
+          id: `cz_${match.docId}`,
+          kind: 'citizen',
+          targetId: match.id,
+          docId: match.docId,
+          displayName: match.username,
+          subtitle: `${match.docId} · Home ${match.homeAreaCode}`,
+          googleQuickResign: false,
+          googleEmail:
+            user && !user.isAnonymous && user.emailVerified ? user.email || undefined : undefined,
+        },
+        'cz'
+      );
       notify(`Signed in with Passkey as ${match.username} (${match.docId})`, 'success');
       return { ok: true };
     },
-    [upsertDoc, notify]
+    [upsertDoc, notify, maybePromptAfterSignIn, user]
   );
 
   const signInCitizenWithPasskey = useCallback(
@@ -1025,6 +1308,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
   const signOutCitizen = useCallback(() => {
     setActiveCitizenId(null);
+    setPostSignInPrompt(null);
     try {
       localStorage.removeItem('civic_active_cz_id');
     } catch {
@@ -1111,6 +1395,22 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         } catch {
           // ignore
         }
+        maybePromptAfterSignIn(
+          {
+            id: `worker_${worker.officialMark}`,
+            kind: 'worker',
+            targetId: worker.id,
+            docId: worker.officialMark,
+            displayName: worker.name,
+            subtitle: `${worker.officialMark} · ${sess.roleName}`,
+            googleQuickResign: false,
+            googleEmail:
+              user && !user.isAnonymous && user.emailVerified
+                ? user.email || undefined
+                : undefined,
+          },
+          'worker'
+        );
         notify(`Government Tools unlocked — ${sess.officialMark} (${sess.roleName})`, 'success');
         return { ok: true };
       }
@@ -1166,6 +1466,22 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           } catch {
             // ignore
           }
+          maybePromptAfterSignIn(
+            {
+              id: `agent_${seller.officialMark}`,
+              kind: 'agent',
+              targetId: shop.id,
+              docId: seller.officialMark,
+              displayName: `${seller.username} (${shop.name})`,
+              subtitle: `${seller.officialMark} · ${role.name}`,
+              googleQuickResign: false,
+              googleEmail:
+                user && !user.isAnonymous && user.emailVerified
+                  ? user.email || undefined
+                  : undefined,
+            },
+            'worker'
+          );
           notify(`Agent Seller Desk unlocked — ${sess.officialMark} (${sess.roleName})`, 'success');
           return { ok: true };
         }
@@ -1176,7 +1492,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         error: 'No active Field Checker, Doc Office Worker, or Agent Seller matched that Username or ID.',
       };
     },
-    [staff, roles, buildWorkerSession, notify]
+    [staff, roles, buildWorkerSession, notify, maybePromptAfterSignIn, user]
   );
 
   const setupAdminLockPasscode = useCallback(
@@ -1259,10 +1575,169 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // ignore
       }
+      if (getCurrentAppMode() === 'hub') {
+        maybePromptAfterSignIn(
+          {
+            id: `worker_${sess.officialMark}`,
+            kind: 'worker',
+            targetId: sess.staffId || 'bootstrap_admin',
+            docId: sess.officialMark,
+            displayName: sess.displayName,
+            subtitle: `${sess.officialMark} · ${sess.roleName}`,
+            googleQuickResign: false,
+          },
+          'worker',
+          true
+        );
+      }
       notify(`Admin Panel unlocked — ${sess.officialMark}`, 'success');
       return { ok: true };
     },
-    [registry?.adminPasscodeHash, staff, roles, buildWorkerSession, user, notify]
+    [registry?.adminPasscodeHash, staff, roles, buildWorkerSession, user, notify, maybePromptAfterSignIn]
+  );
+
+  const signInWithQuickResign = useCallback(
+    async (account: SavedQuickAccount): Promise<{ ok: boolean; error?: string }> => {
+      if (account.googleQuickResign) {
+        const current = auth.currentUser;
+        const emailMatches =
+          !account.googleEmail ||
+          (current?.email || '').toLowerCase() === account.googleEmail.toLowerCase();
+        if (!current || current.isAnonymous || !current.emailVerified || !emailMatches) {
+          const gUser = await signInWithGoogle();
+          if (!gUser) {
+            return {
+              ok: false,
+              error: 'Google Quick Re-Sign verification was cancelled.',
+            };
+          }
+          if (
+            account.googleEmail &&
+            (gUser.email || '').toLowerCase() !== account.googleEmail.toLowerCase()
+          ) {
+            return {
+              ok: false,
+              error: `Expected Google account ${account.googleEmail}, signed in as ${gUser.email || 'another account'}.`,
+            };
+          }
+        }
+      }
+
+      if (account.kind === 'citizen') {
+        const match = citizens.find(
+          (c) => c.id === account.targetId || c.docId.toLowerCase() === account.docId.toLowerCase()
+        );
+        if (!match) {
+          return { ok: false, error: 'Saved Citizen record was not found in registry.' };
+        }
+        if (match.approvalStatus === 'Declined') {
+          return { ok: false, error: 'This Citizen ID application was declined by the government.' };
+        }
+        setActiveCitizenId(match.id);
+        setRawOperatorSession(null);
+        try {
+          localStorage.setItem('civic_active_cz_id', match.id);
+          localStorage.removeItem('civic_operator_session');
+        } catch {
+          // ignore
+        }
+        if (getCurrentAppMode() === 'hub') {
+          setPostSignInPrompt({
+            account,
+            askSave: false,
+            askAppChooser: true,
+            defaultApp: 'cz',
+          });
+        }
+        notify(`Quick Re-Signed as ${match.username} (${match.docId})`, 'success');
+        return { ok: true };
+      }
+
+      if (account.kind === 'worker') {
+        const worker = staff.find(
+          (s) =>
+            s.kind === 'worker' &&
+            s.active &&
+            (s.id === account.targetId ||
+              normalizeStaffIdentifier(s.officialMark) === normalizeStaffIdentifier(account.docId))
+        );
+        if (!worker) {
+          return { ok: false, error: 'Saved Worker account is inactive or no longer exists.' };
+        }
+        const sess = buildWorkerSession(worker);
+        setRawOperatorSession(sess);
+        setActiveCitizenId(null);
+        try {
+          localStorage.setItem('civic_operator_session', JSON.stringify(sess));
+          localStorage.removeItem('civic_active_cz_id');
+        } catch {
+          // ignore
+        }
+        if (getCurrentAppMode() === 'hub') {
+          setPostSignInPrompt({
+            account,
+            askSave: false,
+            askAppChooser: true,
+            defaultApp: 'worker',
+          });
+        }
+        notify(`Quick Re-Signed as ${sess.displayName} (${sess.officialMark})`, 'success');
+        return { ok: true };
+      }
+
+      // Agent Seller Quick Re-Sign
+      for (const shop of staff.filter((s) => s.kind === 'shop' && s.active)) {
+        const seller = (shop.sellers || []).find(
+          (sl) =>
+            sl.active &&
+            normalizeStaffIdentifier(sl.officialMark) === normalizeStaffIdentifier(account.docId)
+        );
+        if (seller) {
+          const role = resolveRoleForAgent(seller.roleId, roles);
+          const sess: OperatorSession = {
+            type: 'agent',
+            staffId: `${shop.id}::${seller.sellerNumber}`,
+            officialMark: seller.officialMark,
+            username: seller.username,
+            displayName: `${seller.username} (${shop.name})`,
+            rank: 'Agent Seller',
+            linkedCitizenDocId: seller.linkedCitizenDocId,
+            roleId: role.id,
+            roleName: role.name,
+            allowedTools: role.allowedTools,
+            allowedCheckpointCodes: role.allowedCheckpointCodes || [],
+            allowedLaneCodes: role.allowedLaneCodes || [],
+            canApproveGovWorker: false,
+            canApproveOfficialGov: false,
+            canDeleteOrTransfer: false,
+            shopId: shop.id,
+            instantApproval: false,
+            handlesIntercity: false,
+          };
+          setRawOperatorSession(sess);
+          setActiveCitizenId(null);
+          try {
+            localStorage.setItem('civic_operator_session', JSON.stringify(sess));
+            localStorage.removeItem('civic_active_cz_id');
+          } catch {
+            // ignore
+          }
+          if (getCurrentAppMode() === 'hub') {
+            setPostSignInPrompt({
+              account,
+              askSave: false,
+              askAppChooser: true,
+              defaultApp: 'worker',
+            });
+          }
+          notify(`Quick Re-Signed Agent Desk — ${sess.officialMark}`, 'success');
+          return { ok: true };
+        }
+      }
+
+      return { ok: false, error: 'Saved Agent Seller profile is inactive or removed.' };
+    },
+    [citizens, staff, roles, buildWorkerSession, signInWithGoogle, notify]
   );
 
   const changeOwnOperatorPin = useCallback(
@@ -1339,6 +1814,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
   const signOutOperator = useCallback(() => {
     setRawOperatorSession(null);
+    setPostSignInPrompt(null);
     try {
       localStorage.removeItem('civic_operator_session');
     } catch {
@@ -1994,6 +2470,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         territories,
         citizens,
         plots,
+        mapFeatures,
         stations,
         railLines,
         highways,
@@ -2005,7 +2482,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       null,
       2
     );
-  }, [registry, roles, territories, citizens, plots, stations, railLines, highways, passes, staff, approvals, finance]);
+  }, [registry, roles, territories, citizens, plots, mapFeatures, stations, railLines, highways, passes, staff, approvals, finance]);
 
   const importRegistryJson = useCallback(
     async (raw: string) => {
@@ -2016,6 +2493,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         'territories',
         'citizens',
         'plots',
+        'mapFeatures',
         'stations',
         'railLines',
         'highways',
@@ -2078,10 +2556,21 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         authReady,
         registryReady,
         busy,
+        anonAuthError,
         toast,
         notify,
         signInWithGoogle,
+        connectAnonymously,
         signOutGoogle,
+        quickResignPrefs,
+        postSignInPrompt,
+        dismissPostSignInPrompt,
+        saveQuickResignAccount,
+        removeQuickResignAccount,
+        toggleAccountGoogleQuickResign,
+        setDontAskQuickResignAccount,
+        setDontAskQuickResignGlobal,
+        signInWithQuickResign,
         isRegistryOwner,
         adminLockConfigured,
         activeCitizenId,
@@ -2110,6 +2599,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         territories,
         citizens,
         plots,
+        mapFeatures,
         stations,
         railLines,
         highways,
