@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Grid3X3, KeyRound, MapPin, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Building2, Grid3X3, KeyRound, Layers, MapPin, Plus, Trash2 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import { generateDocId, ionToEmr } from '../lib/currency';
 import {
@@ -23,9 +23,13 @@ export interface PlotPrefillClaim {
   minX: number;
   maxX: number;
   yLevel: number;
+  maxYLevel?: number;
   minZ: number;
   maxZ: number;
   defaultRateIon?: number;
+  addressLine?: string;
+  buildingName?: string;
+  stackLabel?: string;
 }
 
 interface PlotMapperViewProps {
@@ -88,10 +92,13 @@ export function PlotMapperView({
       return [
         p.docId,
         p.name,
+        p.stackLabel || '',
+        p.buildingName || '',
+        p.addressLine || '',
         p.areaCode,
         p.citizenDocId,
         owner?.username || '',
-        `${p.minX} ${p.maxX} ${p.minY} ${p.minZ} ${p.maxZ}`,
+        `${p.minX} ${p.maxX} ${p.minY} ${p.maxY} ${p.minZ} ${p.maxZ}`,
         p.madeByMark,
         p.approvedByMark,
         p.approvalStatus,
@@ -119,14 +126,19 @@ export function PlotMapperView({
   const [editPermBusy, setEditPermBusy] = useState(false);
 
   // New Plot Form
+  const formRef = useRef<HTMLFormElement | null>(null);
   const [showNew, setShowNew] = useState(false);
   const [newName, setNewName] = useState('');
+  const [newBuildingName, setNewBuildingName] = useState('');
+  const [newStackLabel, setNewStackLabel] = useState('');
+  const [newAddressLine, setNewAddressLine] = useState('');
   const [newCitizenDocId, setNewCitizenDocId] = useState(scopedCitizenDocId || '');
   const [newAgentAuthorized, setNewAgentAuthorized] = useState(true);
   const [newAreaCode, setNewAreaCode] = useState(areas[0]?.fullCode || 'MC-02');
   const [minX, setMinX] = useState(20);
   const [maxX, setMaxX] = useState(22);
-  const [yLevel, setYLevel] = useState(64);
+  const [minYLevel, setMinYLevel] = useState(64);
+  const [maxYLevel, setMaxYLevel] = useState(64);
   const [minZ, setMinZ] = useState(20);
   const [maxZ, setMaxZ] = useState(22);
   const [defaultRateIon, setDefaultRateIon] = useState(25);
@@ -146,10 +158,14 @@ export function PlotMapperView({
   useEffect(() => {
     if (!prefillClaim || effectiveReadOnly) return;
     setNewName(prefillClaim.name);
+    setNewBuildingName(prefillClaim.buildingName || '');
+    setNewAddressLine(prefillClaim.addressLine || '');
+    setNewStackLabel(prefillClaim.stackLabel || '');
     if (prefillClaim.areaCode) setNewAreaCode(prefillClaim.areaCode);
     setMinX(prefillClaim.minX);
     setMaxX(prefillClaim.maxX);
-    setYLevel(prefillClaim.yLevel);
+    setMinYLevel(prefillClaim.yLevel);
+    setMaxYLevel(prefillClaim.maxYLevel ?? prefillClaim.yLevel);
     setMinZ(prefillClaim.minZ);
     setMaxZ(prefillClaim.maxZ);
     if (prefillClaim.defaultRateIon !== undefined) {
@@ -168,6 +184,36 @@ export function PlotMapperView({
     [checkAgentCzAccess, selectedPlotOwner, editAgentCode]
   );
 
+  // Stacked vertical ownership peers sharing X-Z footprint with selectedPlot
+  const stackedPeers = useMemo(() => {
+    if (!selectedPlot) return [] as Plot[];
+    return plots
+      .filter(
+        (p) =>
+          p.minX <= selectedPlot.maxX &&
+          p.maxX >= selectedPlot.minX &&
+          p.minZ <= selectedPlot.maxZ &&
+          p.maxZ >= selectedPlot.minZ
+      )
+      .sort((a, b) => b.maxY - a.maxY || b.minY - a.minY);
+  }, [plots, selectedPlot]);
+
+  // Check how candidate new plot coordinates relate to existing stacked/overlapping plots
+  const claimOverlapInfo = useMemo(() => {
+    const x1 = Math.min(minX, maxX);
+    const x2 = Math.max(minX, maxX);
+    const y1 = Math.min(minYLevel, maxYLevel);
+    const y2 = Math.max(minYLevel, maxYLevel);
+    const z1 = Math.min(minZ, maxZ);
+    const z2 = Math.max(minZ, maxZ);
+    const xzMatches = plots.filter(
+      (p) => p.minX <= x2 && p.maxX >= x1 && p.minZ <= z2 && p.maxZ >= z1
+    );
+    const yCollisions = xzMatches.filter((p) => p.minY <= y2 && p.maxY >= y1);
+    const verticalStacks = xzMatches.filter((p) => p.maxY < y1 || p.minY > y2);
+    return { yCollisions, verticalStacks };
+  }, [plots, minX, maxX, minYLevel, maxYLevel, minZ, maxZ]);
+
   const filteredSelectedBlocks = useMemo(() => {
     if (!selectedPlot) return [];
     const indexed = selectedPlot.blocks.map((block, originalIndex) => ({
@@ -183,23 +229,43 @@ export function PlotMapperView({
     );
   }, [selectedPlot, blockFind]);
 
-  // Build interactive grid bounds from all plots at selectedY
+  // Build interactive grid bounds from all plots at selectedY + vertical stack density per (x, z)
   const gridMeta = useMemo(() => {
     const allBlocks: { plot: Plot; block: PlotBlock; idx: number }[] = [];
+    const xzOwners = new Map<string, Set<string>>();
+    const ySet = new Set<number>();
+
     for (const p of plots) {
       p.blocks.forEach((b, idx) => {
+        ySet.add(b.y);
+        const xzKey = `${b.x},${b.z}`;
+        let set = xzOwners.get(xzKey);
+        if (!set) {
+          set = new Set<string>();
+          xzOwners.set(xzKey, set);
+        }
+        set.add(p.id);
         if (b.y === selectedY) {
           allBlocks.push({ plot: p, block: b, idx });
         }
       });
     }
+
+    const stackCountByXZ = new Map<string, number>();
+    xzOwners.forEach((set, key) => {
+      stackCountByXZ.set(key, set.size);
+    });
+    const availableYLevels = Array.from(ySet).sort((a, b) => b - a);
+
     if (allBlocks.length === 0) {
       return {
-        xMin: 8,
-        xMax: 22,
-        zMin: 18,
-        zMax: 26,
+        xMin: selectedPlot ? selectedPlot.minX - 2 : 8,
+        xMax: selectedPlot ? selectedPlot.maxX + 2 : 22,
+        zMin: selectedPlot ? selectedPlot.minZ - 2 : 18,
+        zMax: selectedPlot ? selectedPlot.maxZ + 2 : 26,
         lookup: new Map<string, { plot: Plot; block: PlotBlock; idx: number }>(),
+        stackCountByXZ,
+        availableYLevels,
       };
     }
     let xMin = Infinity;
@@ -219,27 +285,66 @@ export function PlotMapperView({
     const padXMax = Math.min(padXMin + 22, xMax + 2);
     const padZMin = zMin - 2;
     const padZMax = Math.min(padZMin + 16, zMax + 2);
-    return { xMin: padXMin, xMax: padXMax, zMin: padZMin, zMax: padZMax, lookup };
-  }, [plots, selectedY]);
+    return {
+      xMin: padXMin,
+      xMax: padXMax,
+      zMin: padZMin,
+      zMax: padZMax,
+      lookup,
+      stackCountByXZ,
+      availableYLevels,
+    };
+  }, [plots, selectedY, selectedPlot]);
 
   const targetPlotCz = citizens.find((c) => c.docId === (scopedCitizenDocId || newCitizenDocId)) || null;
-  const estPlotTotalIon =
-    (Math.abs(maxX - minX) + 1) * (Math.abs(maxZ - minZ) + 1) * Math.max(0, defaultRateIon);
+  const estBlockCount =
+    (Math.abs(maxX - minX) + 1) *
+    (Math.abs(maxYLevel - minYLevel) + 1) *
+    (Math.abs(maxZ - minZ) + 1);
+  const estPlotTotalIon = estBlockCount * Math.max(0, defaultRateIon);
   const effectivePlotPriorityIon =
     plotPriorityTier === 'Custom'
       ? Math.max(10, Math.round(Number(plotCustomPriorityIon) || 0))
       : PRIORITY_PRESETS.find((p) => p.tier === plotPriorityTier)?.feeIon ?? 0;
+
+  const startClaimStackedAbove = (basePlot: Plot) => {
+    const highestTopY = stackedPeers.length > 0
+      ? Math.max(...stackedPeers.map((p) => p.maxY))
+      : basePlot.maxY;
+    const baseHeight = Math.max(0, basePlot.maxY - basePlot.minY);
+    const nextMinY = highestTopY + 1;
+    const nextMaxY = nextMinY + Math.min(baseHeight, 4);
+    const floorNumber = stackedPeers.length + 1;
+    setNewAreaCode(basePlot.areaCode);
+    setNewBuildingName(basePlot.buildingName || basePlot.name);
+    setNewAddressLine(basePlot.addressLine || '');
+    setNewStackLabel(`Floor ${floorNumber} · Unit ${floorNumber}A`);
+    setNewName(`${basePlot.buildingName || basePlot.name} (Floor ${floorNumber})`);
+    setMinX(basePlot.minX);
+    setMaxX(basePlot.maxX);
+    setMinYLevel(nextMinY);
+    setMaxYLevel(nextMaxY);
+    setMinZ(basePlot.minZ);
+    setMaxZ(basePlot.maxZ);
+    setDefaultRateIon(basePlot.defaultRateIon);
+    setShowNew(true);
+    setTimeout(() => {
+      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
+  };
 
   const handleCreatePlot = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting || effectiveReadOnly) return;
     const x1 = Math.min(minX, maxX);
     const x2 = Math.max(minX, maxX);
+    const y1 = Math.min(minYLevel, maxYLevel);
+    const y2 = Math.max(minYLevel, maxYLevel);
     const z1 = Math.min(minZ, maxZ);
     const z2 = Math.max(minZ, maxZ);
-    const count = (x2 - x1 + 1) * (z2 - z1 + 1);
-    if (count > 350) {
-      notify('Maximum 350 individual blocks per plot deed.', 'error');
+    const count = (x2 - x1 + 1) * (y2 - y1 + 1) * (z2 - z1 + 1);
+    if (count > 800) {
+      notify('Maximum 800 individual 3D blocks per plot deed (reduce X/Y/Z span).', 'error');
       return;
     }
     const targetCzId = scopedCitizenDocId || newCitizenDocId;
@@ -255,8 +360,10 @@ export function PlotMapperView({
 
     const blocks: PlotBlock[] = [];
     for (let x = x1; x <= x2; x++) {
-      for (let z = z1; z <= z2; z++) {
-        blocks.push({ x, y: yLevel, z, rateIon: Math.max(0, defaultRateIon) });
+      for (let y = y1; y <= y2; y++) {
+        for (let z = z1; z <= z2; z++) {
+          blocks.push({ x, y, z, rateIon: Math.max(0, defaultRateIon) });
+        }
       }
     }
     const totalIon = blocks.reduce((s, b) => s + b.rateIon, 0);
@@ -336,10 +443,13 @@ export function PlotMapperView({
           citizenDocId: targetCzId,
           areaCode: newAreaCode,
           name: newName.trim(),
+          stackLabel: newStackLabel.trim() || undefined,
+          buildingName: newBuildingName.trim() || undefined,
+          addressLine: newAddressLine.trim() || undefined,
           minX: x1,
           maxX: x2,
-          minY: yLevel,
-          maxY: yLevel,
+          minY: y1,
+          maxY: y2,
           minZ: z1,
           maxZ: z2,
           defaultRateIon: Math.max(0, defaultRateIon),
@@ -403,12 +513,15 @@ export function PlotMapperView({
         paymentRequestDocId: '',
       }));
       setSelectedPlotId(id);
-      setSelectedY(yLevel);
+      setSelectedY(y1);
       setShowNew(false);
       setNewName('');
+      setNewStackLabel('');
+      setNewBuildingName('');
+      setNewAddressLine('');
       notify(
         isInstant
-          ? `Plot ${docId} registered (${blocks.length} blocks) — Instant Approval`
+          ? `Plot ${docId} registered (${blocks.length} blocks · Y[${y1}..${y2}]) — Instant Approval`
           : `Plot ${docId} submitted to Gov Worker approval queue${priorityFee > 0 ? ` (Priority +${priorityFee} ION)` : ''}`,
         'success'
       );
@@ -439,8 +552,8 @@ export function PlotMapperView({
       notify('Enter the plot owner’s Fixed Agent Access Code to add blocks to this deed.', 'error');
       return;
     }
-    if (selectedPlot.blocks.length >= 390) {
-      notify('Block limit reached for this deed.', 'error');
+    if (selectedPlot.blocks.length >= 799) {
+      notify('Block limit (800) reached for this deed.', 'error');
       return;
     }
     const exists = selectedPlot.blocks.some(
@@ -515,21 +628,28 @@ export function PlotMapperView({
 
       {!effectiveReadOnly && showNew && (
         <form
+          ref={formRef}
           onSubmit={(e) => void handleCreatePlot(e)}
           className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
         >
-          <h3 className="text-sm font-semibold text-slate-900">
-            New Plot Deed (PL) — Rectangular Region Expansion
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-slate-900">
+              New Plot Deed (PL) — 3D Region &amp; Stacked Multi-Level Ownership
+            </h3>
+            <span className="text-[11px] font-mono text-slate-500">
+              Supports multi-story volumes &amp; stacked owners on shared X–Z footprints
+            </span>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Plot Name</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Plot / Unit Name</label>
               <input
                 type="text"
                 required
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder="e.g. Station Plaza Lot B"
+                placeholder="e.g. Station Plaza Lot B or Emerald Apt 3B"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
             </div>
@@ -549,6 +669,45 @@ export function PlotMapperView({
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Building / Complex (Optional)
+              </label>
+              <input
+                type="text"
+                value={newBuildingName}
+                onChange={(e) => setNewBuildingName(e.target.value)}
+                placeholder="e.g. Emerald Heights Tower"
+                className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Floor / Stack Unit Label (Optional)
+              </label>
+              <input
+                type="text"
+                value={newStackLabel}
+                onChange={(e) => setNewStackLabel(e.target.value)}
+                placeholder="e.g. Floor 3 · Unit 3B"
+                className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Street Address (Optional)
+              </label>
+              <input
+                type="text"
+                value={newAddressLine}
+                onChange={(e) => setNewAddressLine(e.target.value)}
+                placeholder="e.g. 104 Oakridge Ave, MC-01"
+                className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+
           {!scopedCitizenDocId && (
             <CitizenCodeInput
               label="Owner Citizen CZ ID or Exact MC Username"
@@ -561,7 +720,7 @@ export function PlotMapperView({
             />
           )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-7 gap-3">
             <div>
               <label className="block text-xs text-slate-600 mb-1">Min X</label>
               <input type="number" value={minX} onChange={(e) => setMinX(Number(e.target.value))} className="w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
@@ -571,8 +730,12 @@ export function PlotMapperView({
               <input type="number" value={maxX} onChange={(e) => setMaxX(Number(e.target.value))} className="w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
             </div>
             <div>
-              <label className="block text-xs text-slate-600 mb-1">Y Layer</label>
-              <input type="number" value={yLevel} onChange={(e) => setYLevel(Number(e.target.value))} className="w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+              <label className="block text-xs text-slate-600 mb-1">Min Y</label>
+              <input type="number" value={minYLevel} onChange={(e) => setMinYLevel(Number(e.target.value))} className="w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-600 mb-1">Max Y</label>
+              <input type="number" value={maxYLevel} onChange={(e) => setMaxYLevel(Number(e.target.value))} className="w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
             </div>
             <div>
               <label className="block text-xs text-slate-600 mb-1">Min Z</label>
@@ -587,6 +750,31 @@ export function PlotMapperView({
               <input type="number" min={0} value={defaultRateIon} onChange={(e) => setDefaultRateIon(Number(e.target.value))} className="w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
             </div>
           </div>
+
+          {claimOverlapInfo.yCollisions.length > 0 && (
+            <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              Note: Shares exact Y coordinates with existing plot{' '}
+              <span className="font-mono font-semibold">
+                {claimOverlapInfo.yCollisions.map((p) => p.docId).join(', ')}
+              </span>
+              . Adjust Min Y / Max Y above or below existing Y levels to stack vertically without overlap.
+            </div>
+          )}
+
+          {claimOverlapInfo.yCollisions.length === 0 && claimOverlapInfo.verticalStacks.length > 0 && (
+            <div className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex items-center gap-2">
+              <Layers className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>
+                Stacked vertically on shared X–Z footprint with{' '}
+                <span className="font-mono font-semibold">
+                  {claimOverlapInfo.verticalStacks
+                    .map((p) => `${p.docId} (Y[${p.minY}..${p.maxY}])`)
+                    .join(', ')}
+                </span>{' '}
+                — independent stacked deed!
+              </span>
+            </div>
+          )}
 
           {targetPlotCz && (
             <div className="space-y-3">
@@ -623,7 +811,7 @@ export function PlotMapperView({
 
           <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-100">
             <div className="text-xs text-slate-600 font-mono tabular-nums">
-              Blocks: {(Math.abs(maxX - minX) + 1) * (Math.abs(maxZ - minZ) + 1)} · Est. Total:{' '}
+              3D Blocks: {estBlockCount} (max 800) · Y[{Math.min(minYLevel, maxYLevel)}..{Math.max(minYLevel, maxYLevel)}] · Est. Total:{' '}
               <DualCurrencyDisplay
                 compact
                 ion={estPlotTotalIon}
@@ -632,7 +820,7 @@ export function PlotMapperView({
             </div>
             <button
               type="submit"
-              disabled={submitting || (!scopedCitizenDocId && (!newCitizenDocId || (operatorSession?.type === 'agent' && !newAgentAuthorized)))}
+              disabled={submitting || estBlockCount > 800 || (!scopedCitizenDocId && (!newCitizenDocId || (operatorSession?.type === 'agent' && !newAgentAuthorized)))}
               className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-40 transition-colors cursor-pointer"
             >
               {submitting ? 'Submitting...' : 'Register Plot Claim'}
@@ -650,14 +838,28 @@ export function PlotMapperView({
               Interactive Top-Down X–Z Block Coordinate Grid
             </h3>
           </div>
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-slate-600 font-medium">Y-Layer:</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-slate-600 font-medium">Y-Slice:</span>
             <input
               type="number"
               value={selectedY}
               onChange={(e) => setSelectedY(Number(e.target.value))}
               className="w-20 px-2.5 py-1 font-mono border border-slate-300 rounded-md text-slate-900"
             />
+            {gridMeta.availableYLevels.slice(0, 8).map((yVal) => (
+              <button
+                key={yVal}
+                type="button"
+                onClick={() => setSelectedY(yVal)}
+                className={`px-2 py-1 font-mono rounded-md border text-[11px] cursor-pointer transition-colors ${
+                  selectedY === yVal
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                Y:{yVal}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -680,6 +882,7 @@ export function PlotMapperView({
                 </div>
                 {xCoords.map((x) => {
                   const hit = gridMeta.lookup.get(`${x},${z}`);
+                  const stackDepth = gridMeta.stackCountByXZ.get(`${x},${z}`) || 0;
                   const isCurrentPlot = hit && selectedPlot && hit.plot.id === selectedPlot.id;
                   const isSelectedCell =
                     isCurrentPlot && selectedBlockIdx === hit.idx;
@@ -689,7 +892,9 @@ export function PlotMapperView({
                       type="button"
                       title={
                         hit
-                          ? `${hit.plot.docId} (${hit.plot.citizenDocId}) · (${x}, ${selectedY}, ${z}) · ${hit.block.rateIon} ION`
+                          ? `${hit.plot.docId} (${hit.plot.citizenDocId}) · (${x}, ${selectedY}, ${z}) · ${hit.block.rateIon} ION${stackDepth > 1 ? ` · ${stackDepth} stacked levels at X/Z` : ''}`
+                          : stackDepth > 0
+                          ? `Empty at Y:${selectedY} (${stackDepth} plot level(s) claimed at other Y heights)`
                           : `Unclaimed (${x}, ${selectedY}, ${z})`
                       }
                       onClick={() => {
@@ -703,17 +908,28 @@ export function PlotMapperView({
                           setSingleZ(z);
                         }
                       }}
-                      className={`w-7 h-7 border border-slate-100 text-[9px] font-mono tabular-nums flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                      className={`relative w-7 h-7 border border-slate-100 text-[9px] font-mono tabular-nums flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                         isSelectedCell
                           ? 'bg-blue-700 text-white font-semibold'
                           : isCurrentPlot
                           ? 'bg-blue-100 text-blue-900 hover:bg-blue-200'
                           : hit
                           ? 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
+                          : stackDepth > 0
+                          ? 'bg-indigo-50/70 text-indigo-500 hover:bg-indigo-100'
                           : 'bg-slate-50 text-slate-300 hover:bg-slate-100'
                       }`}
                     >
-                      {hit ? hit.block.rateIon : ''}
+                      {hit ? hit.block.rateIon : stackDepth > 0 ? '·' : ''}
+                      {stackDepth > 1 && (
+                        <span
+                          className={`absolute top-0 right-0.5 text-[7px] leading-none font-bold ${
+                            isSelectedCell ? 'text-amber-200' : 'text-indigo-700'
+                          }`}
+                        >
+                          {stackDepth}L
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -722,7 +938,7 @@ export function PlotMapperView({
           </div>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-slate-500">
-          <span>Numbers inside cells show individual block rate (ION)</span>
+          <span>Numbers show per-block ION rate · <strong className="text-indigo-700">2L/3L</strong> marks stacked vertical ownership across Y layers</span>
           <span aria-hidden="true">·</span>
           <span>
             {readOnly || scopedCitizenDocId
@@ -780,8 +996,13 @@ export function PlotMapperView({
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">{p.name}</p>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 truncate">{p.name}</p>
+                      {(p.buildingName || p.stackLabel || p.addressLine) && (
+                        <p className="text-[11px] text-indigo-800 font-medium truncate mt-0.5">
+                          {[p.buildingName, p.stackLabel, p.addressLine].filter(Boolean).join(' · ')}
+                        </p>
+                      )}
                       <p className="text-xs text-slate-500 font-mono mt-0.5">
                         {p.areaCode} · Owner {p.citizenDocId} · {p.blocks.length} blocks
                       </p>
@@ -808,14 +1029,48 @@ export function PlotMapperView({
             <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
-                  <div className="flex items-center gap-2 text-xs font-mono text-slate-500">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-500">
                     <MapPin className="w-3.5 h-3.5 text-blue-700" />
                     <span>{selectedPlot.docId} · {selectedPlot.areaCode}</span>
+                    {stackedPeers.length > 1 && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-semibold">
+                        <Layers className="w-3 h-3" />
+                        {stackedPeers.length} Stacked Levels
+                      </span>
+                    )}
                   </div>
                   <h3 className="text-lg font-bold text-slate-900 mt-1">{selectedPlot.name}</h3>
+                  {(selectedPlot.buildingName || selectedPlot.stackLabel || selectedPlot.addressLine) && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 mt-1">
+                      {selectedPlot.buildingName && (
+                        <span className="inline-flex items-center gap-1 font-medium text-slate-800">
+                          <Building2 className="w-3.5 h-3.5 text-indigo-600" />
+                          {selectedPlot.buildingName}
+                        </span>
+                      )}
+                      {selectedPlot.stackLabel && (
+                        <span className="font-mono text-indigo-700 font-medium">
+                          {selectedPlot.stackLabel}
+                        </span>
+                      )}
+                      {selectedPlot.addressLine && (
+                        <span className="text-slate-500">{selectedPlot.addressLine}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <DualCurrencyDisplay ion={selectedPlot.totalIon} emrPerIon={emrPerIon} />
+                  {!effectiveReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => startClaimStackedAbove(selectedPlot)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md transition-colors cursor-pointer"
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      <span>+ Claim Floor Above</span>
+                    </button>
+                  )}
                   {canDeletePlot && (
                     <button
                       onClick={() => void removeDoc('plots', selectedPlot.id)}
@@ -825,6 +1080,65 @@ export function PlotMapperView({
                       <Trash2 className="w-4 h-4" />
                     </button>
                   )}
+                </div>
+              </div>
+
+              {/* Stacked Vertical Ownership Cross-Section at Footprint */}
+              <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/70 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                    <Layers className="w-4 h-4 text-indigo-700" />
+                    <span>
+                      Vertical Stack Cross-Section ({stackedPeers.length}{' '}
+                      {stackedPeers.length === 1 ? 'deed' : 'stacked deeds'} on footprint X[{selectedPlot.minX}..{selectedPlot.maxX}] Z[{selectedPlot.minZ}..{selectedPlot.maxZ}])
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-500">
+                    Highest Y on top
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-200 border border-slate-200 rounded-md bg-white overflow-hidden">
+                  {stackedPeers.map((layer) => {
+                    const isCurrent = layer.id === selectedPlot.id;
+                    const layerOwner = citizens.find((c) => c.docId === layer.citizenDocId);
+                    return (
+                      <button
+                        key={layer.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedPlotId(layer.id);
+                          setSelectedY(layer.minY);
+                          setSelectedBlockIdx(null);
+                        }}
+                        className={`w-full px-3 py-2 text-left flex flex-wrap items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
+                          isCurrent ? 'bg-indigo-50/90' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="min-w-0 flex items-center gap-2.5">
+                          <span
+                            className={`px-2 py-0.5 rounded font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
+                              isCurrent
+                                ? 'bg-indigo-700 text-white'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            Y[{layer.minY}..{layer.maxY}]
+                          </span>
+                          <div className="min-w-0">
+                            <p className="font-medium text-slate-900 truncate">
+                              {layer.stackLabel ? `${layer.stackLabel} — ` : ''}
+                              {layer.name}
+                            </p>
+                            <p className="text-[11px] font-mono text-slate-500 truncate">
+                              {layer.docId} · Owner {layer.citizenDocId}
+                              {layerOwner ? ` (${layerOwner.username})` : ''}
+                            </p>
+                          </div>
+                        </div>
+                        <DualCurrencyDisplay compact ion={layer.totalIon} emrPerIon={emrPerIon} />
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 

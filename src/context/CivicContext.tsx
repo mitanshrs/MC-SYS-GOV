@@ -376,7 +376,14 @@ export interface CivicContextValue {
   // Actions
   seedStarterWorld: () => Promise<void>;
   seedDefaultRoles: () => Promise<void>;
-  updateRegistrySettings: (patch: Partial<Pick<RegistryMeta, 'name' | 'emrPerIon' | 'tierConfigs' | 'discountConfig'>>) => Promise<void>;
+  updateRegistrySettings: (
+    patch: Partial<
+      Pick<
+        RegistryMeta,
+        'name' | 'emrPerIon' | 'tierConfigs' | 'discountConfig' | 'worldSeed' | 'worldVersion' | 'worldEdition'
+      >
+    >
+  ) => Promise<void>;
   upsertDoc: (subcollection: string, id: string, data: Record<string, unknown>, isCreate?: boolean) => Promise<void>;
   removeDoc: (subcollection: string, id: string) => Promise<void>;
   approveRequest: (req: ApprovalRequest, approverMark: string, note?: string) => Promise<void>;
@@ -591,6 +598,12 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
               seeded: Boolean(d.seeded),
               ownerId: d.ownerId || '',
               adminPasscodeHash: typeof d.adminPasscodeHash === 'string' ? d.adminPasscodeHash : undefined,
+              worldSeed: typeof d.worldSeed === 'string' ? d.worldSeed : undefined,
+              worldVersion: typeof d.worldVersion === 'string' ? d.worldVersion : undefined,
+              worldEdition:
+                d.worldEdition === 'Bedrock' || d.worldEdition === 'Java'
+                  ? d.worldEdition
+                  : undefined,
               tierConfigs: (d.tierConfigs as TierConfig[]) || DEFAULT_TIER_CONFIGS,
               discountConfig: (d.discountConfig as DiscountConfig) || DEFAULT_DISCOUNT_CONFIG,
             });
@@ -941,7 +954,12 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
   const updateRegistrySettings = useCallback(
     async (
-      patch: Partial<Pick<RegistryMeta, 'name' | 'emrPerIon' | 'tierConfigs' | 'discountConfig'>>
+      patch: Partial<
+        Pick<
+          RegistryMeta,
+          'name' | 'emrPerIon' | 'tierConfigs' | 'discountConfig' | 'worldSeed' | 'worldVersion' | 'worldEdition'
+        >
+      >
     ) => {
       if (!auth.currentUser) {
         const msg = 'Not connected to cloud session. Please reconnect and try again.';

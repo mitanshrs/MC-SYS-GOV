@@ -13,6 +13,9 @@
         "tierConfigs": { "type": "array" },
         "discountConfig": { "type": "object" },
         "adminPasscodeHash": { "type": "string", "maxLength": 160 },
+        "worldSeed": { "type": "string", "maxLength": 64 },
+        "worldVersion": { "type": "string", "maxLength": 40 },
+        "worldEdition": { "type": "string", "enum": ["Bedrock", "Java"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -99,13 +102,16 @@
     },
     "Plot": {
       "title": "Plot",
-      "description": "Land Plot Deed (PL) recording bounding X/Y/Z coordinates, every individual purchased block coordinate, and per-block rates.",
+      "description": "Land Plot Deed (PL) recording bounding X/Y/Z coordinates, stacked floor/unit metadata, every individual purchased block coordinate, and per-block rates.",
       "type": "object",
       "properties": {
         "docId": { "type": "string", "minLength": 3, "maxLength": 40 },
         "citizenDocId": { "type": "string", "minLength": 3, "maxLength": 40 },
         "areaCode": { "type": "string", "minLength": 1, "maxLength": 40 },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "stackLabel": { "type": "string", "maxLength": 80 },
+        "buildingName": { "type": "string", "maxLength": 100 },
+        "addressLine": { "type": "string", "maxLength": 140 },
         "minX": { "type": "number" },
         "maxX": { "type": "number" },
         "minY": { "type": "number" },
@@ -439,20 +445,29 @@
     },
     "MapFeature": {
       "title": "MapFeature",
-      "description": "High-accuracy 3D/2D Civic World Map zone representing highways, roads, uncharted areas, ready-to-claim plots, claimable ports, taken plots, government lands, private lands, borders, and checkpoints.",
+      "description": "High-accuracy 3D/2D Civic World Map places, districts, sections, named roads, highways, stores, housing areas, apartments, street addresses, ready-to-claim plots, ports, gov/private lands, borders, and checkpoints.",
       "type": "object",
       "properties": {
         "docId": { "type": "string", "minLength": 3, "maxLength": 40 },
         "kind": {
           "type": "string",
           "enum": [
-            "highway", "road", "no_info", "ready_to_claim_plot", "claimable_port",
+            "highway", "road", "district", "section", "store", "housing_area", "apartment", "address",
+            "no_info", "ready_to_claim_plot", "claimable_port",
             "taken_plot", "gov_land", "private_land", "border", "checkpoint",
             "city_boundary", "landmark", "building"
           ]
         },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "areaCode": { "type": "string", "maxLength": 40 },
+        "districtName": { "type": "string", "maxLength": 80 },
+        "sectionName": { "type": "string", "maxLength": 80 },
+        "roadName": { "type": "string", "maxLength": 100 },
+        "streetAddress": { "type": "string", "maxLength": 140 },
+        "storeCategory": { "type": "string", "maxLength": 60 },
+        "buildingOrComplex": { "type": "string", "maxLength": 100 },
+        "floorOrUnit": { "type": "string", "maxLength": 60 },
+        "merchantDocId": { "type": "string", "maxLength": 40 },
         "status": { "type": "string", "maxLength": 40 },
         "ownerCitizenDocId": { "type": "string", "maxLength": 40 },
         "claimPriceIon": { "type": "number" },

@@ -12,6 +12,15 @@ export interface MapOverlayImage {
   opacity: number;
   visible: boolean;
   createdAt: string;
+  // Chunk-based capture metadata (16x16 aligned chunks + seed + version)
+  isChunkBased?: boolean;
+  chunkX?: number;
+  chunkZ?: number;
+  chunkSpan?: number;
+  seedUsed?: string;
+  versionUsed?: string;
+  naturalPeakY?: number;
+  usedNaturalPeak?: boolean;
 }
 
 export interface OverheadCameraPlan {
@@ -30,6 +39,87 @@ export interface OverheadCameraPlan {
   recommendedCameraY: number;
   suggestedRenderDistanceChunks: number;
   tpCommand: string;
+}
+
+export interface WorldSeedConfigLocal {
+  seed: string;
+  versionId: string;
+  edition: 'Bedrock' | 'Java';
+}
+
+const WORLD_SEED_LOCAL_KEY = 'civic_world_seed_config_v1';
+
+export function loadLocalWorldSeedConfig(): WorldSeedConfigLocal {
+  try {
+    const raw = localStorage.getItem(WORLD_SEED_LOCAL_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<WorldSeedConfigLocal>;
+      if (parsed && typeof parsed.seed === 'string') {
+        return {
+          seed: parsed.seed || '20260401',
+          versionId: parsed.versionId || 'bedrock-1.21',
+          edition: parsed.edition === 'Java' ? 'Java' : 'Bedrock',
+        };
+      }
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return {
+    seed: '20260401',
+    versionId: 'bedrock-1.21',
+    edition: 'Bedrock',
+  };
+}
+
+export function saveLocalWorldSeedConfig(cfg: WorldSeedConfigLocal): void {
+  try {
+    localStorage.setItem(WORLD_SEED_LOCAL_KEY, JSON.stringify(cfg));
+  } catch {
+    // ignore storage write error
+  }
+}
+
+export function worldToChunk(worldX: number, worldZ: number): { chunkX: number; chunkZ: number } {
+  return {
+    chunkX: Math.floor(Math.round(worldX) / 16),
+    chunkZ: Math.floor(Math.round(worldZ) / 16),
+  };
+}
+
+export function chunkBounds(
+  chunkX: number,
+  chunkZ: number,
+  spanChunks = 1
+): {
+  chunkX: number;
+  chunkZ: number;
+  spanChunks: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  centerX: number;
+  centerZ: number;
+  spanBlocks: number;
+} {
+  const safeSpan = Math.max(1, Math.min(16, Math.round(spanChunks || 1)));
+  const minX = chunkX * 16;
+  const maxX = (chunkX + safeSpan) * 16 - 1;
+  const minZ = chunkZ * 16;
+  const maxZ = (chunkZ + safeSpan) * 16 - 1;
+  return {
+    chunkX,
+    chunkZ,
+    spanChunks: safeSpan,
+    minX,
+    maxX,
+    minZ,
+    maxZ,
+    centerX: (minX + maxX + 1) / 2,
+    centerZ: (minZ + maxZ + 1) / 2,
+    spanBlocks: safeSpan * 16,
+  };
 }
 
 export function computeOverheadCameraPlan(
@@ -56,8 +146,8 @@ export function computeOverheadCameraPlan(
   const heightToAdd = Math.max(16, Math.ceil(rawDistance + 14));
   const safeTallest = Math.round(Number(tallestY) || 64);
   const recommendedCameraY = safeTallest + heightToAdd;
-  const centerX = Math.round(((minX + maxX) / 2) * 10) / 10;
-  const centerZ = Math.round(((minZ + maxZ) / 2) * 10) / 10;
+  const centerX = Math.round(((minX + maxX + 1) / 2) * 10) / 10;
+  const centerZ = Math.round(((minZ + maxZ + 1) / 2) * 10) / 10;
   const suggestedRenderDistanceChunks = Math.max(8, Math.ceil(maxSpan / 32) + 4);
 
   return {

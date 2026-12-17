@@ -95,7 +95,7 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     function isValidRegistry(data) {
       return data.keys().hasAll(['name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig', 'adminPasscodeHash', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig', 'adminPasscodeHash', 'worldSeed', 'worldVersion', 'worldEdition', 'createdAt', 'updatedAt'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.openAccess is bool
         && data.emrPerIon is number && data.emrPerIon > 0 && data.emrPerIon <= 100000
@@ -104,6 +104,9 @@ service cloud.firestore {
         && data.tierConfigs is list && data.tierConfigs.size() <= 10
         && data.discountConfig is map
         && isValidOptionalString(data, 'adminPasscodeHash', 160)
+        && isValidOptionalString(data, 'worldSeed', 64)
+        && isValidOptionalString(data, 'worldVersion', 40)
+        && isValidOptionalEnum(data, 'worldEdition', ['Bedrock', 'Java'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -177,16 +180,23 @@ service cloud.firestore {
 
     function isValidPlot(data) {
       return data.keys().hasAll(['docId', 'citizenDocId', 'areaCode', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['docId', 'citizenDocId', 'areaCode', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'docId', 'citizenDocId', 'areaCode', 'name', 'stackLabel', 'buildingName', 'addressLine',
+          'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon',
+          'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
+        ])
         && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
         && data.citizenDocId is string && data.citizenDocId.size() >= 3 && data.citizenDocId.size() <= 40
         && data.areaCode is string && data.areaCode.size() >= 1 && data.areaCode.size() <= 40
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && isValidOptionalString(data, 'stackLabel', 80)
+        && isValidOptionalString(data, 'buildingName', 100)
+        && isValidOptionalString(data, 'addressLine', 140)
         && data.minX is number && data.maxX is number
         && data.minY is number && data.maxY is number
         && data.minZ is number && data.maxZ is number
         && data.defaultRateIon is number && data.defaultRateIon >= 0
-        && data.blocks is list && data.blocks.size() <= 400
+        && data.blocks is list && data.blocks.size() <= 800
         && data.totalIon is number && data.totalIon >= 0
         && data.madeByMark is string && data.madeByMark.size() >= 1 && data.madeByMark.size() <= 80
         && data.approvedByMark is string && data.approvedByMark.size() >= 1 && data.approvedByMark.size() <= 80
@@ -198,19 +208,30 @@ service cloud.firestore {
     function isValidMapFeature(data) {
       return data.keys().hasAll(['docId', 'kind', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'docId', 'kind', 'name', 'areaCode', 'status', 'ownerCitizenDocId',
-          'claimPriceIon', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
+          'docId', 'kind', 'name', 'areaCode', 'districtName', 'sectionName', 'roadName',
+          'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'merchantDocId',
+          'status', 'ownerCitizenDocId', 'claimPriceIon',
+          'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
           'points', 'notes', 'colorHint', 'madeByMark', 'approvedByMark',
           'createdAt', 'updatedAt'
         ])
         && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
         && data.kind in [
-          'highway', 'road', 'no_info', 'ready_to_claim_plot', 'claimable_port',
+          'highway', 'road', 'district', 'section', 'store', 'housing_area', 'apartment', 'address',
+          'no_info', 'ready_to_claim_plot', 'claimable_port',
           'taken_plot', 'gov_land', 'private_land', 'border', 'checkpoint',
           'city_boundary', 'landmark', 'building'
         ]
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && isValidOptionalString(data, 'areaCode', 40)
+        && isValidOptionalString(data, 'districtName', 80)
+        && isValidOptionalString(data, 'sectionName', 80)
+        && isValidOptionalString(data, 'roadName', 100)
+        && isValidOptionalString(data, 'streetAddress', 140)
+        && isValidOptionalString(data, 'storeCategory', 60)
+        && isValidOptionalString(data, 'buildingOrComplex', 100)
+        && isValidOptionalString(data, 'floorOrUnit', 60)
+        && isValidOptionalString(data, 'merchantDocId', 40)
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'ownerCitizenDocId', 40)
         && isValidOptionalNonNegNumber(data, 'claimPriceIon')
@@ -889,7 +910,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isRegistryOwner(registryId) ||
-          (isRegistryMember(registryId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'emrPerIon', 'seeded', 'tierConfigs', 'discountConfig', 'updatedAt']))
+          (isRegistryMember(registryId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'emrPerIon', 'seeded', 'tierConfigs', 'discountConfig', 'worldSeed', 'worldVersion', 'worldEdition', 'updatedAt']))
         );
       allow delete: if isRegistryOwner(registryId) && isValidId(registryId);
 
@@ -994,7 +1015,7 @@ service cloud.firestore {
           && incoming().docId == existing().docId
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['citizenDocId', 'areaCode', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['citizenDocId', 'areaCode', 'name', 'stackLabel', 'buildingName', 'addressLine', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(plotId) && (isRegistryMember(registryId) || isAdmin());
       }
@@ -1158,8 +1179,10 @@ service cloud.firestore {
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'kind', 'name', 'areaCode', 'status', 'ownerCitizenDocId',
-            'claimPriceIon', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
+            'kind', 'name', 'areaCode', 'districtName', 'sectionName', 'roadName',
+            'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'merchantDocId',
+            'status', 'ownerCitizenDocId', 'claimPriceIon',
+            'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
             'points', 'notes', 'colorHint', 'approvedByMark', 'createdAt', 'updatedAt'
           ]);
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(featureId) && (isAdmin() || isRegistryMember(registryId));

@@ -78,6 +78,9 @@ export interface RegistryMeta {
   seeded: boolean;
   ownerId: string;
   adminPasscodeHash?: string;
+  worldSeed?: string;
+  worldVersion?: string;
+  worldEdition?: 'Bedrock' | 'Java';
   tierConfigs: TierConfig[];
   discountConfig: DiscountConfig;
 }
@@ -158,6 +161,9 @@ export interface Plot {
   citizenDocId: string;
   areaCode: string;
   name: string;
+  stackLabel?: string; // e.g. 'Floor 3 · Unit 3B' or 'Roof Penthouse'
+  buildingName?: string; // e.g. 'Emerald Heights Apartments'
+  addressLine?: string; // e.g. '104 Oakridge Ave, District MC-01'
   minX: number;
   maxX: number;
   minY: number;
@@ -175,6 +181,12 @@ export interface Plot {
 export type MapFeatureKind =
   | 'highway'
   | 'road'
+  | 'district'
+  | 'section'
+  | 'store'
+  | 'housing_area'
+  | 'apartment'
+  | 'address'
   | 'no_info'
   | 'ready_to_claim_plot'
   | 'claimable_port'
@@ -199,6 +211,14 @@ export interface MapFeature {
   kind: MapFeatureKind;
   name: string;
   areaCode?: string;
+  districtName?: string;
+  sectionName?: string;
+  roadName?: string;
+  streetAddress?: string;
+  storeCategory?: string;
+  buildingOrComplex?: string;
+  floorOrUnit?: string;
+  merchantDocId?: string;
   status?: string;
   ownerCitizenDocId?: string;
   claimPriceIon?: number;
