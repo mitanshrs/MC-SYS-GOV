@@ -576,6 +576,7 @@ export function WorldMapView({
   const [customTallestY, setCustomTallestY] = useState<string>('73');
   const [fixedCameraY, setFixedCameraY] = useState<number>(DEFAULT_FIXED_CAMERA_Y);
   const [useFixedCameraHeight, setUseFixedCameraHeight] = useState<boolean>(true);
+  const [flightFovBoost, setFlightFovBoost] = useState<boolean>(false);
   const [shotLabel, setShotLabel] = useState('');
   const [shotFov, setShotFov] = useState('30');
   const [shotBusy, setShotBusy] = useState(false);
@@ -970,8 +971,11 @@ export function WorldMapView({
   );
 
   const regionHeightAllowance = useMemo(
-    () => computeRegionHeightAllowance(chunkNaturalInfo.naturalSurfaceHighestY),
-    [chunkNaturalInfo.naturalSurfaceHighestY]
+    () =>
+      computeRegionHeightAllowance(
+        seedViewDisabledForEveryone ? 73 : chunkNaturalInfo.naturalMedianY
+      ),
+    [seedViewDisabledForEveryone, chunkNaturalInfo.naturalMedianY]
   );
 
   const effectiveTallestY = useNaturalPeak
@@ -990,6 +994,7 @@ export function WorldMapView({
         {
           fixedCameraY: useFixedCameraHeight ? fixedCameraY : null,
           yawDeg: DEFAULT_CAMERA_YAW_DEG,
+          fovScaleMultiplier: flightFovBoost ? 1.1 : 1,
         }
       ),
     [
@@ -998,6 +1003,7 @@ export function WorldMapView({
       shotFov,
       useFixedCameraHeight,
       fixedCameraY,
+      flightFovBoost,
     ]
   );
 
@@ -1360,8 +1366,9 @@ export function WorldMapView({
     return computeOptimalCropBox(pendingScreenshot.srcWidth, pendingScreenshot.srcHeight, {
       cropMode: f2CropMode,
       chunkSpan,
-      heightToAdd: cameraPlan.heightToAdd,
+      heightToAdd: cameraPlan.effectiveEyeDistance,
       fovDeg: cameraPlan.fovDeg,
+      fovScaleMultiplier: cameraPlan.fovScaleMultiplier,
       zoomMultiplier: cropZoomMul,
       normOffsetX: cropOffsetX,
       normOffsetY: cropOffsetY,
@@ -1370,8 +1377,9 @@ export function WorldMapView({
     pendingScreenshot,
     f2CropMode,
     chunkSpan,
-    cameraPlan.heightToAdd,
+    cameraPlan.effectiveEyeDistance,
     cameraPlan.fovDeg,
+    cameraPlan.fovScaleMultiplier,
     cropZoomMul,
     cropOffsetX,
     cropOffsetY,
@@ -1390,8 +1398,9 @@ export function WorldMapView({
       const cropped = await cropOverheadScreenshot(rawDataUrl, {
         cropMode: f2CropMode,
         chunkSpan,
-        heightToAdd: cameraPlan.heightToAdd,
+        heightToAdd: cameraPlan.effectiveEyeDistance,
         fovDeg: cameraPlan.fovDeg,
+        fovScaleMultiplier: cameraPlan.fovScaleMultiplier,
         zoomMultiplier: zoomMul,
         normOffsetX: normOffX,
         normOffsetY: normOffY,
@@ -1422,7 +1431,7 @@ export function WorldMapView({
               tallestY: cameraPlan.tallestY,
               recommendedCameraY: cameraPlan.recommendedCameraY,
               fovUsed: cameraPlan.fovDeg,
-              opacity: 0.94,
+              opacity: 1,
               createdAt,
               seedUsed: seedViewDisabledForEveryone ? 'grass-base' : selectedChunkRenderCtx.seed,
               versionUsed: seedViewDisabledForEveryone ? 'seed-disabled' : selectedChunkRenderCtx.versionId,
@@ -1443,7 +1452,7 @@ export function WorldMapView({
               tallestY: cameraPlan.tallestY,
               recommendedCameraY: cameraPlan.recommendedCameraY,
               fovUsed: cameraPlan.fovDeg,
-              opacity: 0.94,
+              opacity: 1,
               visible: true,
               createdAt,
               isChunkBased: true,
@@ -2561,6 +2570,17 @@ export function WorldMapView({
                   </select>
                 </label>
                 <label className="text-[11px] font-medium text-slate-700 flex items-center gap-1.5">
+                  <span>Camera:</span>
+                  <select
+                    value={flightFovBoost ? 'flying' : 'static'}
+                    onChange={(e) => setFlightFovBoost(e.target.value === 'flying')}
+                    className="px-2 py-1 text-xs bg-white border border-slate-300 rounded-md"
+                  >
+                    <option value="static">Stationary / Exact FOV (1.00× Recommended)</option>
+                    <option value="flying">Active Moving Flight (+10% FOV)</option>
+                  </select>
+                </label>
+                <label className="text-[11px] font-medium text-slate-700 flex items-center gap-1.5">
                   <span>FOV:</span>
                   <input
                     type="number"
@@ -2590,7 +2610,7 @@ export function WorldMapView({
                 />
                 <span>
                   {regionHeightAllowance.isTallRegion
-                    ? `Tall Region (Ground Y=${chunkNaturalInfo.naturalSurfaceHighestY} > 100 · Max Build Y=${regionHeightAllowance.maxBuildingY} [+100 above ground]) · Align Plane Y=${regionHeightAllowance.referencePlaneY}`
+                    ? `Tall Region (Ground Median Y=${chunkNaturalInfo.naturalMedianY} > 100 · Max Build Y=${regionHeightAllowance.maxBuildingY} [+100 above ground]) · Align Plane Y=${regionHeightAllowance.referencePlaneY}`
                     : `Base Level Zone (≤ 100 · Max Build Y=73) · Align Plane Y=73`}
                 </span>
               </label>
@@ -2788,8 +2808,9 @@ export function WorldMapView({
                         {
                           cropMode: f2CropMode,
                           chunkSpan,
-                          heightToAdd: cameraPlan.heightToAdd,
+                          heightToAdd: cameraPlan.effectiveEyeDistance,
                           fovDeg: cameraPlan.fovDeg,
+                          fovScaleMultiplier: cameraPlan.fovScaleMultiplier,
                         }
                       );
                       setCropZoomMul(Math.max(1, base.maxSquare / Math.max(16, base.cropSize)));
@@ -2935,7 +2956,7 @@ export function WorldMapView({
                         </span>
                         <input
                           type="range"
-                          min={0.35}
+                          min={0.25}
                           max={
                             f2CropMode === 'center_square'
                               ? 1
@@ -2956,6 +2977,22 @@ export function WorldMapView({
                           onChange={(e) => setCropZoomMul(Number(e.target.value))}
                           className="w-full accent-emerald-400"
                         />
+                        <div className="flex flex-wrap items-center gap-1 pt-1">
+                          {([-0.08, -0.04, -0.02, 0.02, 0.04] as const).map((delta) => (
+                            <button
+                              key={delta}
+                              type="button"
+                              onClick={() =>
+                                setCropZoomMul((prev) =>
+                                  Number(Math.max(0.25, Math.min(4, prev + delta)).toFixed(2))
+                                )
+                              }
+                              className="px-2 py-0.5 text-[10px] font-mono bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 rounded cursor-pointer"
+                            >
+                              {delta > 0 ? `+${Math.round(delta * 100)}%` : `${Math.round(delta * 100)}%`}
+                            </button>
+                          ))}
+                        </div>
                       </label>
 
                       {pendingCropBox.srcWidth > pendingCropBox.cropSize && (
@@ -4044,16 +4081,18 @@ export function WorldMapView({
                         height={h}
                         preserveAspectRatio="none"
                       />
-                      <rect
-                        x={x}
-                        y={z}
-                        width={w}
-                        height={h}
-                        fill="none"
-                        stroke="#0f172a"
-                        strokeWidth={Math.max(0.4, 1 / zoom)}
-                        strokeDasharray={`${4 / zoom} ${3 / zoom}`}
-                      />
+                      {viewMode === 'studio' && showChunkGrid && !isFullView && (
+                        <rect
+                          x={x}
+                          y={z}
+                          width={w}
+                          height={h}
+                          fill="none"
+                          stroke="rgba(15, 23, 42, 0.35)"
+                          strokeWidth={0.35 / zoom}
+                          strokeDasharray={`${3 / zoom} ${3 / zoom}`}
+                        />
+                      )}
                     </g>
                   );
                 })}

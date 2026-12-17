@@ -487,6 +487,7 @@ export interface ChunkTerrainAnalysis {
   centerZ: number;
   naturalHighestY: number;
   naturalSurfaceHighestY: number;
+  naturalMedianY: number;
   naturalLowestY: number;
   peakCoord: { x: number; z: number; biomeName: string; surfaceY: number };
   dominantBiome: string;
@@ -514,10 +515,12 @@ export function analyzeChunkNaturalTerrain(
   let peakCoord = { x: minX, z: minZ, biomeName: 'Plains', surfaceY: 64 };
   let hasWater = false;
   const biomeCounts = new Map<string, number>();
+  const surfaceSamples: number[] = [];
 
   for (let x = minX; x <= maxX; x += step) {
     for (let z = minZ; z <= maxZ; z += step) {
       const s = sampleTerrainAt(x, z, seedInput, versionId);
+      surfaceSamples.push(s.surfaceY);
       if (s.isWater) hasWater = true;
       if (s.surfaceY < naturalLowestY) naturalLowestY = s.surfaceY;
       if (s.surfaceY > naturalSurfaceHighestY) naturalSurfaceHighestY = s.surfaceY;
@@ -528,6 +531,12 @@ export function analyzeChunkNaturalTerrain(
       biomeCounts.set(s.biomeName, (biomeCounts.get(s.biomeName) || 0) + 1);
     }
   }
+
+  surfaceSamples.sort((a, b) => a - b);
+  const naturalMedianY =
+    surfaceSamples.length > 0
+      ? surfaceSamples[Math.floor(surfaceSamples.length / 2)]
+      : 64;
 
   let dominantBiome = 'Plains';
   let topCount = -1;
@@ -550,6 +559,7 @@ export function analyzeChunkNaturalTerrain(
     centerZ: Math.round(((minZ + maxZ) / 2) * 10) / 10,
     naturalHighestY,
     naturalSurfaceHighestY,
+    naturalMedianY,
     naturalLowestY,
     peakCoord,
     dominantBiome,

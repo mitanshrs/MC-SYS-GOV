@@ -41,9 +41,11 @@ export interface OverheadCameraPlan {
   maxSpan: number;
   tallestY: number;
   fovDeg: number;
+  fovScaleMultiplier: number;
   yawDeg: number;
   isFixedHeight: boolean;
   heightToAdd: number;
+  effectiveEyeDistance: number;
   recommendedCameraY: number;
   suggestedRenderDistanceChunks: number;
   tpCommand: string;
@@ -191,6 +193,7 @@ export function computeOverheadCameraPlan(
   options?: {
     fixedCameraY?: number | null;
     yawDeg?: number;
+    fovScaleMultiplier?: number;
   }
 ): OverheadCameraPlan {
   const minX = Math.min(rawMinX, rawMaxX);
@@ -203,6 +206,10 @@ export function computeOverheadCameraPlan(
   const maxSpan = Math.max(spanX, spanZ);
 
   const clampedFov = Math.min(110, Math.max(30, Number(fovDeg) || 30));
+  const fovScaleMultiplier =
+    typeof options?.fovScaleMultiplier === 'number' && Number.isFinite(options.fovScaleMultiplier)
+      ? Math.max(0.85, Math.min(1.35, options.fovScaleMultiplier))
+      : 1.0; // Default 1.00x exact FOV (when hovering still / "FOV Altered by Gameplay" OFF)
   const halfFovRad = ((clampedFov / 2) * Math.PI) / 180;
   const safeTallest = Math.round(Number(tallestY) || 73);
 
@@ -219,6 +226,8 @@ export function computeOverheadCameraPlan(
     ? Math.max(safeTallest + 16, rawFixed)
     : safeTallest + autoHeightToAdd;
   const heightToAdd = Math.max(16, recommendedCameraY - safeTallest);
+  // Standing/flying camera lens sits 1.62 blocks above /tp feet coordinates
+  const effectiveEyeDistance = heightToAdd + 1.62;
   const yawDeg =
     typeof options?.yawDeg === 'number' && Number.isFinite(options.yawDeg)
       ? Math.round(options.yawDeg)
@@ -226,7 +235,10 @@ export function computeOverheadCameraPlan(
 
   const centerX = Math.round(((minX + maxX + 1) / 2) * 10) / 10;
   const centerZ = Math.round(((minZ + maxZ + 1) / 2) * 10) / 10;
-  const suggestedRenderDistanceChunks = Math.max(12, Math.ceil((heightToAdd * Math.tan(halfFovRad)) / 16) + 4);
+  const suggestedRenderDistanceChunks = Math.max(
+    12,
+    Math.ceil((effectiveEyeDistance * Math.tan(halfFovRad) * fovScaleMultiplier) / 16) + 4
+  );
 
   return {
     minX,
@@ -240,9 +252,11 @@ export function computeOverheadCameraPlan(
     maxSpan,
     tallestY: safeTallest,
     fovDeg: clampedFov,
+    fovScaleMultiplier,
     yawDeg,
     isFixedHeight: useFixed,
     heightToAdd,
+    effectiveEyeDistance,
     recommendedCameraY,
     suggestedRenderDistanceChunks,
     tpCommand: `/tp @s ${centerX} ${recommendedCameraY} ${centerZ} ${yawDeg} 90`,

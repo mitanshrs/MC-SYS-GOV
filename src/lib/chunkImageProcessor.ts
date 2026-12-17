@@ -106,12 +106,15 @@ export function describeImageAspect(width: number, height: number): AspectDescri
 export function computeTargetCropFraction(
   chunkSpan: number,
   heightToAdd: number,
-  fovDeg: number
+  fovDeg: number,
+  fovScaleMultiplier = 1
 ): number {
   const safeSpan = Math.max(16, Math.round(chunkSpan || 1) * 16);
   const clampedFov = Math.min(110, Math.max(30, Number(fovDeg) || 30));
   const halfFovRad = ((clampedFov / 2) * Math.PI) / 180;
-  const visibleVerticalBlocks = 2 * Math.max(16, heightToAdd) * Math.tan(halfFovRad);
+  const safeScale = Math.max(0.75, Math.min(1.5, Number(fovScaleMultiplier) || 1));
+  const visibleVerticalBlocks =
+    2 * Math.max(16, heightToAdd) * Math.tan(halfFovRad) * safeScale;
   if (!Number.isFinite(visibleVerticalBlocks) || visibleVerticalBlocks <= 0) {
     return 1;
   }
@@ -137,6 +140,7 @@ export function computeOptimalCropBox(
     chunkSpan: number;
     heightToAdd: number;
     fovDeg: number;
+    fovScaleMultiplier?: number;
     zoomMultiplier?: number;
     normOffsetX?: number;
     normOffsetY?: number;
@@ -146,7 +150,12 @@ export function computeOptimalCropBox(
   const h = Math.max(1, Math.round(srcHeight));
   const aspect = describeImageAspect(w, h);
   const maxSquare = Math.min(w, h);
-  const fovFraction = computeTargetCropFraction(opts.chunkSpan, opts.heightToAdd, opts.fovDeg);
+  const fovFraction = computeTargetCropFraction(
+    opts.chunkSpan,
+    opts.heightToAdd,
+    opts.fovDeg,
+    opts.fovScaleMultiplier ?? 1
+  );
 
   if (opts.cropMode === 'none') {
     return {
@@ -172,7 +181,7 @@ export function computeOptimalCropBox(
       ? Math.min(maxSquare, Math.max(16, idealVerticalSquare))
       : maxSquare;
 
-  const zoomMul = clampNum(Number(opts.zoomMultiplier) || 1, 0.25, 3);
+  const zoomMul = clampNum(Number(opts.zoomMultiplier) || 1, 0.15, 6);
   const cropSize = Math.round(clampNum(baseCropSide * zoomMul, Math.min(16, maxSquare), maxSquare));
 
   const slackX = Math.max(0, w - cropSize);
@@ -209,6 +218,7 @@ export async function cropOverheadScreenshot(
     chunkSpan: number;
     heightToAdd: number;
     fovDeg: number;
+    fovScaleMultiplier?: number;
     zoomMultiplier?: number;
     normOffsetX?: number;
     normOffsetY?: number;
