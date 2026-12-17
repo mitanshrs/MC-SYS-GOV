@@ -45,6 +45,13 @@ export interface WorldSeedConfigLocal {
   seed: string;
   versionId: string;
   edition: 'Bedrock' | 'Java';
+  clientSelectedVersion: string;
+  clientSelectedSeed: string;
+  useClientLatestForUnderRender: boolean;
+  nonRenderCutoffChunks: number | null;
+  nonRenderChunkKeys: string[];
+  renderOriginChunkX: number;
+  renderOriginChunkZ: number;
 }
 
 const WORLD_SEED_LOCAL_KEY = 'civic_world_seed_config_v1';
@@ -56,9 +63,26 @@ export function loadLocalWorldSeedConfig(): WorldSeedConfigLocal {
       const parsed = JSON.parse(raw) as Partial<WorldSeedConfigLocal>;
       if (parsed && typeof parsed.seed === 'string') {
         return {
-          seed: parsed.seed || '20260401',
-          versionId: parsed.versionId || 'bedrock-1.21',
+          seed: parsed.seed || '202612150',
+          versionId: parsed.versionId || 'bedrock-1.21.50',
           edition: parsed.edition === 'Java' ? 'Java' : 'Bedrock',
+          clientSelectedVersion: parsed.clientSelectedVersion || 'bedrock-1.21.80',
+          clientSelectedSeed: typeof parsed.clientSelectedSeed === 'string' ? parsed.clientSelectedSeed : '',
+          useClientLatestForUnderRender:
+            parsed.useClientLatestForUnderRender !== undefined
+              ? Boolean(parsed.useClientLatestForUnderRender)
+              : true,
+          nonRenderCutoffChunks:
+            typeof parsed.nonRenderCutoffChunks === 'number' && parsed.nonRenderCutoffChunks >= 0
+              ? parsed.nonRenderCutoffChunks
+              : null,
+          nonRenderChunkKeys: Array.isArray(parsed.nonRenderChunkKeys)
+            ? parsed.nonRenderChunkKeys.filter((k): k is string => typeof k === 'string').slice(0, 200)
+            : [],
+          renderOriginChunkX:
+            typeof parsed.renderOriginChunkX === 'number' ? parsed.renderOriginChunkX : 0,
+          renderOriginChunkZ:
+            typeof parsed.renderOriginChunkZ === 'number' ? parsed.renderOriginChunkZ : 0,
         };
       }
     }
@@ -66,9 +90,16 @@ export function loadLocalWorldSeedConfig(): WorldSeedConfigLocal {
     // ignore storage read error
   }
   return {
-    seed: '20260401',
-    versionId: 'bedrock-1.21',
+    seed: '202612150',
+    versionId: 'bedrock-1.21.50',
     edition: 'Bedrock',
+    clientSelectedVersion: 'bedrock-1.21.80',
+    clientSelectedSeed: '',
+    useClientLatestForUnderRender: true,
+    nonRenderCutoffChunks: null,
+    nonRenderChunkKeys: [],
+    renderOriginChunkX: 0,
+    renderOriginChunkZ: 0,
   };
 }
 

@@ -81,6 +81,10 @@ export interface RegistryMeta {
   worldSeed?: string;
   worldVersion?: string;
   worldEdition?: 'Bedrock' | 'Java';
+  nonRenderCutoffChunks?: number;
+  nonRenderChunkKeys?: string[];
+  renderOriginChunkX?: number;
+  renderOriginChunkZ?: number;
   tierConfigs: TierConfig[];
   discountConfig: DiscountConfig;
 }
@@ -189,6 +193,8 @@ export type MapFeatureKind =
   | 'apartment'
   | 'address'
   | 'no_info'
+  | 'non_render'
+  | 'under_render'
   | 'ready_to_claim_plot'
   | 'claimable_port'
   | 'taken_plot'

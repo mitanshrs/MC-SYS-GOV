@@ -12,17 +12,102 @@ export interface WorldVersionPreset {
   notes: string;
 }
 
+export const LATEST_BEDROCK_VERSION_ID = 'bedrock-1.21.80';
+export const BEDROCK_1_21_50_VERSION_ID = 'bedrock-1.21.50';
+
+export interface LatestSeedPreset {
+  id: string;
+  name: string;
+  seed: string;
+  recommendedVersionId: string;
+  edition: WorldEditionChoice;
+  highlight: string;
+}
+
+export const LATEST_BEDROCK_SEEDS: LatestSeedPreset[] = [
+  {
+    id: 'br-pale-garden-12150',
+    name: 'Pale Garden Awakening',
+    seed: '202612150',
+    recommendedVersionId: 'bedrock-1.21.50',
+    edition: 'Bedrock',
+    highlight: '1.21.50 · Pale Oak ridges & Woodland border near spawn',
+  },
+  {
+    id: 'br-cherry-trials-12150',
+    name: 'Cherry Basin & Trials',
+    seed: '77492012150',
+    recommendedVersionId: 'bedrock-1.21.50',
+    edition: 'Bedrock',
+    highlight: '1.21.50 · Meadow ring, Cherry slopes & Trial Chambers',
+  },
+  {
+    id: 'br-spring-drop-latest',
+    name: 'Latest Spring Citadel Valley',
+    seed: '-1934502180',
+    recommendedVersionId: 'bedrock-1.21.80',
+    edition: 'Bedrock',
+    highlight: 'Latest Bedrock · Flat central plains flanked by tall peaks',
+  },
+  {
+    id: 'br-port-capital-latest',
+    name: 'Harbor Port & Inland Bay',
+    seed: '441882026',
+    recommendedVersionId: 'bedrock-1.21.80',
+    edition: 'Bedrock',
+    highlight: 'Latest Bedrock · Deep harbor bay ideal for claimable ports',
+  },
+  {
+    id: 'br-jagged-peaks-latest',
+    name: 'Jagged Alpine Ridge',
+    seed: '889012180',
+    recommendedVersionId: 'bedrock-1.21.80',
+    edition: 'Bedrock',
+    highlight: 'Latest Bedrock · Snowy slopes, stony crests & river valley',
+  },
+  {
+    id: 'br-archipelago-12150',
+    name: 'Warm Sea Archipelago',
+    seed: '-604912150',
+    recommendedVersionId: 'bedrock-1.21.50',
+    edition: 'Bedrock',
+    highlight: '1.21.50 · Island chain + coastal cliff towns',
+  },
+];
+
 export const WORLD_VERSION_PRESETS: WorldVersionPreset[] = [
   {
+    id: 'bedrock-1.21.80',
+    label: 'Bedrock 1.21.80+ (Latest Release · Current Gen)',
+    edition: 'Bedrock',
+    minY: -64,
+    maxY: 320,
+    seaLevel: 63,
+    mountainScale: 1.03,
+    salt: 12180,
+    notes: 'Latest Bedrock terrain (-64..320) with Pale Garden, Cherry Grove & Spring Drop biomes.',
+  },
+  {
+    id: 'bedrock-1.21.50',
+    label: 'Bedrock 1.21.50 (The Garden Awakens · Pale Garden)',
+    edition: 'Bedrock',
+    minY: -64,
+    maxY: 320,
+    seaLevel: 63,
+    mountainScale: 1.02,
+    salt: 12150,
+    notes: 'Bedrock 1.21.50 Pale Garden terrain curve (-64..320) with Creaking Heart forests & resin ridges.',
+  },
+  {
     id: 'bedrock-1.21',
-    label: 'Bedrock 1.21+ (Tricky Trials / Pale Garden)',
+    label: 'Bedrock 1.21.0–1.21.40 (Tricky Trials)',
     edition: 'Bedrock',
     minY: -64,
     maxY: 320,
     seaLevel: 63,
     mountainScale: 1.0,
     salt: 12101,
-    notes: 'Caves & Cliffs height curve (-64..320) with Pale Garden & Cherry Grove biomes.',
+    notes: 'Bedrock 1.21 Caves & Cliffs height curve (-64..320).',
   },
   {
     id: 'bedrock-1.18',
@@ -33,18 +118,18 @@ export const WORLD_VERSION_PRESETS: WorldVersionPreset[] = [
     seaLevel: 63,
     mountainScale: 0.98,
     salt: 11801,
-    notes: 'Modern Overworld mountains & deep ocean basins (-64..320).',
+    notes: 'Legacy Bedrock 1.18–1.20 mountains & deep ocean basins (-64..320).',
   },
   {
     id: 'java-1.21',
-    label: 'Java 1.21+ (Modern Overworld)',
+    label: 'Java 1.21.5+ (Modern Overworld)',
     edition: 'Java',
     minY: -64,
     maxY: 320,
     seaLevel: 63,
     mountainScale: 1.04,
     salt: 22101,
-    notes: 'Java Edition 1.21 multi-noise terrain with tall peaks (-64..320).',
+    notes: 'Java Edition 1.21+ multi-noise terrain with tall peaks (-64..320).',
   },
   {
     id: 'java-1.18',
@@ -337,10 +422,16 @@ export function sampleTerrainAt(
         surfaceY = Math.min(surfaceY, preset.seaLevel + 2);
         treeCanopy = localTreeH > 0 ? 5 : 0;
       } else if (humid > 0.25) {
-        if ((preset.id === 'bedrock-1.21' || preset.id === 'java-1.21') && temp < 0.0 && erosion < -0.05) {
+        const supportsPaleGarden =
+          preset.id === 'bedrock-1.21.80' ||
+          preset.id === 'bedrock-1.21.50' ||
+          preset.id === 'bedrock-1.21' ||
+          preset.id === 'java-1.21';
+        const paleThreshold = preset.id === 'bedrock-1.21.50' || preset.id === 'bedrock-1.21.80' ? 0.06 : 0.0;
+        if (supportsPaleGarden && temp < paleThreshold && erosion < -0.02) {
           biomeId = 'pale_garden';
           biomeName = 'Pale Garden';
-          rgb = [122, 128, 124];
+          rgb = [126, 132, 128];
           treeCanopy = localTreeH > 0 ? 8 : 0;
         } else {
           biomeId = 'dark_forest';
@@ -527,9 +618,19 @@ export function getChunkTilePixels8x8(
   return pixels;
 }
 
+export type ChunkRenderStateKind = 'rendered' | 'non_render' | 'under_render';
+
+export interface ChunkTileRenderContext {
+  seed: string;
+  versionId: string;
+  renderState: ChunkRenderStateKind;
+}
+
 /**
  * Renders the Seed + Version terrain base map covering [minChunkX..maxChunkX, minChunkZ..maxChunkZ]
  * to a clean canvas Data URL for fast crisp <image> compositing inside the main SVG viewport.
+ * Supports resolving each chunk's render state (Rendered / Non-Render / Under Render) so chunks
+ * past a Non-Render frontier automatically use the client's Latest Bedrock seed/version selection.
  */
 export function renderSeedChunkBandToDataUrl(
   minChunkX: number,
@@ -537,7 +638,8 @@ export function renderSeedChunkBandToDataUrl(
   minChunkZ: number,
   maxChunkZ: number,
   seedInput: string,
-  versionId?: string
+  versionId?: string,
+  resolveChunkContext?: (cx: number, cz: number) => ChunkTileRenderContext
 ): { dataUrl: string; minX: number; minZ: number; widthBlocks: number; heightBlocks: number } | null {
   if (typeof document === 'undefined') return null;
   const cols = Math.max(1, maxChunkX - minChunkX + 1);
@@ -558,11 +660,54 @@ export function renderSeedChunkBandToDataUrl(
     const rowOff = (cz - minChunkZ) * 8;
     for (let cx = minChunkX; cx <= maxChunkX; cx++) {
       const colOff = (cx - minChunkX) * 8;
-      const tile = getChunkTilePixels8x8(cx, cz, seedInput, versionId);
+      const chunkCtx = resolveChunkContext
+        ? resolveChunkContext(cx, cz)
+        : {
+            seed: seedInput,
+            versionId: versionId || LATEST_BEDROCK_VERSION_ID,
+            renderState: 'rendered' as ChunkRenderStateKind,
+          };
+      const tile = getChunkTilePixels8x8(cx, cz, chunkCtx.seed, chunkCtx.versionId);
+
       for (let py = 0; py < 8; py++) {
-        const srcStart = py * 8 * 4;
-        const dstStart = ((rowOff + py) * canvas.width + colOff) * 4;
-        out.set(tile.subarray(srcStart, srcStart + 32), dstStart);
+        for (let px = 0; px < 8; px++) {
+          const srcIdx = (py * 8 + px) * 4;
+          const dstIdx = ((rowOff + py) * canvas.width + colOff + px) * 4;
+          let r = tile[srcIdx];
+          let g = tile[srcIdx + 1];
+          let b = tile[srcIdx + 2];
+
+          if (chunkCtx.renderState === 'non_render') {
+            // Crisp amber/red border + warm frontier tint to mark exact Non-Render cutoff
+            const onEdge = px === 0 || py === 0 || px === 7 || py === 7;
+            if (onEdge) {
+              r = 220;
+              g = 38;
+              b = 38;
+            } else {
+              r = Math.min(255, Math.round(r * 0.72 + 245 * 0.28));
+              g = Math.min(255, Math.round(g * 0.72 + 158 * 0.28));
+              b = Math.min(255, Math.round(b * 0.72 + 11 * 0.28));
+            }
+          } else if (chunkCtx.renderState === 'under_render') {
+            // Subtle cool slate/violet hatch overlay distinguishing Under Render (Latest Client Gen)
+            const isHatch = (px + py) % 4 === 0;
+            if (isHatch) {
+              r = Math.round(r * 0.78 + 79 * 0.22);
+              g = Math.round(g * 0.78 + 70 * 0.22);
+              b = Math.round(b * 0.78 + 229 * 0.22);
+            } else {
+              r = Math.round(r * 0.9 + 59 * 0.1);
+              g = Math.round(g * 0.9 + 130 * 0.1);
+              b = Math.round(b * 0.9 + 246 * 0.1);
+            }
+          }
+
+          out[dstIdx] = r;
+          out[dstIdx + 1] = g;
+          out[dstIdx + 2] = b;
+          out[dstIdx + 3] = 255;
+        }
       }
     }
   }

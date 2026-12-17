@@ -380,7 +380,17 @@ export interface CivicContextValue {
     patch: Partial<
       Pick<
         RegistryMeta,
-        'name' | 'emrPerIon' | 'tierConfigs' | 'discountConfig' | 'worldSeed' | 'worldVersion' | 'worldEdition'
+        | 'name'
+        | 'emrPerIon'
+        | 'tierConfigs'
+        | 'discountConfig'
+        | 'worldSeed'
+        | 'worldVersion'
+        | 'worldEdition'
+        | 'nonRenderCutoffChunks'
+        | 'nonRenderChunkKeys'
+        | 'renderOriginChunkX'
+        | 'renderOriginChunkZ'
       >
     >
   ) => Promise<void>;
@@ -604,6 +614,15 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
                 d.worldEdition === 'Bedrock' || d.worldEdition === 'Java'
                   ? d.worldEdition
                   : undefined,
+              nonRenderCutoffChunks:
+                typeof d.nonRenderCutoffChunks === 'number' ? d.nonRenderCutoffChunks : undefined,
+              nonRenderChunkKeys: Array.isArray(d.nonRenderChunkKeys)
+                ? d.nonRenderChunkKeys.filter((k): k is string => typeof k === 'string').slice(0, 200)
+                : undefined,
+              renderOriginChunkX:
+                typeof d.renderOriginChunkX === 'number' ? d.renderOriginChunkX : undefined,
+              renderOriginChunkZ:
+                typeof d.renderOriginChunkZ === 'number' ? d.renderOriginChunkZ : undefined,
               tierConfigs: (d.tierConfigs as TierConfig[]) || DEFAULT_TIER_CONFIGS,
               discountConfig: (d.discountConfig as DiscountConfig) || DEFAULT_DISCOUNT_CONFIG,
             });

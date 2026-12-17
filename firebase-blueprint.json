@@ -16,6 +16,10 @@
         "worldSeed": { "type": "string", "maxLength": 64 },
         "worldVersion": { "type": "string", "maxLength": 40 },
         "worldEdition": { "type": "string", "enum": ["Bedrock", "Java"] },
+        "nonRenderCutoffChunks": { "type": "number" },
+        "nonRenderChunkKeys": { "type": "array" },
+        "renderOriginChunkX": { "type": "number" },
+        "renderOriginChunkZ": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -454,7 +458,7 @@
           "type": "string",
           "enum": [
             "highway", "road", "district", "section", "store", "housing_area", "apartment", "address",
-            "no_info", "ready_to_claim_plot", "claimable_port",
+            "no_info", "non_render", "under_render", "ready_to_claim_plot", "claimable_port",
             "taken_plot", "gov_land", "private_land", "border", "checkpoint",
             "city_boundary", "landmark", "building"
           ]

@@ -95,7 +95,12 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     function isValidRegistry(data) {
       return data.keys().hasAll(['name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig', 'adminPasscodeHash', 'worldSeed', 'worldVersion', 'worldEdition', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig',
+          'adminPasscodeHash', 'worldSeed', 'worldVersion', 'worldEdition',
+          'nonRenderCutoffChunks', 'nonRenderChunkKeys', 'renderOriginChunkX', 'renderOriginChunkZ',
+          'createdAt', 'updatedAt'
+        ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.openAccess is bool
         && data.emrPerIon is number && data.emrPerIon > 0 && data.emrPerIon <= 100000
@@ -107,6 +112,10 @@ service cloud.firestore {
         && isValidOptionalString(data, 'worldSeed', 64)
         && isValidOptionalString(data, 'worldVersion', 40)
         && isValidOptionalEnum(data, 'worldEdition', ['Bedrock', 'Java'])
+        && isValidOptionalNumber(data, 'nonRenderCutoffChunks')
+        && (!('nonRenderChunkKeys' in data) || data.nonRenderChunkKeys == null || (data.nonRenderChunkKeys is list && data.nonRenderChunkKeys.size() <= 200 && (data.nonRenderChunkKeys.size() == 0 || data.nonRenderChunkKeys[0] is string)))
+        && isValidOptionalNumber(data, 'renderOriginChunkX')
+        && isValidOptionalNumber(data, 'renderOriginChunkZ')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -219,7 +228,7 @@ service cloud.firestore {
         && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
         && data.kind in [
           'highway', 'road', 'district', 'section', 'store', 'housing_area', 'apartment', 'address',
-          'no_info', 'ready_to_claim_plot', 'claimable_port',
+          'no_info', 'non_render', 'under_render', 'ready_to_claim_plot', 'claimable_port',
           'taken_plot', 'gov_land', 'private_land', 'border', 'checkpoint',
           'city_boundary', 'landmark', 'building'
         ]
@@ -912,7 +921,12 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isRegistryOwner(registryId) ||
-          (isRegistryMember(registryId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'emrPerIon', 'seeded', 'tierConfigs', 'discountConfig', 'worldSeed', 'worldVersion', 'worldEdition', 'updatedAt']))
+          (isRegistryMember(registryId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'emrPerIon', 'seeded', 'tierConfigs', 'discountConfig',
+            'worldSeed', 'worldVersion', 'worldEdition',
+            'nonRenderCutoffChunks', 'nonRenderChunkKeys', 'renderOriginChunkX', 'renderOriginChunkZ',
+            'updatedAt'
+          ]))
         );
       allow delete: if isRegistryOwner(registryId) && isValidId(registryId);
 

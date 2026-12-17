@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Anchor,
+  Ban,
   Building2,
   Camera,
   Check,
@@ -25,6 +26,7 @@ import {
   Save,
   Search,
   Shield,
+  Sparkles,
   Store,
   Trash2,
   Upload,
@@ -54,10 +56,18 @@ import {
 } from '../lib/mapStorage';
 import {
   analyzeChunkNaturalTerrain,
+  BEDROCK_1_21_50_VERSION_ID,
   getVersionPreset,
+  LATEST_BEDROCK_SEEDS,
+  LATEST_BEDROCK_VERSION_ID,
   renderSeedChunkBandToDataUrl,
   WORLD_VERSION_PRESETS,
 } from '../lib/seedTerrain';
+import {
+  compileRenderFrontier,
+  resolveChunkRenderContext,
+  toggleChunkInNonRenderList,
+} from '../lib/terrainRenderState';
 import { MapFeature, MapFeatureKind, MapPoint3D, Plot } from '../types/civic';
 import { McworldParseResult, parseMcworldOrZipFile } from '../lib/mcworldParser';
 import { ChunkSelectorPreview } from './ChunkSelectorPreview';
@@ -250,6 +260,26 @@ export const MAP_KIND_META: Record<MapFeatureKind, KindMeta> = {
     text: '#1e293b',
     badgeClass: 'bg-slate-100 text-slate-800 border-slate-300',
   },
+  non_render: {
+    kind: 'non_render',
+    label: 'Non-Render Terrain Cutoff',
+    shortLabel: 'Non-Render',
+    fill: 'rgba(220, 38, 38, 0.14)',
+    stroke: '#dc2626',
+    text: '#991b1b',
+    badgeClass: 'bg-red-50 text-red-800 border-red-300',
+    dashed: true,
+  },
+  under_render: {
+    kind: 'under_render',
+    label: 'Under Render (Latest Client Seed)',
+    shortLabel: 'Under Render',
+    fill: 'rgba(79, 70, 229, 0.14)',
+    stroke: '#4f46e5',
+    text: '#3730a3',
+    badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-300',
+    dashed: true,
+  },
 };
 
 function kindIcon(kind: MapFeatureKind) {
@@ -274,6 +304,10 @@ function kindIcon(kind: MapFeatureKind) {
       return Building2;
     case 'no_info':
       return HelpCircle;
+    case 'non_render':
+      return Ban;
+    case 'under_render':
+      return Layers;
     case 'border':
     case 'city_boundary':
     case 'district':
@@ -394,6 +428,30 @@ export function WorldMapView({
   const [worldVersion, setWorldVersion] = useState<string>(
     () => registry?.worldVersion || initialSeedCfg.versionId
   );
+  const [clientSelectedVersion, setClientSelectedVersion] = useState<string>(
+    () => initialSeedCfg.clientSelectedVersion || LATEST_BEDROCK_VERSION_ID
+  );
+  const [clientSelectedSeed, setClientSelectedSeed] = useState<string>(
+    () => initialSeedCfg.clientSelectedSeed || ''
+  );
+  const [useClientLatestForUnderRender, setUseClientLatestForUnderRender] = useState<boolean>(
+    () => initialSeedCfg.useClientLatestForUnderRender
+  );
+  const [nonRenderCutoffChunks, setNonRenderCutoffChunks] = useState<number | null>(() => {
+    if (registry?.nonRenderCutoffChunks !== undefined) {
+      return registry.nonRenderCutoffChunks >= 0 ? registry.nonRenderCutoffChunks : null;
+    }
+    return initialSeedCfg.nonRenderCutoffChunks;
+  });
+  const [nonRenderChunkKeys, setNonRenderChunkKeys] = useState<string[]>(
+    () => registry?.nonRenderChunkKeys || initialSeedCfg.nonRenderChunkKeys || []
+  );
+  const [renderOriginChunkX, setRenderOriginChunkX] = useState<number>(
+    () => registry?.renderOriginChunkX ?? initialSeedCfg.renderOriginChunkX ?? 0
+  );
+  const [renderOriginChunkZ, setRenderOriginChunkZ] = useState<number>(
+    () => registry?.renderOriginChunkZ ?? initialSeedCfg.renderOriginChunkZ ?? 0
+  );
   const [savingSeedCfg, setSavingSeedCfg] = useState(false);
 
   const [overlays, setOverlays] = useState<MapOverlayImage[]>([]);
@@ -472,7 +530,7 @@ export function WorldMapView({
     void loadMapOverlays().then((list) => setOverlays(list));
   }, []);
 
-  // Sync registry worldSeed/worldVersion when loaded from Firestore
+  // Sync registry worldSeed/worldVersion and Non-Render frontier when loaded from Firestore
   useEffect(() => {
     if (registry?.worldSeed) {
       setWorldSeed(registry.worldSeed);
@@ -480,17 +538,85 @@ export function WorldMapView({
     if (registry?.worldVersion) {
       setWorldVersion(registry.worldVersion);
     }
-  }, [registry?.worldSeed, registry?.worldVersion]);
+    if (registry?.nonRenderCutoffChunks !== undefined) {
+      setNonRenderCutoffChunks(
+        registry.nonRenderCutoffChunks >= 0 ? registry.nonRenderCutoffChunks : null
+      );
+    }
+    if (registry?.nonRenderChunkKeys !== undefined) {
+      setNonRenderChunkKeys(registry.nonRenderChunkKeys);
+    }
+    if (registry?.renderOriginChunkX !== undefined) {
+      setRenderOriginChunkX(registry.renderOriginChunkX);
+    }
+    if (registry?.renderOriginChunkZ !== undefined) {
+      setRenderOriginChunkZ(registry.renderOriginChunkZ);
+    }
+  }, [
+    registry?.worldSeed,
+    registry?.worldVersion,
+    registry?.nonRenderCutoffChunks,
+    registry?.nonRenderChunkKeys,
+    registry?.renderOriginChunkX,
+    registry?.renderOriginChunkZ,
+  ]);
 
-  // Persist local seed+version config automatically
+  // Persist local seed+version + Client Current Selection + Non-Render frontier config automatically
   useEffect(() => {
     const preset = getVersionPreset(worldVersion);
     saveLocalWorldSeedConfig({
       seed: worldSeed,
       versionId: preset.id,
       edition: preset.edition,
+      clientSelectedVersion,
+      clientSelectedSeed,
+      useClientLatestForUnderRender,
+      nonRenderCutoffChunks,
+      nonRenderChunkKeys,
+      renderOriginChunkX,
+      renderOriginChunkZ,
     });
-  }, [worldSeed, worldVersion]);
+  }, [
+    worldSeed,
+    worldVersion,
+    clientSelectedVersion,
+    clientSelectedSeed,
+    useClientLatestForUnderRender,
+    nonRenderCutoffChunks,
+    nonRenderChunkKeys,
+    renderOriginChunkX,
+    renderOriginChunkZ,
+  ]);
+
+  const compiledFrontier = useMemo(
+    () =>
+      compileRenderFrontier(
+        worldSeed,
+        worldVersion,
+        {
+          originChunkX: renderOriginChunkX,
+          originChunkZ: renderOriginChunkZ,
+          nonRenderCutoffChunks,
+          nonRenderChunkKeys,
+          clientSelectedVersion,
+          clientSelectedSeed,
+          useClientLatestForUnderRender,
+        },
+        mapFeatures
+      ),
+    [
+      worldSeed,
+      worldVersion,
+      renderOriginChunkX,
+      renderOriginChunkZ,
+      nonRenderCutoffChunks,
+      nonRenderChunkKeys,
+      clientSelectedVersion,
+      clientSelectedSeed,
+      useClientLatestForUnderRender,
+      mapFeatures,
+    ]
+  );
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -734,16 +860,21 @@ export function WorldMapView({
     [selectedChunkX, selectedChunkZ, chunkSpan]
   );
 
+  const selectedChunkRenderCtx = useMemo(
+    () => resolveChunkRenderContext(selectedChunkX, selectedChunkZ, compiledFrontier),
+    [selectedChunkX, selectedChunkZ, compiledFrontier]
+  );
+
   const chunkNaturalInfo = useMemo(
     () =>
       analyzeChunkNaturalTerrain(
         selectedChunkX,
         selectedChunkZ,
         chunkSpan,
-        worldSeed,
-        worldVersion
+        selectedChunkRenderCtx.seed,
+        selectedChunkRenderCtx.versionId
       ),
-    [selectedChunkX, selectedChunkZ, chunkSpan, worldSeed, worldVersion]
+    [selectedChunkX, selectedChunkZ, chunkSpan, selectedChunkRenderCtx]
   );
 
   const effectiveTallestY = useNaturalPeak
@@ -763,9 +894,36 @@ export function WorldMapView({
     [targetChunkBounds, effectiveTallestY, shotFov]
   );
 
+  const handleToggleNonRenderChunk = (cx: number, cz: number) => {
+    const next = toggleChunkInNonRenderList(nonRenderChunkKeys, cx, cz);
+    const added = next.length >= nonRenderChunkKeys.length && next.includes(`${Math.round(cx)},${Math.round(cz)}`);
+    setNonRenderChunkKeys(next);
+    notify(
+      added
+        ? `Marked Chunk (${cx}, ${cz}) as Non-Render — terrain outward past it is now Under Render (${getVersionPreset(clientSelectedVersion).id}).`
+        : `Unmarked Chunk (${cx}, ${cz}) Non-Render frontier.`,
+      'info'
+    );
+  };
+
+  const handleSetCutoffFromChunk = (cx: number, cz: number) => {
+    const dist = Math.max(
+      Math.abs(Math.round(cx) - renderOriginChunkX),
+      Math.abs(Math.round(cz) - renderOriginChunkZ)
+    );
+    setNonRenderCutoffChunks(dist);
+    notify(
+      `Non-Render frontier cutoff set to ${dist} chunks from (${renderOriginChunkX}, ${renderOriginChunkZ}) — anything past ${dist} chunks is now Under Render using Client Latest (${getVersionPreset(clientSelectedVersion).id}).`,
+      'success'
+    );
+  };
+
   const handleSaveSeedConfigToRegistry = async () => {
     if (!canEdit || !registry) {
-      notify('World Seed & Version updated locally for this browser.', 'success');
+      notify(
+        'World Seed, Latest Client Selection & Non-Render Frontier saved locally for this browser.',
+        'success'
+      );
       return;
     }
     setSavingSeedCfg(true);
@@ -775,6 +933,10 @@ export function WorldMapView({
         worldSeed: worldSeed.trim() || '0',
         worldVersion: preset.id,
         worldEdition: preset.edition,
+        nonRenderCutoffChunks: nonRenderCutoffChunks !== null ? nonRenderCutoffChunks : -1,
+        nonRenderChunkKeys,
+        renderOriginChunkX,
+        renderOriginChunkZ,
       });
     } finally {
       setSavingSeedCfg(false);
@@ -1059,8 +1221,8 @@ export function WorldMapView({
         chunkX: selectedChunkX,
         chunkZ: selectedChunkZ,
         chunkSpan,
-        seedUsed: worldSeed.trim() || '0',
-        versionUsed: worldVersion,
+        seedUsed: selectedChunkRenderCtx.seed,
+        versionUsed: selectedChunkRenderCtx.versionId,
         naturalPeakY: chunkNaturalInfo.naturalHighestY,
         usedNaturalPeak: useNaturalPeak,
       };
@@ -1335,9 +1497,10 @@ export function WorldMapView({
       seedBandCoords.cMinZ,
       seedBandCoords.cMaxZ,
       worldSeed,
-      worldVersion
+      worldVersion,
+      (cx, cz) => resolveChunkRenderContext(cx, cz, compiledFrontier)
     );
-  }, [showSeedBaseLayer, seedBandCoords, worldSeed, worldVersion]);
+  }, [showSeedBaseLayer, seedBandCoords, worldSeed, worldVersion, compiledFrontier]);
 
   // Dynamic readable grid interval (powers of 2 or clean multiples: 10, 25, 50, 100, 250, 512)
   const gridStep = useMemo(() => {
@@ -1397,6 +1560,9 @@ export function WorldMapView({
   );
 
   const cursorChunk = hoverCoords ? worldToChunk(hoverCoords.x, hoverCoords.z) : null;
+  const cursorRenderCtx = cursorChunk
+    ? resolveChunkRenderContext(cursorChunk.chunkX, cursorChunk.chunkZ, compiledFrontier)
+    : null;
 
   return (
     <div className="space-y-4">
@@ -1585,60 +1751,288 @@ export function WorldMapView({
           </div>
 
           {/* Step 1: World Seed + Version Config */}
-          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end text-xs">
-            <div className="sm:col-span-4">
-              <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                World Seed (Numeric or Text)
-              </label>
-              <input
-                type="text"
-                value={worldSeed}
-                onChange={(e) => setWorldSeed(e.target.value)}
-                placeholder="e.g. 20260401 or EmeraldCity"
-                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md tabular-nums"
-              />
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+              <div className="sm:col-span-4">
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  World Base Seed (Numeric or Text)
+                </label>
+                <input
+                  type="text"
+                  value={worldSeed}
+                  onChange={(e) => setWorldSeed(e.target.value)}
+                  placeholder="e.g. 202612150 or EmeraldCity"
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md tabular-nums"
+                />
+              </div>
+              <div className="sm:col-span-4">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-medium text-slate-700">
+                    World Base Version &amp; Edition
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setWorldVersion(BEDROCK_1_21_50_VERSION_ID)}
+                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded border cursor-pointer ${
+                      worldVersion === BEDROCK_1_21_50_VERSION_ID
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    Bedrock 1.21.50
+                  </button>
+                </div>
+                <select
+                  value={worldVersion}
+                  onChange={(e) => setWorldVersion(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                >
+                  {WORLD_VERSION_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Chunk Size per Photo
+                </label>
+                <select
+                  value={chunkSpan}
+                  onChange={(e) => setChunkSpan(Number(e.target.value))}
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                >
+                  <option value={1}>1×1 Chunk (16×16)</option>
+                  <option value={2}>2×2 Chunks (32×32)</option>
+                  <option value={4}>4×4 Chunks (64×64)</option>
+                  <option value={8}>8×8 Chunks (128×128)</option>
+                </select>
+              </div>
+              <div className="sm:col-span-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={savingSeedCfg}
+                  onClick={() => void handleSaveSeedConfigToRegistry()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingSeedCfg ? 'Saving...' : canEdit ? 'Save Seed' : 'Apply Seed'}</span>
+                </button>
+              </div>
             </div>
-            <div className="sm:col-span-4">
-              <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                Minecraft Version &amp; Edition
-              </label>
-              <select
-                value={worldVersion}
-                onChange={(e) => setWorldVersion(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-              >
-                {WORLD_VERSION_PRESETS.map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.label}
-                  </option>
+
+            {/* Latest Bedrock Seeds & 1.21.50 Quick Picker */}
+            <div className="border-t border-slate-200 pt-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold text-slate-800 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-blue-700" />
+                  <span>Latest Bedrock Seeds &amp; 1.21.50 Presets</span>
+                </p>
+                <span className="text-[10px] font-mono text-slate-500">
+                  Apply directly to World Base or Client Latest (Under Render)
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {LATEST_BEDROCK_SEEDS.map((preset) => (
+                  <div
+                    key={preset.id}
+                    className="bg-white border border-slate-200 rounded-md p-2 flex flex-col justify-between gap-1.5"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-semibold text-slate-900 text-[11px] truncate">
+                          {preset.name}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-600 tabular-nums shrink-0">
+                          {preset.seed}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 mt-0.5 leading-snug">
+                        {preset.highlight}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWorldSeed(preset.seed);
+                          setWorldVersion(preset.recommendedVersionId);
+                          notify(
+                            `Applied "${preset.name}" (${preset.seed}) to World Base Seed`,
+                            'success'
+                          );
+                        }}
+                        className="flex-1 px-2 py-1 text-[10px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded cursor-pointer"
+                      >
+                        Set World Base
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClientSelectedSeed(preset.seed);
+                          setClientSelectedVersion(LATEST_BEDROCK_VERSION_ID);
+                          setUseClientLatestForUnderRender(true);
+                          notify(
+                            `Set Client Selection to "${preset.name}" (${preset.seed}) for Under Render terrain`,
+                            'success'
+                          );
+                        }}
+                        className="flex-1 px-2 py-1 text-[10px] font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded cursor-pointer"
+                      >
+                        Use Client Latest
+                      </button>
+                    </div>
+                  </div>
                 ))}
-              </select>
+              </div>
             </div>
-            <div className="sm:col-span-2">
-              <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                Chunk Size per Photo
+          </div>
+
+          {/* Step 1B: Non-Render Cutoff & Client Current Selection (Under-Render Latest Gen) */}
+          <div className="bg-indigo-50/50 border border-indigo-200 rounded-lg p-3.5 grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-semibold text-slate-900 flex items-center gap-1.5">
+                  <Layers className="w-4 h-4 text-indigo-700" />
+                  <span>Client&apos;s Current Selection (Latest Seed Rendering)</span>
+                </p>
+                <span className="font-mono text-[10px] text-indigo-800 font-semibold">
+                  {getVersionPreset(clientSelectedVersion).edition} · {clientSelectedVersion}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Client Current Version
+                  </label>
+                  <select
+                    value={clientSelectedVersion}
+                    onChange={(e) => setClientSelectedVersion(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                  >
+                    {WORLD_VERSION_PRESETS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Client Latest Seed (Optional Override)
+                  </label>
+                  <input
+                    type="text"
+                    value={clientSelectedSeed}
+                    onChange={(e) => setClientSelectedSeed(e.target.value)}
+                    placeholder={`Follow World Seed (${worldSeed || '0'})`}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md tabular-nums"
+                  />
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 cursor-pointer text-[11px] font-medium text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={useClientLatestForUnderRender}
+                  onChange={(e) => setUseClientLatestForUnderRender(e.target.checked)}
+                  className="rounded border-slate-400"
+                />
+                <span>
+                  Auto-render all <strong>Under Render</strong> terrain (past Non-Render marks) using Client&apos;s Current Selection
+                </span>
               </label>
-              <select
-                value={chunkSpan}
-                onChange={(e) => setChunkSpan(Number(e.target.value))}
-                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-              >
-                <option value={1}>1×1 Chunk (16×16)</option>
-                <option value={2}>2×2 Chunks (32×32)</option>
-                <option value={4}>4×4 Chunks (64×64)</option>
-                <option value={8}>8×8 Chunks (128×128)</option>
-              </select>
             </div>
-            <div className="sm:col-span-2 flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={savingSeedCfg}
-                onClick={() => void handleSaveSeedConfigToRegistry()}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md disabled:opacity-60 cursor-pointer whitespace-nowrap"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>{savingSeedCfg ? 'Saving...' : canEdit ? 'Save Seed' : 'Apply Seed'}</span>
-              </button>
+
+            <div className="space-y-2.5 border-t lg:border-t-0 lg:border-l border-indigo-200/80 pt-3 lg:pt-0 lg:pl-4">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-semibold text-slate-900 flex items-center gap-1.5">
+                  <Ban className="w-4 h-4 text-red-700" />
+                  <span>Non-Render Terrain Cutoff → Under Render Beyond</span>
+                </p>
+                {nonRenderCutoffChunks !== null && (
+                  <button
+                    type="button"
+                    onClick={() => setNonRenderCutoffChunks(null)}
+                    className="text-[11px] text-red-700 hover:underline font-medium cursor-pointer"
+                  >
+                    Clear Ring ({nonRenderCutoffChunks}ch)
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                <div className="sm:col-span-5">
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Rendered Cutoff Radius (Chunks)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={500}
+                    value={nonRenderCutoffChunks === null ? '' : nonRenderCutoffChunks}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      if (!raw) {
+                        setNonRenderCutoffChunks(null);
+                      } else {
+                        setNonRenderCutoffChunks(Math.max(0, Math.round(Number(raw) || 0)));
+                      }
+                    }}
+                    placeholder="Off (e.g. 6)"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md tabular-nums"
+                  />
+                </div>
+                <div className="sm:col-span-7 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleNonRenderChunk(selectedChunkX, selectedChunkZ)}
+                    className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-red-50 hover:bg-red-100 text-red-900 border border-red-300 rounded-md cursor-pointer whitespace-nowrap"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    <span>
+                      {nonRenderChunkKeys.includes(`${selectedChunkX},${selectedChunkZ}`)
+                        ? `Unmark (${selectedChunkX},${selectedChunkZ})`
+                        : `Mark (${selectedChunkX},${selectedChunkZ}) Non-Render`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetCutoffFromChunk(selectedChunkX, selectedChunkZ)}
+                    className="px-2.5 py-1.5 text-[11px] font-semibold bg-white hover:bg-indigo-100 text-indigo-900 border border-indigo-300 rounded-md cursor-pointer whitespace-nowrap"
+                  >
+                    Cutoff Here
+                  </button>
+                </div>
+              </div>
+              {nonRenderChunkKeys.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-medium text-slate-600">Non-Render Marks:</span>
+                  {nonRenderChunkKeys.slice(0, 8).map((key) => {
+                    const [kx, kz] = key.split(',').map(Number);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => handleToggleNonRenderChunk(kx, kz)}
+                        title="Click to remove Non-Render mark"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono bg-red-50 text-red-900 border border-red-300 rounded hover:bg-red-100 cursor-pointer tabular-nums"
+                      >
+                        <span>({key})</span>
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    );
+                  })}
+                  {nonRenderChunkKeys.length > 8 && (
+                    <span className="text-[10px] font-mono text-slate-500">
+                      +{nonRenderChunkKeys.length - 8} more
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <p className="text-[10px] text-slate-600">
+                  Any chunk on a Non-Render cutoff shows in red/amber; anything outward past it automatically switches to <strong>Under Render</strong> using your Client&apos;s Current Selection.
+                </p>
+              )}
             </div>
           </div>
 
@@ -1651,12 +2045,15 @@ export function WorldMapView({
             chunkSpan={chunkSpan}
             overlays={overlays}
             mapCenterWorld={centerWorld}
+            compiledFrontier={compiledFrontier}
             onSelectChunk={(cx, cz) => {
               setSelectedChunkX(cx);
               setSelectedChunkZ(cz);
               const b = chunkBounds(cx, cz, chunkSpan);
               focusBox(b.minX, b.maxX, b.minZ, b.maxZ);
             }}
+            onToggleNonRenderChunk={handleToggleNonRenderChunk}
+            onSetCutoffFromChunk={handleSetCutoffFromChunk}
           />
 
           {/* Step 3: Auto-Detected Natural Highest Point & Custom Override */}
@@ -1668,7 +2065,20 @@ export function WorldMapView({
                   {chunkSpan > 1 ? ` → (${selectedChunkX + chunkSpan - 1}, ${selectedChunkZ + chunkSpan - 1})` : ''} · Auto PIN <span className="font-mono">{chunkToPinCode(selectedChunkX, selectedChunkZ)}</span> · X[{targetChunkBounds.minX}..{targetChunkBounds.maxX}] Z[{targetChunkBounds.minZ}..{targetChunkBounds.maxZ}]
                 </p>
                 <p className="font-mono text-[11px] text-slate-700 mt-0.5 tabular-nums">
-                  Seed Peak Estimate: <strong>Y={chunkNaturalInfo.naturalHighestY}</strong> (Ground Y={chunkNaturalInfo.naturalSurfaceHighestY} · {chunkNaturalInfo.peakCoord.biomeName} near X:{chunkNaturalInfo.peakCoord.x}, Z:{chunkNaturalInfo.peakCoord.z})
+                  Seed Peak Estimate: <strong>Y={chunkNaturalInfo.naturalHighestY}</strong> (Ground Y={chunkNaturalInfo.naturalSurfaceHighestY} · {chunkNaturalInfo.peakCoord.biomeName} near X:{chunkNaturalInfo.peakCoord.x}, Z:{chunkNaturalInfo.peakCoord.z}) ·{' '}
+                  <span className={
+                    selectedChunkRenderCtx.renderState === 'non_render'
+                      ? 'text-red-700 font-semibold'
+                      : selectedChunkRenderCtx.renderState === 'under_render'
+                      ? 'text-indigo-700 font-semibold'
+                      : 'text-slate-700'
+                  }>
+                    {selectedChunkRenderCtx.renderState === 'non_render'
+                      ? 'Non-Render Cutoff'
+                      : selectedChunkRenderCtx.renderState === 'under_render'
+                      ? `Under Render (${selectedChunkRenderCtx.versionId} · Seed ${selectedChunkRenderCtx.seed})`
+                      : `Rendered (${selectedChunkRenderCtx.versionId})`}
+                  </span>
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -2296,9 +2706,25 @@ export function WorldMapView({
                   ? `X ${hoverCoords.x}, Z ${hoverCoords.z} · Chunk (${cursorChunk?.chunkX ?? 0}, ${cursorChunk?.chunkZ ?? 0}) · PIN ${chunkToPinCode(cursorChunk?.chunkX ?? 0, cursorChunk?.chunkZ ?? 0)}`
                   : 'Drag to pan · Scroll to zoom'}
               </span>
+              {cursorRenderCtx && cursorRenderCtx.renderState !== 'rendered' && (
+                <>
+                  <span className="text-slate-400">·</span>
+                  <span
+                    className={
+                      cursorRenderCtx.renderState === 'non_render'
+                        ? 'text-red-700 font-semibold'
+                        : 'text-indigo-700 font-semibold'
+                    }
+                  >
+                    {cursorRenderCtx.renderState === 'non_render'
+                      ? 'Non-Render Cutoff'
+                      : `Under Render (${cursorRenderCtx.versionId})`}
+                  </span>
+                </>
+              )}
               <span className="text-slate-400">·</span>
               <span>
-                Seed {worldSeed || '0'} ({getVersionPreset(worldVersion).edition})
+                Base {worldSeed || '0'} ({getVersionPreset(worldVersion).edition})
               </span>
               <span className="text-slate-400">·</span>
               <span>{zoom.toFixed(2)} px/blk</span>
@@ -2709,6 +3135,8 @@ export function WorldMapView({
                   'taken_plot',
                   'gov_land',
                   'no_info',
+                  'non_render',
+                  'under_render',
                 ] as MapFeatureKind[]
               ).map((k) => {
                 const m = MAP_KIND_META[k];

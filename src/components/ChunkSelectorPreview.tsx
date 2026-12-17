@@ -4,8 +4,10 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Ban,
   Compass,
   Crosshair,
+  Layers,
   Sparkles,
 } from 'lucide-react';
 import { chunkToPinCode, parseChunkPinCode } from '../lib/chunkPinCode';
@@ -13,7 +15,9 @@ import { chunkBounds, MapOverlayImage, worldToChunk } from '../lib/mapStorage';
 import {
   analyzeChunkNaturalTerrain,
   getChunkTilePixels8x8,
+  getVersionPreset,
 } from '../lib/seedTerrain';
+import { CompiledRenderFrontier, resolveChunkRenderContext } from '../lib/terrainRenderState';
 
 interface ChunkSelectorPreviewProps {
   seed: string;
@@ -23,7 +27,10 @@ interface ChunkSelectorPreviewProps {
   chunkSpan: number;
   overlays: MapOverlayImage[];
   mapCenterWorld: { x: number; z: number };
+  compiledFrontier?: CompiledRenderFrontier;
   onSelectChunk: (chunkX: number, chunkZ: number) => void;
+  onToggleNonRenderChunk?: (chunkX: number, chunkZ: number) => void;
+  onSetCutoffFromChunk?: (chunkX: number, chunkZ: number) => void;
 }
 
 const COLS = 13;
@@ -38,7 +45,10 @@ export function ChunkSelectorPreview({
   chunkSpan,
   overlays,
   mapCenterWorld,
+  compiledFrontier,
   onSelectChunk,
+  onToggleNonRenderChunk,
+  onSetCutoffFromChunk,
 }: ChunkSelectorPreviewProps) {
   const [windowOrigin, setWindowOrigin] = useState<{ cx: number; cz: number }>(() => ({
     cx: selectedChunkX - Math.floor(COLS / 2),
@@ -109,12 +119,39 @@ export function ChunkSelectorPreview({
     return set;
   }, [overlays]);
 
+  const hoverRenderCtx = useMemo(() => {
+    if (!hoverChunk) return null;
+    if (!compiledFrontier) {
+      return {
+        seed,
+        versionId,
+        renderState: 'rendered' as const,
+        usesClientLatest: false,
+      };
+    }
+    return resolveChunkRenderContext(hoverChunk.cx, hoverChunk.cz, compiledFrontier);
+  }, [hoverChunk, compiledFrontier, seed, versionId]);
+
+  const selectedRenderCtx = useMemo(() => {
+    if (!compiledFrontier) {
+      return {
+        seed,
+        versionId,
+        renderState: 'rendered' as const,
+        usesClientLatest: false,
+      };
+    }
+    return resolveChunkRenderContext(selectedChunkX, selectedChunkZ, compiledFrontier);
+  }, [selectedChunkX, selectedChunkZ, compiledFrontier, seed, versionId]);
+
   const hoverAnalysis = useMemo(() => {
     if (!hoverChunk) return null;
-    return analyzeChunkNaturalTerrain(hoverChunk.cx, hoverChunk.cz, 1, seed, versionId);
-  }, [hoverChunk, seed, versionId]);
+    const effSeed = hoverRenderCtx?.seed || seed;
+    const effVer = hoverRenderCtx?.versionId || versionId;
+    return analyzeChunkNaturalTerrain(hoverChunk.cx, hoverChunk.cz, 1, effSeed, effVer);
+  }, [hoverChunk, hoverRenderCtx, seed, versionId]);
 
-  // Paint Seed Terrain + Layered Chunk Screenshots + Grid + Selection Box on canvas
+  // Paint Seed Terrain + Non-Render/Under-Render Tints + Layered Chunk Screenshots + Grid + Selection Box
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -130,6 +167,8 @@ export function ChunkSelectorPreview({
     offscreen.width = COLS * 8;
     offscreen.height = ROWS * 8;
     const offCtx = offscreen.getContext('2d');
+    const tileStates: ('rendered' | 'non_render' | 'under_render')[] = [];
+
     if (offCtx) {
       const imgData = offCtx.createImageData(offscreen.width, offscreen.height);
       const out = imgData.data;
@@ -137,11 +176,49 @@ export function ChunkSelectorPreview({
         const cz = windowOrigin.cz + rz;
         for (let rx = 0; rx < COLS; rx++) {
           const cx = windowOrigin.cx + rx;
-          const tile = getChunkTilePixels8x8(cx, cz, seed, versionId);
+          const chunkCtx = compiledFrontier
+            ? resolveChunkRenderContext(cx, cz, compiledFrontier)
+            : { seed, versionId, renderState: 'rendered' as const, usesClientLatest: false };
+          tileStates.push(chunkCtx.renderState);
+          const tile = getChunkTilePixels8x8(cx, cz, chunkCtx.seed, chunkCtx.versionId);
+
           for (let py = 0; py < 8; py++) {
-            const srcStart = py * 8 * 4;
-            const dstStart = ((rz * 8 + py) * offscreen.width + rx * 8) * 4;
-            out.set(tile.subarray(srcStart, srcStart + 32), dstStart);
+            for (let px = 0; px < 8; px++) {
+              const srcIdx = (py * 8 + px) * 4;
+              const dstIdx = ((rz * 8 + py) * offscreen.width + rx * 8 + px) * 4;
+              let r = tile[srcIdx];
+              let g = tile[srcIdx + 1];
+              let b = tile[srcIdx + 2];
+
+              if (chunkCtx.renderState === 'non_render') {
+                const onEdge = px === 0 || py === 0 || px === 7 || py === 7;
+                if (onEdge) {
+                  r = 220;
+                  g = 38;
+                  b = 38;
+                } else {
+                  r = Math.min(255, Math.round(r * 0.72 + 245 * 0.28));
+                  g = Math.min(255, Math.round(g * 0.72 + 158 * 0.28));
+                  b = Math.min(255, Math.round(b * 0.72 + 11 * 0.28));
+                }
+              } else if (chunkCtx.renderState === 'under_render') {
+                const isHatch = (px + py) % 4 === 0;
+                if (isHatch) {
+                  r = Math.round(r * 0.76 + 79 * 0.24);
+                  g = Math.round(g * 0.76 + 70 * 0.24);
+                  b = Math.round(b * 0.76 + 229 * 0.24);
+                } else {
+                  r = Math.round(r * 0.9 + 59 * 0.1);
+                  g = Math.round(g * 0.9 + 130 * 0.1);
+                  b = Math.round(b * 0.9 + 246 * 0.1);
+                }
+              }
+
+              out[dstIdx] = r;
+              out[dstIdx + 1] = g;
+              out[dstIdx + 2] = b;
+              out[dstIdx + 3] = 255;
+            }
           }
         }
       }
@@ -178,7 +255,7 @@ export function ChunkSelectorPreview({
       ctx.restore();
     }
 
-    // Draw subtle 16x16 chunk boundaries & captured badges
+    // Draw subtle 16x16 chunk boundaries, Non-Render/Under-Render badges, & captured dots
     for (let rz = 0; rz < ROWS; rz++) {
       const cz = windowOrigin.cz + rz;
       for (let rx = 0; rx < COLS; rx++) {
@@ -186,11 +263,22 @@ export function ChunkSelectorPreview({
         const xPx = rx * CELL_PX;
         const yPx = rz * CELL_PX;
         const isCaptured = coveredChunkSet.has(`${cx},${cz}`);
+        const st = tileStates[rz * COLS + rx] || 'rendered';
 
-        ctx.strokeStyle = isCaptured
-          ? 'rgba(16, 185, 129, 0.72)'
-          : 'rgba(15, 23, 42, 0.24)';
-        ctx.lineWidth = isCaptured ? 1.25 : 0.75;
+        if (st === 'non_render') {
+          ctx.strokeStyle = 'rgba(220, 38, 38, 0.9)';
+          ctx.lineWidth = 1.6;
+        } else if (st === 'under_render') {
+          ctx.strokeStyle = isCaptured
+            ? 'rgba(16, 185, 129, 0.85)'
+            : 'rgba(79, 70, 229, 0.55)';
+          ctx.lineWidth = 1;
+        } else {
+          ctx.strokeStyle = isCaptured
+            ? 'rgba(16, 185, 129, 0.72)'
+            : 'rgba(15, 23, 42, 0.24)';
+          ctx.lineWidth = isCaptured ? 1.25 : 0.75;
+        }
         ctx.strokeRect(xPx + 0.5, yPx + 0.5, CELL_PX - 1, CELL_PX - 1);
 
         // Origin Chunk (0,0) corner crosshair tag
@@ -200,8 +288,21 @@ export function ChunkSelectorPreview({
           ctx.fillStyle = '#ffffff';
           ctx.font = 'bold 8px monospace';
           ctx.fillText('0,0', xPx + 5, yPx + 11);
-        } else if (isCaptured) {
-          // Small green filled indicator dot on captured chunks
+        } else if (st === 'non_render') {
+          ctx.fillStyle = 'rgba(220, 38, 38, 0.88)';
+          ctx.fillRect(xPx + 2, yPx + 2, 16, 10);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 7px monospace';
+          ctx.fillText('NR', xPx + 4, yPx + 10);
+        } else if (st === 'under_render') {
+          ctx.fillStyle = 'rgba(79, 70, 229, 0.78)';
+          ctx.fillRect(xPx + 2, yPx + 2, 16, 10);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 7px monospace';
+          ctx.fillText('UR', xPx + 4, yPx + 10);
+        }
+
+        if (isCaptured) {
           ctx.fillStyle = '#059669';
           ctx.fillRect(xPx + CELL_PX - 7, yPx + 3, 4, 4);
         }
@@ -244,6 +345,7 @@ export function ChunkSelectorPreview({
     versionId,
     overlays,
     coveredChunkSet,
+    compiledFrontier,
     selectedChunkX,
     selectedChunkZ,
     chunkSpan,
@@ -410,6 +512,16 @@ export function ChunkSelectorPreview({
               <span>
                 Hover: Chunk ({hoverChunk.cx}, {hoverChunk.cz}) · <strong>PIN {chunkToPinCode(hoverChunk.cx, hoverChunk.cz)}</strong> · X[{hoverAnalysis.minX}..{hoverAnalysis.maxX}] Z[{hoverAnalysis.minZ}..{hoverAnalysis.maxZ}] ·{' '}
                 <strong>{hoverAnalysis.dominantBiome}</strong> · Peak Y=<strong>{hoverAnalysis.naturalHighestY}</strong> ·{' '}
+                {hoverRenderCtx?.renderState === 'non_render' ? (
+                  <span className="text-red-700 font-semibold">Non-Render Cutoff</span>
+                ) : hoverRenderCtx?.renderState === 'under_render' ? (
+                  <span className="text-indigo-700 font-semibold">
+                    Under Render ({hoverRenderCtx.usesClientLatest ? `Client Latest: ${getVersionPreset(hoverRenderCtx.versionId).edition} ${hoverRenderCtx.versionId.replace('bedrock-', '')}` : hoverRenderCtx.versionId})
+                  </span>
+                ) : (
+                  <span className="text-slate-600">Rendered (World Base)</span>
+                )}{' '}
+                ·{' '}
                 <span className={coveredChunkSet.has(`${hoverChunk.cx},${hoverChunk.cz}`) ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
                   {coveredChunkSet.has(`${hoverChunk.cx},${hoverChunk.cz}`) ? 'Captured' : 'Unfilled'}
                 </span>
@@ -417,14 +529,28 @@ export function ChunkSelectorPreview({
             ) : (
               <span className="text-slate-500">
                 Selected: Chunk ({selectedChunkX}, {selectedChunkZ}) · PIN <strong>{chunkToPinCode(selectedChunkX, selectedChunkZ)}</strong>
-                {chunkSpan > 1 ? ` → (${selectedChunkX + chunkSpan - 1}, ${selectedChunkZ + chunkSpan - 1})` : ''} · Move mouse over preview to inspect PIN, biome &amp; peak Y
+                {chunkSpan > 1 ? ` → (${selectedChunkX + chunkSpan - 1}, ${selectedChunkZ + chunkSpan - 1})` : ''} ·{' '}
+                <strong className={
+                  selectedRenderCtx.renderState === 'non_render'
+                    ? 'text-red-700'
+                    : selectedRenderCtx.renderState === 'under_render'
+                    ? 'text-indigo-700'
+                    : 'text-slate-700'
+                }>
+                  {selectedRenderCtx.renderState === 'non_render'
+                    ? 'Non-Render Mark'
+                    : selectedRenderCtx.renderState === 'under_render'
+                    ? `Under Render (${selectedRenderCtx.versionId})`
+                    : 'Rendered'}
+                </strong>{' '}
+                · Move mouse over preview to inspect PIN, biome &amp; peak Y
               </span>
             )}
           </div>
         </div>
 
-        {/* Direct Chunk / PIN Jumper */}
-        <div className="flex-1 min-w-[210px] bg-white border border-slate-200 rounded-md p-3 space-y-2.5 text-xs">
+        {/* Direct Chunk / PIN Jumper & Non-Render Frontier Controls */}
+        <div className="flex-1 min-w-[220px] bg-white border border-slate-200 rounded-md p-3 space-y-2.5 text-xs">
           <div>
             <p className="font-semibold text-slate-800 mb-1">Jump by Auto PIN Code</p>
             <div className="flex items-center gap-1.5">
@@ -486,9 +612,47 @@ export function ChunkSelectorPreview({
             </button>
           </div>
 
+          {(onToggleNonRenderChunk || onSetCutoffFromChunk) && (
+            <div className="border-t border-slate-200 pt-2 space-y-1.5">
+              <p className="font-semibold text-slate-800">Mark Non-Render Cutoff</p>
+              <div className="grid grid-cols-1 gap-1.5">
+                {onToggleNonRenderChunk && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleNonRenderChunk(selectedChunkX, selectedChunkZ)}
+                    className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold rounded border cursor-pointer ${
+                      selectedRenderCtx.renderState === 'non_render'
+                        ? 'bg-red-600 text-white border-red-700 hover:bg-red-700'
+                        : 'bg-red-50 text-red-900 border-red-300 hover:bg-red-100'
+                    }`}
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    <span>
+                      {compiledFrontier?.nonRenderChunkSet.has(`${selectedChunkX},${selectedChunkZ}`)
+                        ? `Unmark (${selectedChunkX}, ${selectedChunkZ}) Non-Render`
+                        : `Mark (${selectedChunkX}, ${selectedChunkZ}) Non-Render`}
+                    </span>
+                  </button>
+                )}
+                {onSetCutoffFromChunk && (
+                  <button
+                    type="button"
+                    onClick={() => onSetCutoffFromChunk(selectedChunkX, selectedChunkZ)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold bg-indigo-50 text-indigo-900 border border-indigo-300 rounded hover:bg-indigo-100 cursor-pointer"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>Cutoff Ring Here → Past = Under Render</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="border-t border-slate-200 pt-2 space-y-1 text-[11px] text-slate-600">
             <p className="font-medium text-slate-800">Preview Key</p>
             <p className="font-mono">· Colors: Seed + Version Biome Relief</p>
+            <p className="font-mono text-red-700">· NR Red/Amber: Marked Non-Render Terrain</p>
+            <p className="font-mono text-indigo-700">· UR Hatch: Under Render (Client Latest Gen)</p>
             <p className="font-mono text-emerald-700">· Green Border: Captured Chunk Photo</p>
             <p className="font-mono text-blue-700">· Blue Box: Target PIN {chunkToPinCode(selectedChunkX, selectedChunkZ)} ({chunkBounds(selectedChunkX, selectedChunkZ, chunkSpan).spanBlocks}×{chunkBounds(selectedChunkX, selectedChunkZ, chunkSpan).spanBlocks})</p>
           </div>
