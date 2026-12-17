@@ -8,6 +8,7 @@ import {
   Crosshair,
   Sparkles,
 } from 'lucide-react';
+import { chunkToPinCode, parseChunkPinCode } from '../lib/chunkPinCode';
 import { chunkBounds, MapOverlayImage, worldToChunk } from '../lib/mapStorage';
 import {
   analyzeChunkNaturalTerrain,
@@ -46,6 +47,7 @@ export function ChunkSelectorPreview({
   const [hoverChunk, setHoverChunk] = useState<{ cx: number; cz: number } | null>(null);
   const [jumpX, setJumpX] = useState(String(selectedChunkX));
   const [jumpZ, setJumpZ] = useState(String(selectedChunkZ));
+  const [jumpPin, setJumpPin] = useState(() => chunkToPinCode(selectedChunkX, selectedChunkZ));
   const [loadedImagesVersion, setLoadedImagesVersion] = useState(0);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -73,6 +75,7 @@ export function ChunkSelectorPreview({
   useEffect(() => {
     setJumpX(String(selectedChunkX));
     setJumpZ(String(selectedChunkZ));
+    setJumpPin(chunkToPinCode(selectedChunkX, selectedChunkZ));
     setWindowOrigin((prev) => {
       const inX =
         selectedChunkX >= prev.cx && selectedChunkX + chunkSpan - 1 < prev.cx + COLS;
@@ -405,57 +408,89 @@ export function ChunkSelectorPreview({
           <div className="min-h-[20px] text-[11px] font-mono tabular-nums text-slate-700">
             {hoverChunk && hoverAnalysis ? (
               <span>
-                Hover: Chunk ({hoverChunk.cx}, {hoverChunk.cz}) · X[{hoverAnalysis.minX}..{hoverAnalysis.maxX}] Z[{hoverAnalysis.minZ}..{hoverAnalysis.maxZ}] ·{' '}
-                <strong>{hoverAnalysis.dominantBiome}</strong> · Natural Peak Y=<strong>{hoverAnalysis.naturalHighestY}</strong> ·{' '}
+                Hover: Chunk ({hoverChunk.cx}, {hoverChunk.cz}) · <strong>PIN {chunkToPinCode(hoverChunk.cx, hoverChunk.cz)}</strong> · X[{hoverAnalysis.minX}..{hoverAnalysis.maxX}] Z[{hoverAnalysis.minZ}..{hoverAnalysis.maxZ}] ·{' '}
+                <strong>{hoverAnalysis.dominantBiome}</strong> · Peak Y=<strong>{hoverAnalysis.naturalHighestY}</strong> ·{' '}
                 <span className={coveredChunkSet.has(`${hoverChunk.cx},${hoverChunk.cz}`) ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
                   {coveredChunkSet.has(`${hoverChunk.cx},${hoverChunk.cz}`) ? 'Captured' : 'Unfilled'}
                 </span>
               </span>
             ) : (
               <span className="text-slate-500">
-                Selected: Chunk ({selectedChunkX}, {selectedChunkZ})
-                {chunkSpan > 1 ? ` → (${selectedChunkX + chunkSpan - 1}, ${selectedChunkZ + chunkSpan - 1})` : ''} · Move mouse over seed preview to inspect biome &amp; peak Y
+                Selected: Chunk ({selectedChunkX}, {selectedChunkZ}) · PIN <strong>{chunkToPinCode(selectedChunkX, selectedChunkZ)}</strong>
+                {chunkSpan > 1 ? ` → (${selectedChunkX + chunkSpan - 1}, ${selectedChunkZ + chunkSpan - 1})` : ''} · Move mouse over preview to inspect PIN, biome &amp; peak Y
               </span>
             )}
           </div>
         </div>
 
-        {/* Direct Chunk / Coord Jumper */}
-        <div className="flex-1 min-w-[200px] bg-white border border-slate-200 rounded-md p-3 space-y-2.5 text-xs">
-          <p className="font-semibold text-slate-800">Jump to Chunk (cx, cz)</p>
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="block text-[10px] font-mono text-slate-500 mb-0.5">Chunk X</label>
+        {/* Direct Chunk / PIN Jumper */}
+        <div className="flex-1 min-w-[210px] bg-white border border-slate-200 rounded-md p-3 space-y-2.5 text-xs">
+          <div>
+            <p className="font-semibold text-slate-800 mb-1">Jump by Auto PIN Code</p>
+            <div className="flex items-center gap-1.5">
               <input
-                type="number"
-                value={jumpX}
-                onChange={(e) => setJumpX(e.target.value)}
-                className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded tabular-nums"
+                type="text"
+                value={jumpPin}
+                onChange={(e) => setJumpPin(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const parsed = parseChunkPinCode(jumpPin);
+                    if (parsed) onSelectChunk(parsed.chunkX, parsed.chunkZ);
+                  }
+                }}
+                placeholder="e.g. 500500 or 501-500"
+                className="flex-1 min-w-0 px-2 py-1 text-xs font-mono border border-slate-300 rounded tabular-nums"
               />
-            </div>
-            <div>
-              <label className="block text-[10px] font-mono text-slate-500 mb-0.5">Chunk Z</label>
-              <input
-                type="number"
-                value={jumpZ}
-                onChange={(e) => setJumpZ(e.target.value)}
-                className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded tabular-nums"
-              />
+              <button
+                type="button"
+                onClick={() => {
+                  const parsed = parseChunkPinCode(jumpPin);
+                  if (parsed) onSelectChunk(parsed.chunkX, parsed.chunkZ);
+                }}
+                className="px-2.5 py-1 text-[11px] font-semibold bg-blue-700 text-white rounded hover:bg-blue-800 cursor-pointer shrink-0"
+              >
+                Go
+              </button>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => onSelectChunk(Math.round(Number(jumpX) || 0), Math.round(Number(jumpZ) || 0))}
-            className="w-full px-2.5 py-1.5 text-[11px] font-semibold bg-slate-900 text-white rounded hover:bg-slate-800 cursor-pointer"
-          >
-            Select Chunk ({Math.round(Number(jumpX) || 0)}, {Math.round(Number(jumpZ) || 0)})
-          </button>
+
+          <div className="border-t border-slate-200 pt-2">
+            <p className="font-semibold text-slate-800 mb-1">Jump to Chunk (cx, cz)</p>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[10px] font-mono text-slate-500 mb-0.5">Chunk X</label>
+                <input
+                  type="number"
+                  value={jumpX}
+                  onChange={(e) => setJumpX(e.target.value)}
+                  className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-mono text-slate-500 mb-0.5">Chunk Z</label>
+                <input
+                  type="number"
+                  value={jumpZ}
+                  onChange={(e) => setJumpZ(e.target.value)}
+                  className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded tabular-nums"
+                />
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSelectChunk(Math.round(Number(jumpX) || 0), Math.round(Number(jumpZ) || 0))}
+              className="mt-2 w-full px-2.5 py-1.5 text-[11px] font-semibold bg-slate-900 text-white rounded hover:bg-slate-800 cursor-pointer"
+            >
+              Select Chunk ({Math.round(Number(jumpX) || 0)}, {Math.round(Number(jumpZ) || 0)}) · PIN {chunkToPinCode(Math.round(Number(jumpX) || 0), Math.round(Number(jumpZ) || 0))}
+            </button>
+          </div>
 
           <div className="border-t border-slate-200 pt-2 space-y-1 text-[11px] text-slate-600">
             <p className="font-medium text-slate-800">Preview Key</p>
             <p className="font-mono">· Colors: Seed + Version Biome Relief</p>
             <p className="font-mono text-emerald-700">· Green Border: Captured Chunk Photo</p>
-            <p className="font-mono text-blue-700">· Blue Box: Next Target Chunk ({chunkBounds(selectedChunkX, selectedChunkZ, chunkSpan).spanBlocks}×{chunkBounds(selectedChunkX, selectedChunkZ, chunkSpan).spanBlocks})</p>
+            <p className="font-mono text-blue-700">· Blue Box: Target PIN {chunkToPinCode(selectedChunkX, selectedChunkZ)} ({chunkBounds(selectedChunkX, selectedChunkZ, chunkSpan).spanBlocks}×{chunkBounds(selectedChunkX, selectedChunkZ, chunkSpan).spanBlocks})</p>
           </div>
         </div>
       </div>

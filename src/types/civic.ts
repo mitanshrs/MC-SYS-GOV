@@ -164,6 +164,7 @@ export interface Plot {
   stackLabel?: string; // e.g. 'Floor 3 · Unit 3B' or 'Roof Penthouse'
   buildingName?: string; // e.g. 'Emerald Heights Apartments'
   addressLine?: string; // e.g. '104 Oakridge Ave, District MC-01'
+  pinCode?: string; // Auto chunk-derived Postal PIN Code (e.g. '500500')
   minX: number;
   maxX: number;
   minY: number;
@@ -218,6 +219,7 @@ export interface MapFeature {
   storeCategory?: string;
   buildingOrComplex?: string;
   floorOrUnit?: string;
+  pinCode?: string; // Auto chunk-derived Postal PIN Code (e.g. '500500')
   merchantDocId?: string;
   status?: string;
   ownerCitizenDocId?: string;

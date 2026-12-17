@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { deriveBoxPinInfo } from './chunkPinCode';
 import { generateDocId } from './currency';
 import { MapFeature, MapFeatureKind } from '../types/civic';
 
@@ -362,18 +363,23 @@ export async function parseMcworldOrZipFile(
 
       // Extract Spawn Hub Landmark & District Boundary if spawn exists
       if (spawn) {
+        const spMinX = spawn.x - 8;
+        const spMaxX = spawn.x + 8;
+        const spMinZ = spawn.z - 8;
+        const spMaxZ = spawn.z + 8;
         features.push({
           docId: generateDocId('MAP', 'SPN'),
           kind: 'landmark',
           name: `${worldName} — World Spawn`,
           areaCode: 'SPAWN',
+          pinCode: deriveBoxPinInfo(spMinX, spMaxX, spMinZ, spMaxZ).primaryPin,
           status: 'Active Spawn',
-          minX: spawn.x - 8,
-          maxX: spawn.x + 8,
+          minX: spMinX,
+          maxX: spMaxX,
           minY: Math.max(-64, spawn.y - 4),
           maxY: Math.min(320, spawn.y + 24),
-          minZ: spawn.z - 8,
-          maxZ: spawn.z + 8,
+          minZ: spMinZ,
+          maxZ: spMaxZ,
           notes: `Imported from ${file.name} (${edition})${seed ? ` · Seed ${seed}` : ''}${gameTypeLabel ? ` · ${gameTypeLabel}` : ''}`,
           madeByMark: operatorMark,
           approvedByMark: operatorMark,
@@ -382,35 +388,45 @@ export async function parseMcworldOrZipFile(
         if (limitedOrigin && limitedOrigin.width && limitedOrigin.depth && asNum(dataNode.Generator) === 0) {
           const halfW = Math.max(16, Math.floor((limitedOrigin.width * 16) / 2));
           const halfD = Math.max(16, Math.floor((limitedOrigin.depth * 16) / 2));
+          const bMinX = limitedOrigin.x - halfW;
+          const bMaxX = limitedOrigin.x + halfW;
+          const bMinZ = limitedOrigin.z - halfD;
+          const bMaxZ = limitedOrigin.z + halfD;
           features.push({
             docId: generateDocId('MAP', 'BND'),
             kind: 'border',
             name: `${worldName} Finite World Border`,
             areaCode: 'WORLD',
+            pinCode: deriveBoxPinInfo(bMinX, bMaxX, bMinZ, bMaxZ).primaryPin,
             status: 'Finite Border',
-            minX: limitedOrigin.x - halfW,
-            maxX: limitedOrigin.x + halfW,
+            minX: bMinX,
+            maxX: bMaxX,
             minY: -64,
             maxY: 320,
-            minZ: limitedOrigin.z - halfD,
-            maxZ: limitedOrigin.z + halfD,
+            minZ: bMinZ,
+            maxZ: bMaxZ,
             notes: `${generatorLabel || 'Finite World'} from ${file.name}`,
             madeByMark: operatorMark,
             approvedByMark: operatorMark,
           });
         } else {
+          const cMinX = spawn.x - 64;
+          const cMaxX = spawn.x + 64;
+          const cMinZ = spawn.z - 64;
+          const cMaxZ = spawn.z + 64;
           features.push({
             docId: generateDocId('MAP', 'CTY'),
             kind: 'city_boundary',
             name: `${worldName} — Central Mapped Sector`,
             areaCode: 'MC-01',
+            pinCode: deriveBoxPinInfo(cMinX, cMaxX, cMinZ, cMaxZ).primaryPin,
             status: 'Spawn Sector',
-            minX: spawn.x - 64,
-            maxX: spawn.x + 64,
+            minX: cMinX,
+            maxX: cMaxX,
             minY: -64,
             maxY: 320,
-            minZ: spawn.z - 64,
-            maxZ: spawn.z + 64,
+            minZ: cMinZ,
+            maxZ: cMaxZ,
             notes: `Central 128×128 survey around World Spawn (${spawn.x}, ${spawn.y}, ${spawn.z})`,
             madeByMark: operatorMark,
             approvedByMark: operatorMark,
@@ -466,6 +482,7 @@ export async function parseMcworldOrZipFile(
       kind: populatedChunks > 0 ? 'gov_land' : 'no_info',
       name: `Region (${rx}, ${rz}) · ${populatedChunks}/1024 chunks`,
       areaCode: 'MC',
+      pinCode: deriveBoxPinInfo(minX, maxX, minZ, maxZ).primaryPin,
       status: populatedChunks > 0 ? 'Scanned Region' : 'Unexplored',
       minX,
       maxX,
@@ -513,18 +530,23 @@ export async function parseMcworldOrZipFile(
         const y2 = Number(obj.maxY ?? obj.y2 ?? y1);
         const rawKind = String(obj.kind || obj.type || 'no_info');
         const kind = (validKinds.has(rawKind) ? rawKind : 'no_info') as MapFeatureKind;
+        const bx1 = Math.min(x1, x2);
+        const bx2 = Math.max(x1, x2);
+        const bz1 = Math.min(z1, z2);
+        const bz2 = Math.max(z1, z2);
         features.push({
           docId: generateDocId('MAP', 'MCW'),
           kind,
           name: String(obj.name || obj.id || base.replace(/\.json$/i, '')).slice(0, 120),
           areaCode: typeof obj.areaCode === 'string' ? obj.areaCode : undefined,
+          pinCode: deriveBoxPinInfo(bx1, bx2, bz1, bz2).primaryPin,
           status: typeof obj.status === 'string' ? obj.status : 'Imported from MCWorld',
-          minX: Math.min(x1, x2),
-          maxX: Math.max(x1, x2),
+          minX: bx1,
+          maxX: bx2,
           minY: Math.min(y1, y2),
           maxY: Math.max(y1, y2),
-          minZ: Math.min(z1, z2),
-          maxZ: Math.max(z1, z2),
+          minZ: bz1,
+          maxZ: bz2,
           notes: `Bundled in ${entry.name} (${file.name})`,
           madeByMark: operatorMark,
           approvedByMark: operatorMark,

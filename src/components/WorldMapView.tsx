@@ -35,6 +35,13 @@ import {
 import { useCivic } from '../context/CivicContext';
 import { generateDocId } from '../lib/currency';
 import {
+  boxMatchesPinInfo,
+  chunkToPinCode,
+  coordsToPinCode,
+  deriveBoxPinInfo,
+  parseChunkPinCode,
+} from '../lib/chunkPinCode';
+import {
   chunkBounds,
   computeOverheadCameraPlan,
   deleteMapOverlay,
@@ -499,15 +506,24 @@ export function WorldMapView({
     return () => ro.disconnect();
   }, []);
 
+  const searchedPinTarget = useMemo(() => parseChunkPinCode(searchQuery), [searchQuery]);
+
   const filteredFeatures = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return mapFeatures.filter((mf) => {
       if (kindFilter !== 'ALL' && mf.kind !== kindFilter) return false;
       if (!q) return true;
+      if (searchedPinTarget && boxMatchesPinInfo(mf.minX, mf.maxX, mf.minZ, mf.maxZ, searchedPinTarget)) {
+        return true;
+      }
+      const boxPin = deriveBoxPinInfo(mf.minX, mf.maxX, mf.minZ, mf.maxZ);
       return [
         mf.name,
         mf.docId,
         mf.areaCode || '',
+        mf.pinCode || boxPin.primaryPin,
+        boxPin.primaryPin,
+        boxPin.formattedPrimaryPin,
         mf.districtName || '',
         mf.sectionName || '',
         mf.roadName || '',
@@ -523,18 +539,25 @@ export function WorldMapView({
         .toLowerCase()
         .includes(q);
     });
-  }, [mapFeatures, kindFilter, searchQuery]);
+  }, [mapFeatures, kindFilter, searchQuery, searchedPinTarget]);
 
   const filteredPlots = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return plots.filter((pl) => {
       if (kindFilter !== 'ALL' && kindFilter !== 'taken_plot') return false;
       if (!q) return true;
+      if (searchedPinTarget && boxMatchesPinInfo(pl.minX, pl.maxX, pl.minZ, pl.maxZ, searchedPinTarget)) {
+        return true;
+      }
+      const boxPin = deriveBoxPinInfo(pl.minX, pl.maxX, pl.minZ, pl.maxZ);
       return [
         pl.name,
         pl.docId,
         pl.citizenDocId,
         pl.areaCode,
+        pl.pinCode || boxPin.primaryPin,
+        boxPin.primaryPin,
+        boxPin.formattedPrimaryPin,
         pl.stackLabel || '',
         pl.buildingName || '',
         pl.addressLine || '',
@@ -543,7 +566,7 @@ export function WorldMapView({
         .toLowerCase()
         .includes(q);
     });
-  }, [plots, kindFilter, searchQuery]);
+  }, [plots, kindFilter, searchQuery, searchedPinTarget]);
 
   // Precompute vertical stacking peer map (plots overlapping same X-Z parcel at different Y levels)
   const stackedPlotPeersMap = useMemo(() => {
@@ -567,7 +590,7 @@ export function WorldMapView({
     return map;
   }, [plots]);
 
-  // Resolve Google-Maps-style address & location breadcrumb at any (X, Z) coordinate
+  // Resolve Google-Maps-style address & location breadcrumb (with automatic Chunk PIN Code) at any (X, Z)
   const resolveBreadcrumb = useCallback(
     (x: number, z: number) => {
       const hits = mapFeatures.filter((mf) => {
@@ -591,6 +614,7 @@ export function WorldMapView({
       const housing = hits.find((h) => h.kind === 'housing_area' || h.kind === 'apartment')?.name;
       const store = hits.find((h) => h.kind === 'store')?.name;
       const addr = hits.find((h) => h.kind === 'address')?.name || hits.find((h) => h.streetAddress)?.streetAddress || plotHits.find((p) => p.addressLine)?.addressLine;
+      const chunkPin = coordsToPinCode(x, z);
       return {
         area,
         district,
@@ -599,6 +623,9 @@ export function WorldMapView({
         housing,
         store,
         addr,
+        pinCode: chunkPin.pinCode,
+        chunkX: chunkPin.chunkX,
+        chunkZ: chunkPin.chunkZ,
         stackedPlotsCount: plotHits.length,
         parts: [addr, store, housing, road, section, district, area].filter(Boolean) as string[],
       };
@@ -622,6 +649,17 @@ export function WorldMapView({
     }
     return null;
   }, [hoverCoords, selected, resolveBreadcrumb]);
+
+  const editorAutoPin = useMemo(
+    () =>
+      deriveBoxPinInfo(
+        Number(fMinX) || 0,
+        Number(fMaxX) || 0,
+        Number(fMinZ) || 0,
+        Number(fMaxZ) || 0
+      ),
+    [fMinX, fMaxX, fMinZ, fMaxZ]
+  );
 
   const fitAllBounds = useCallback(() => {
     const boxes: { minX: number; maxX: number; minZ: number; maxZ: number }[] = [];
@@ -936,6 +974,8 @@ export function WorldMapView({
       const recId = existing?.id || `map_${Date.now()}`;
       const priceVal = fPriceIon.trim() ? Math.max(0, Number(fPriceIon) || 0) : undefined;
 
+      const autoPin = deriveBoxPinInfo(minX, maxX, minZ, maxZ);
+
       const payload: Record<string, unknown> = {
         docId,
         kind: fKind,
@@ -948,6 +988,7 @@ export function WorldMapView({
         storeCategory: fStoreCategory.trim().slice(0, 60) || undefined,
         buildingOrComplex: fBuildingOrComplex.trim().slice(0, 100) || undefined,
         floorOrUnit: fFloorOrUnit.trim().slice(0, 60) || undefined,
+        pinCode: autoPin.primaryPin.slice(0, 24),
         merchantDocId: fMerchantDocId.trim().slice(0, 40) || undefined,
         status: fStatus.trim().slice(0, 40) || undefined,
         ownerCitizenDocId: fOwnerCz.trim().slice(0, 40) || undefined,
@@ -1128,6 +1169,7 @@ export function WorldMapView({
           kind: populatedChunks > 0 ? 'gov_land' : 'no_info',
           name: `Region (${rx}, ${rz}) · ${populatedChunks}/1024 chunks`,
           areaCode: 'MC',
+          pinCode: deriveBoxPinInfo(minX, maxX, minZ, maxZ).primaryPin,
           status: populatedChunks > 0 ? 'Scanned Worldfile' : 'Unexplored',
           minX,
           maxX,
@@ -1173,22 +1215,27 @@ export function WorldMapView({
             const z2 = Number(obj.maxZ ?? maxObj.z ?? obj.z2 ?? z1);
             const rawKind = String(obj.kind || obj.type || 'no_info') as MapFeatureKind;
             const kind: MapFeatureKind = MAP_KIND_META[rawKind] ? rawKind : 'no_info';
+            const bx1 = Math.min(x1, x2);
+            const bx2 = Math.max(x1, x2);
+            const bz1 = Math.min(z1, z2);
+            const bz2 = Math.max(z1, z2);
             imported.push({
               docId: typeof obj.docId === 'string' ? obj.docId : generateDocId('MAP', 'IMP'),
               kind,
               name: String(obj.name || obj.id || 'Imported Zone').slice(0, 120),
               areaCode: typeof obj.areaCode === 'string' ? obj.areaCode : undefined,
+              pinCode: deriveBoxPinInfo(bx1, bx2, bz1, bz2).primaryPin,
               status: typeof obj.status === 'string' ? obj.status : 'Imported',
               ownerCitizenDocId:
                 typeof obj.ownerCitizenDocId === 'string' ? obj.ownerCitizenDocId : undefined,
               claimPriceIon:
                 typeof obj.claimPriceIon === 'number' ? Math.max(0, obj.claimPriceIon) : undefined,
-              minX: Math.min(x1, x2),
-              maxX: Math.max(x1, x2),
+              minX: bx1,
+              maxX: bx2,
               minY: Math.min(y1, y2),
               maxY: Math.max(y1, y2),
-              minZ: Math.min(z1, z2),
-              maxZ: Math.max(z1, z2),
+              minZ: bz1,
+              maxZ: bz2,
               notes: typeof obj.notes === 'string' ? obj.notes.slice(0, 320) : `Imported from ${file.name}`,
               madeByMark: opMark,
               approvedByMark: opMark,
@@ -1217,6 +1264,7 @@ export function WorldMapView({
             docId: generateDocId('MAP', 'TXT'),
             kind,
             name: label.slice(0, 120),
+            pinCode: deriveBoxPinInfo(parsedBox.minX, parsedBox.maxX, parsedBox.minZ, parsedBox.maxZ).primaryPin,
             status: 'Imported',
             ...parsedBox,
             notes: `Imported from ${file.name}`,
@@ -1427,7 +1475,7 @@ export function WorldMapView({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search stores, districts, sections, roads, addresses, apartments, plots..."
+                placeholder="Search stores, districts, roads, addresses, plots, or Chunk PIN (e.g. 500500)..."
                 className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
               />
             </div>
@@ -1617,7 +1665,7 @@ export function WorldMapView({
               <div>
                 <p className="font-semibold text-slate-900">
                   Target Region: Chunk ({selectedChunkX}, {selectedChunkZ})
-                  {chunkSpan > 1 ? ` → (${selectedChunkX + chunkSpan - 1}, ${selectedChunkZ + chunkSpan - 1})` : ''} · X[{targetChunkBounds.minX}..{targetChunkBounds.maxX}] Z[{targetChunkBounds.minZ}..{targetChunkBounds.maxZ}]
+                  {chunkSpan > 1 ? ` → (${selectedChunkX + chunkSpan - 1}, ${selectedChunkZ + chunkSpan - 1})` : ''} · Auto PIN <span className="font-mono">{chunkToPinCode(selectedChunkX, selectedChunkZ)}</span> · X[{targetChunkBounds.minX}..{targetChunkBounds.maxX}] Z[{targetChunkBounds.minZ}..{targetChunkBounds.maxZ}]
                 </p>
                 <p className="font-mono text-[11px] text-slate-700 mt-0.5 tabular-nums">
                   Seed Peak Estimate: <strong>Y={chunkNaturalInfo.naturalHighestY}</strong> (Ground Y={chunkNaturalInfo.naturalSurfaceHighestY} · {chunkNaturalInfo.peakCoord.biomeName} near X:{chunkNaturalInfo.peakCoord.x}, Z:{chunkNaturalInfo.peakCoord.z})
@@ -2070,6 +2118,15 @@ export function WorldMapView({
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-blue-50/70 border border-blue-200 rounded-lg px-3 py-2 text-xs">
+            <span className="font-medium text-blue-950">
+              Auto Chunk Postal PIN Code (derived from X/Z coordinates):
+            </span>
+            <span className="font-mono font-semibold text-blue-900 tabular-nums">
+              {editorAutoPin.pinRangeLabel} · Center Chunk ({editorAutoPin.centerChunkX}, {editorAutoPin.centerChunkZ})
+            </span>
+          </div>
+
           <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 text-xs">
             {[
               { label: 'Min X', val: fMinX, set: setFMinX },
@@ -2157,15 +2214,68 @@ export function WorldMapView({
         </form>
       )}
 
-      {/* Live Location Breadcrumb Strip (Google Maps Reverse Geocoding at Cursor or Selection) */}
-      {activeBreadcrumb && activeBreadcrumb.parts.length > 0 && (
+      {/* PIN Code Lookup Action Strip when searching a Chunk PIN */}
+      {searchedPinTarget && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 bg-blue-50 border border-blue-200 rounded-lg text-xs">
+          <div className="font-mono text-blue-950 tabular-nums">
+            <strong>PIN {searchedPinTarget.pinCode}</strong> · Chunk ({searchedPinTarget.chunkX}, {searchedPinTarget.chunkZ}) · Blocks X[{searchedPinTarget.minX}..{searchedPinTarget.maxX}] Z[{searchedPinTarget.minZ}..{searchedPinTarget.maxZ}]
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                focusBox(
+                  searchedPinTarget.minX,
+                  searchedPinTarget.maxX,
+                  searchedPinTarget.minZ,
+                  searchedPinTarget.maxZ
+                );
+                setShowChunkGrid(true);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap"
+            >
+              <Navigation className="w-3 h-3" />
+              <span>Locate on Map</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedChunkX(searchedPinTarget.chunkX);
+                setSelectedChunkZ(searchedPinTarget.chunkZ);
+                setShowUploadPanel('screenshot');
+                focusBox(
+                  searchedPinTarget.minX,
+                  searchedPinTarget.maxX,
+                  searchedPinTarget.minZ,
+                  searchedPinTarget.maxZ
+                );
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-900 bg-white border border-blue-300 hover:bg-blue-100 rounded-md cursor-pointer whitespace-nowrap"
+            >
+              <Camera className="w-3 h-3" />
+              <span>Target Chunk Photo</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Live Location Breadcrumb Strip (Google Maps Reverse Geocoding + Auto Chunk PIN at Cursor or Selection) */}
+      {activeBreadcrumb && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs">
           <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
             <MapPin className="w-3.5 h-3.5 text-rose-600 shrink-0" />
             <span className="font-semibold text-slate-900">
               {hoverCoords ? `At (${hoverCoords.x}, ${hoverCoords.z}):` : 'Location:'}
             </span>
-            <span>{activeBreadcrumb.parts.join(' · ')}</span>
+            <span className="font-mono font-semibold text-blue-800 tabular-nums">
+              PIN {activeBreadcrumb.pinCode}
+            </span>
+            {activeBreadcrumb.parts.length > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{activeBreadcrumb.parts.join(' · ')}</span>
+              </>
+            )}
           </div>
           {activeBreadcrumb.stackedPlotsCount > 0 && (
             <span className="font-mono text-[11px] font-semibold text-amber-800">
@@ -2183,7 +2293,7 @@ export function WorldMapView({
             <div className="flex flex-wrap items-center gap-2.5 font-mono text-slate-700 tabular-nums">
               <span className="font-semibold text-slate-900">
                 {hoverCoords
-                  ? `X ${hoverCoords.x}, Z ${hoverCoords.z} · Chunk (${cursorChunk?.chunkX ?? 0}, ${cursorChunk?.chunkZ ?? 0})`
+                  ? `X ${hoverCoords.x}, Z ${hoverCoords.z} · Chunk (${cursorChunk?.chunkX ?? 0}, ${cursorChunk?.chunkZ ?? 0}) · PIN ${chunkToPinCode(cursorChunk?.chunkX ?? 0, cursorChunk?.chunkZ ?? 0)}`
                   : 'Drag to pan · Scroll to zoom'}
               </span>
               <span className="text-slate-400">·</span>
@@ -2283,7 +2393,7 @@ export function WorldMapView({
                   );
                 })}
 
-              {/* 16x16 Minecraft Chunk Grid Lines */}
+              {/* 16x16 Minecraft Chunk Grid Lines + Auto Chunk PIN Labels */}
               {showChunkGrid && (
                 <g>
                   {chunkLinesX.map((cxWorld) => (
@@ -2308,6 +2418,55 @@ export function WorldMapView({
                       strokeWidth={0.9 / zoom}
                     />
                   ))}
+                  {zoom >= 2.2 &&
+                    chunkLinesX.length <= 26 &&
+                    chunkLinesZ.length <= 20 &&
+                    chunkLinesX.slice(0, -1).map((cxWorld) =>
+                      chunkLinesZ.slice(0, -1).map((czWorld) => {
+                        const cx = Math.floor(cxWorld / 16);
+                        const cz = Math.floor(czWorld / 16);
+                        return (
+                          <text
+                            key={`pinlbl_${cx}_${cz}`}
+                            x={cxWorld + 1.5}
+                            y={czWorld + 9 / zoom}
+                            fontSize={8.5 / zoom}
+                            fontFamily="monospace"
+                            fontWeight={600}
+                            fill="rgba(49, 46, 129, 0.72)"
+                            pointerEvents="none"
+                          >
+                            {chunkToPinCode(cx, cz)}
+                          </text>
+                        );
+                      })
+                    )}
+                </g>
+              )}
+
+              {/* Highlight searched Chunk PIN Code box */}
+              {searchedPinTarget && (
+                <g pointerEvents="none">
+                  <rect
+                    x={searchedPinTarget.minX}
+                    y={searchedPinTarget.minZ}
+                    width={16}
+                    height={16}
+                    fill="rgba(37, 99, 235, 0.14)"
+                    stroke="#2563eb"
+                    strokeWidth={2.5 / zoom}
+                  />
+                  <text
+                    x={searchedPinTarget.centerX}
+                    y={searchedPinTarget.minZ - 3.5 / zoom}
+                    textAnchor="middle"
+                    fontSize={10 / zoom}
+                    fontWeight={700}
+                    fill="#1d4ed8"
+                    fontFamily="monospace"
+                  >
+                    PIN {searchedPinTarget.pinCode}
+                  </text>
                 </g>
               )}
 
@@ -2333,7 +2492,7 @@ export function WorldMapView({
                     fill="#1e3a8a"
                     fontFamily="monospace"
                   >
-                    Target Chunk ({selectedChunkX}, {selectedChunkZ})
+                    Target Chunk ({selectedChunkX}, {selectedChunkZ}) · PIN {chunkToPinCode(selectedChunkX, selectedChunkZ)}
                   </text>
                 </g>
               )}
@@ -2589,9 +2748,19 @@ export function WorldMapView({
                       <h3 className="text-sm font-bold text-slate-900 mt-1.5">
                         {selected.item.name}
                       </h3>
-                      <p className="text-[11px] font-mono text-slate-500">
+                      <p className="text-[11px] font-mono text-slate-500 tabular-nums">
                         {selected.item.docId}
-                        {selected.item.areaCode ? ` · ${selected.item.areaCode}` : ''}
+                        {selected.item.areaCode ? ` · ${selected.item.areaCode}` : ''} ·{' '}
+                        <span className="text-blue-800 font-semibold">
+                          PIN{' '}
+                          {selected.item.pinCode ||
+                            deriveBoxPinInfo(
+                              selected.item.minX,
+                              selected.item.maxX,
+                              selected.item.minZ,
+                              selected.item.maxZ
+                            ).primaryPin}
+                        </span>
                       </p>
                     </div>
                     <button
@@ -2621,6 +2790,14 @@ export function WorldMapView({
                           .join(' · ')}
                       </p>
                     )}
+                    <p className="text-blue-900">
+                      {deriveBoxPinInfo(
+                        selected.item.minX,
+                        selected.item.maxX,
+                        selected.item.minZ,
+                        selected.item.maxZ
+                      ).pinRangeLabel}
+                    </p>
                     {selected.item.storeCategory && (
                       <p className="font-sans text-rose-800 font-semibold">
                         Store Category: {selected.item.storeCategory}
@@ -2740,9 +2917,19 @@ export function WorldMapView({
                       <h3 className="text-sm font-bold text-slate-900 mt-1.5">
                         {selected.item.name}
                       </h3>
-                      <p className="text-[11px] font-mono text-slate-500">
+                      <p className="text-[11px] font-mono text-slate-500 tabular-nums">
                         {selected.item.docId} · Owner {selected.item.citizenDocId} ·{' '}
-                        {selected.item.areaCode}
+                        {selected.item.areaCode} ·{' '}
+                        <span className="text-blue-800 font-semibold">
+                          PIN{' '}
+                          {selected.item.pinCode ||
+                            deriveBoxPinInfo(
+                              selected.item.minX,
+                              selected.item.maxX,
+                              selected.item.minZ,
+                              selected.item.maxZ
+                            ).primaryPin}
+                        </span>
                       </p>
                       {(selected.item.buildingName || selected.item.stackLabel || selected.item.addressLine) && (
                         <p className="text-[11px] text-slate-700 mt-0.5">
@@ -2983,7 +3170,7 @@ export function WorldMapView({
                           </p>
                         )}
                         <p className="text-[10px] font-mono text-slate-500 tabular-nums mt-0.5">
-                          ({mf.minX},{mf.minY},{mf.minZ}) → ({mf.maxX},{mf.maxY},{mf.maxZ})
+                          PIN {mf.pinCode || deriveBoxPinInfo(mf.minX, mf.maxX, mf.minZ, mf.maxZ).primaryPin} · ({mf.minX},{mf.minY},{mf.minZ}) → ({mf.maxX},{mf.maxY},{mf.maxZ})
                         </p>
                       </div>
                       <span
@@ -3071,7 +3258,7 @@ export function WorldMapView({
                           </p>
                         )}
                         <p className="text-[10px] font-mono text-slate-500 tabular-nums mt-0.5">
-                          ({pl.minX},{pl.minY}–{pl.maxY},{pl.minZ}) · Owner {pl.citizenDocId}
+                          PIN {pl.pinCode || deriveBoxPinInfo(pl.minX, pl.maxX, pl.minZ, pl.maxZ).primaryPin} · ({pl.minX},{pl.minY}–{pl.maxY},{pl.minZ}) · Owner {pl.citizenDocId}
                         </p>
                       </div>
                       <span className="px-1.5 py-0.5 text-[10px] font-medium rounded border bg-amber-50 text-amber-900 border-amber-300 shrink-0">

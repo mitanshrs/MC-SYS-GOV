@@ -181,7 +181,7 @@ service cloud.firestore {
     function isValidPlot(data) {
       return data.keys().hasAll(['docId', 'citizenDocId', 'areaCode', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'docId', 'citizenDocId', 'areaCode', 'name', 'stackLabel', 'buildingName', 'addressLine',
+          'docId', 'citizenDocId', 'areaCode', 'name', 'stackLabel', 'buildingName', 'addressLine', 'pinCode',
           'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon',
           'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
         ])
@@ -192,6 +192,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'stackLabel', 80)
         && isValidOptionalString(data, 'buildingName', 100)
         && isValidOptionalString(data, 'addressLine', 140)
+        && isValidOptionalString(data, 'pinCode', 24)
         && data.minX is number && data.maxX is number
         && data.minY is number && data.maxY is number
         && data.minZ is number && data.maxZ is number
@@ -209,7 +210,7 @@ service cloud.firestore {
       return data.keys().hasAll(['docId', 'kind', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'docId', 'kind', 'name', 'areaCode', 'districtName', 'sectionName', 'roadName',
-          'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'merchantDocId',
+          'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId',
           'status', 'ownerCitizenDocId', 'claimPriceIon',
           'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
           'points', 'notes', 'colorHint', 'madeByMark', 'approvedByMark',
@@ -231,6 +232,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'storeCategory', 60)
         && isValidOptionalString(data, 'buildingOrComplex', 100)
         && isValidOptionalString(data, 'floorOrUnit', 60)
+        && isValidOptionalString(data, 'pinCode', 24)
         && isValidOptionalString(data, 'merchantDocId', 40)
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'ownerCitizenDocId', 40)
@@ -1015,7 +1017,7 @@ service cloud.firestore {
           && incoming().docId == existing().docId
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['citizenDocId', 'areaCode', 'name', 'stackLabel', 'buildingName', 'addressLine', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['citizenDocId', 'areaCode', 'name', 'stackLabel', 'buildingName', 'addressLine', 'pinCode', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(plotId) && (isRegistryMember(registryId) || isAdmin());
       }
@@ -1180,7 +1182,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'kind', 'name', 'areaCode', 'districtName', 'sectionName', 'roadName',
-            'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'merchantDocId',
+            'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId',
             'status', 'ownerCitizenDocId', 'claimPriceIon',
             'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
             'points', 'notes', 'colorHint', 'approvedByMark', 'createdAt', 'updatedAt'

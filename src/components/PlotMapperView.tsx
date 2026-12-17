@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Building2, Grid3X3, KeyRound, Layers, MapPin, Plus, Trash2 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
+import {
+  boxMatchesPinInfo,
+  deriveBoxPinInfo,
+  parseChunkPinCode,
+} from '../lib/chunkPinCode';
 import { generateDocId, ionToEmr } from '../lib/currency';
 import {
   executeFlexibleDebit,
@@ -87,14 +92,22 @@ export function PlotMapperView({
   const filteredPlots = useMemo(() => {
     const q = plotFind.trim().toLowerCase();
     if (!q) return visiblePlots;
+    const parsedPin = parseChunkPinCode(q);
     return visiblePlots.filter((p) => {
+      if (parsedPin && boxMatchesPinInfo(p.minX, p.maxX, p.minZ, p.maxZ, parsedPin)) {
+        return true;
+      }
       const owner = citizens.find((c) => c.docId === p.citizenDocId);
+      const autoPin = deriveBoxPinInfo(p.minX, p.maxX, p.minZ, p.maxZ);
       return [
         p.docId,
         p.name,
         p.stackLabel || '',
         p.buildingName || '',
         p.addressLine || '',
+        p.pinCode || autoPin.primaryPin,
+        autoPin.primaryPin,
+        autoPin.formattedPrimaryPin,
         p.areaCode,
         p.citizenDocId,
         owner?.username || '',
@@ -297,6 +310,10 @@ export function PlotMapperView({
   }, [plots, selectedY, selectedPlot]);
 
   const targetPlotCz = citizens.find((c) => c.docId === (scopedCitizenDocId || newCitizenDocId)) || null;
+  const candidatePlotPin = useMemo(
+    () => deriveBoxPinInfo(minX, maxX, minZ, maxZ),
+    [minX, maxX, minZ, maxZ]
+  );
   const estBlockCount =
     (Math.abs(maxX - minX) + 1) *
     (Math.abs(maxYLevel - minYLevel) + 1) *
@@ -435,6 +452,8 @@ export function PlotMapperView({
         ? operatorSession!.officialMark
         : 'Pending Gov Worker';
 
+      const autoPlotPin = deriveBoxPinInfo(x1, x2, z1, z2).primaryPin.slice(0, 24);
+
       await upsertDoc(
         'plots',
         id,
@@ -446,6 +465,7 @@ export function PlotMapperView({
           stackLabel: newStackLabel.trim() || undefined,
           buildingName: newBuildingName.trim() || undefined,
           addressLine: newAddressLine.trim() || undefined,
+          pinCode: autoPlotPin,
           minX: x1,
           maxX: x2,
           minY: y1,
@@ -568,18 +588,23 @@ export function PlotMapperView({
       { x: singleX, y: singleY, z: singleZ, rateIon: Math.max(0, singleRate) },
     ];
     const totalIon = nextBlocks.reduce((s, b) => s + b.rateIon, 0);
+    const nextMinX = Math.min(selectedPlot.minX, singleX);
+    const nextMaxX = Math.max(selectedPlot.maxX, singleX);
+    const nextMinZ = Math.min(selectedPlot.minZ, singleZ);
+    const nextMaxZ = Math.max(selectedPlot.maxZ, singleZ);
     await upsertDoc(
       'plots',
       selectedPlot.id,
       {
         blocks: nextBlocks,
         totalIon,
-        minX: Math.min(selectedPlot.minX, singleX),
-        maxX: Math.max(selectedPlot.maxX, singleX),
+        pinCode: deriveBoxPinInfo(nextMinX, nextMaxX, nextMinZ, nextMaxZ).primaryPin.slice(0, 24),
+        minX: nextMinX,
+        maxX: nextMaxX,
         minY: Math.min(selectedPlot.minY, singleY),
         maxY: Math.max(selectedPlot.maxY, singleY),
-        minZ: Math.min(selectedPlot.minZ, singleZ),
-        maxZ: Math.max(selectedPlot.maxZ, singleZ),
+        minZ: nextMinZ,
+        maxZ: nextMaxZ,
       },
       false
     );
@@ -719,6 +744,15 @@ export function PlotMapperView({
               required
             />
           )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-blue-50/70 border border-blue-200 rounded-lg px-3 py-2 text-xs">
+            <span className="font-medium text-blue-950">
+              Auto Chunk Postal PIN Code (updates live from X/Z):
+            </span>
+            <span className="font-mono font-semibold text-blue-900 tabular-nums">
+              {candidatePlotPin.pinRangeLabel} · Chunk ({candidatePlotPin.centerChunkX}, {candidatePlotPin.centerChunkZ})
+            </span>
+          </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-7 gap-3">
             <div>
@@ -960,7 +994,7 @@ export function PlotMapperView({
           <FindBar
             value={plotFind}
             onChange={setPlotFind}
-            placeholder="Find plots by PL ID, name, area, owner CZ, or coord..."
+            placeholder="Find plots by PL ID, name, PIN (e.g. 500500), area, owner CZ, or coord..."
             matchCount={filteredPlots.length}
             totalCount={visiblePlots.length}
             compact
@@ -1003,8 +1037,8 @@ export function PlotMapperView({
                           {[p.buildingName, p.stackLabel, p.addressLine].filter(Boolean).join(' · ')}
                         </p>
                       )}
-                      <p className="text-xs text-slate-500 font-mono mt-0.5">
-                        {p.areaCode} · Owner {p.citizenDocId} · {p.blocks.length} blocks
+                      <p className="text-xs text-slate-500 font-mono mt-0.5 tabular-nums">
+                        {p.areaCode} · PIN {p.pinCode || deriveBoxPinInfo(p.minX, p.maxX, p.minZ, p.maxZ).primaryPin} · Owner {p.citizenDocId} · {p.blocks.length} blocks
                       </p>
                     </div>
                     <DualCurrencyDisplay ion={p.totalIon} emrPerIon={emrPerIon} />
@@ -1029,9 +1063,20 @@ export function PlotMapperView({
             <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-500">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-500 tabular-nums">
                     <MapPin className="w-3.5 h-3.5 text-blue-700" />
-                    <span>{selectedPlot.docId} · {selectedPlot.areaCode}</span>
+                    <span>
+                      {selectedPlot.docId} · {selectedPlot.areaCode} · PIN{' '}
+                      <strong className="text-blue-800">
+                        {selectedPlot.pinCode ||
+                          deriveBoxPinInfo(
+                            selectedPlot.minX,
+                            selectedPlot.maxX,
+                            selectedPlot.minZ,
+                            selectedPlot.maxZ
+                          ).primaryPin}
+                      </strong>
+                    </span>
                     {stackedPeers.length > 1 && (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-semibold">
                         <Layers className="w-3 h-3" />
