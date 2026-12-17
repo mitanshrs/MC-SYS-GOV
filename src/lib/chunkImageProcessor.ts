@@ -116,7 +116,7 @@ export function computeTargetCropFraction(
     return 1;
   }
   const ratio = safeSpan / visibleVerticalBlocks;
-  return Math.max(0.15, Math.min(1, ratio));
+  return Math.max(0.02, Math.min(1, ratio));
 }
 
 function clampNum(val: number, min: number, max: number): number {

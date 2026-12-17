@@ -57,6 +57,9 @@ import {
 import {
   chunkBounds,
   computeOverheadCameraPlan,
+  computeRegionHeightAllowance,
+  DEFAULT_CAMERA_YAW_DEG,
+  DEFAULT_FIXED_CAMERA_Y,
   deleteMapOverlay,
   loadLocalWorldSeedConfig,
   loadMapOverlays,
@@ -570,7 +573,9 @@ export function WorldMapView({
   const [selectedChunkZ, setSelectedChunkZ] = useState<number>(0);
   const [chunkSpan, setChunkSpan] = useState<number>(2); // 1x1, 2x2, 4x4, 8x8 chunks
   const [useNaturalPeak, setUseNaturalPeak] = useState<boolean>(true);
-  const [customTallestY, setCustomTallestY] = useState<string>('96');
+  const [customTallestY, setCustomTallestY] = useState<string>('73');
+  const [fixedCameraY, setFixedCameraY] = useState<number>(DEFAULT_FIXED_CAMERA_Y);
+  const [useFixedCameraHeight, setUseFixedCameraHeight] = useState<boolean>(true);
   const [shotLabel, setShotLabel] = useState('');
   const [shotFov, setShotFov] = useState('30');
   const [shotBusy, setShotBusy] = useState(false);
@@ -964,9 +969,14 @@ export function WorldMapView({
     [selectedChunkX, selectedChunkZ, chunkSpan, selectedChunkRenderCtx]
   );
 
+  const regionHeightAllowance = useMemo(
+    () => computeRegionHeightAllowance(chunkNaturalInfo.naturalSurfaceHighestY),
+    [chunkNaturalInfo.naturalSurfaceHighestY]
+  );
+
   const effectiveTallestY = useNaturalPeak
-    ? chunkNaturalInfo.naturalHighestY
-    : Math.round(Number(customTallestY) || chunkNaturalInfo.naturalHighestY);
+    ? regionHeightAllowance.referencePlaneY
+    : Math.round(Number(customTallestY) || regionHeightAllowance.referencePlaneY);
 
   const cameraPlan = useMemo(
     () =>
@@ -976,9 +986,19 @@ export function WorldMapView({
         targetChunkBounds.minZ,
         targetChunkBounds.maxZ,
         effectiveTallestY,
-        Number(shotFov) || 30
+        Number(shotFov) || 30,
+        {
+          fixedCameraY: useFixedCameraHeight ? fixedCameraY : null,
+          yawDeg: DEFAULT_CAMERA_YAW_DEG,
+        }
       ),
-    [targetChunkBounds, effectiveTallestY, shotFov]
+    [
+      targetChunkBounds,
+      effectiveTallestY,
+      shotFov,
+      useFixedCameraHeight,
+      fixedCameraY,
+    ]
   );
 
   const handleToggleNonRenderChunk = (cx: number, cz: number) => {
@@ -2515,8 +2535,30 @@ export function WorldMapView({
                     value={shotLabel}
                     onChange={(e) => setShotLabel(e.target.value)}
                     placeholder={`Chunk (${selectedChunkX}, ${selectedChunkZ})`}
-                    className="w-40 px-2 py-1 text-xs bg-white border border-slate-300 rounded-md"
+                    className="w-36 px-2 py-1 text-xs bg-white border border-slate-300 rounded-md"
                   />
+                </label>
+                <label className="text-[11px] font-medium text-slate-700 flex items-center gap-1.5">
+                  <span>Fixed Y:</span>
+                  <select
+                    value={useFixedCameraHeight ? String(fixedCameraY) : 'auto'}
+                    onChange={(e) => {
+                      if (e.target.value === 'auto') {
+                        setUseFixedCameraHeight(false);
+                      } else {
+                        setUseFixedCameraHeight(true);
+                        setFixedCameraY(Number(e.target.value) || DEFAULT_FIXED_CAMERA_Y);
+                      }
+                    }}
+                    className="px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                  >
+                    <option value="300">Y=300 (Low Fixed)</option>
+                    <option value="340">Y=340</option>
+                    <option value="360">Y=360</option>
+                    <option value="384">Y=384 (Recommended)</option>
+                    <option value="400">Y=400 (High Fixed)</option>
+                    <option value="auto">Auto per Chunk</option>
+                  </select>
                 </label>
                 <label className="text-[11px] font-medium text-slate-700 flex items-center gap-1.5">
                   <span>FOV:</span>
@@ -2541,20 +2583,22 @@ export function WorldMapView({
                     const checked = e.target.checked;
                     setUseNaturalPeak(checked);
                     if (!checked) {
-                      setCustomTallestY(String(chunkNaturalInfo.naturalHighestY));
+                      setCustomTallestY(String(regionHeightAllowance.referencePlaneY));
                     }
                   }}
                   className="rounded border-slate-400"
                 />
                 <span>
-                  Highest point matches natural seed terrain (Auto Y={chunkNaturalInfo.naturalHighestY} — no edit needed)
+                  {regionHeightAllowance.isTallRegion
+                    ? `Tall Region (Ground Y=${chunkNaturalInfo.naturalSurfaceHighestY} > 100 · Max Build Y=${regionHeightAllowance.maxBuildingY} [+100 above ground]) · Align Plane Y=${regionHeightAllowance.referencePlaneY}`
+                    : `Base Level Zone (≤ 100 · Max Build Y=73) · Align Plane Y=73`}
                 </span>
               </label>
 
               {!useNaturalPeak && (
                 <div className="flex items-center gap-2">
                   <label className="text-[11px] font-medium text-slate-700">
-                    Custom Tallest Build Y:
+                    Custom Align Plane Y:
                   </label>
                   <input
                     type="number"
@@ -2571,7 +2615,7 @@ export function WorldMapView({
             <div className="bg-slate-900 text-white rounded-lg p-3.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-blue-300">
-                  Exact Chunk Height &amp; Teleport Point
+                  Fixed Camera Point · Yaw 180° (North-Up Alignment)
                 </span>
                 <button
                   type="button"
@@ -2589,17 +2633,17 @@ export function WorldMapView({
                 {cameraPlan.tpCommand}
               </p>
               <p className="text-[11px] text-slate-300 font-mono tabular-nums">
-                Add <strong>+{cameraPlan.heightToAdd} blocks</strong> above {useNaturalPeak ? 'natural peak' : 'custom build'} Y={cameraPlan.tallestY} → Stand at <strong>Y={cameraPlan.recommendedCameraY}</strong> · {cameraPlan.spanX}×{cameraPlan.spanZ} blocks
+                {cameraPlan.isFixedHeight ? `Fixed Y=${cameraPlan.recommendedCameraY}` : `Auto Y=${cameraPlan.recommendedCameraY}`} · <strong>{cameraPlan.heightToAdd} blocks</strong> above align plane Y={cameraPlan.tallestY} (Max Build Y={regionHeightAllowance.maxBuildingY}) · {cameraPlan.spanX}×{cameraPlan.spanZ} blocks
               </p>
             </div>
 
             <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-1.5">
-              <p className="font-semibold text-slate-900">Required Minecraft Screenshot Settings</p>
+              <p className="font-semibold text-slate-900">Required Minecraft Screenshot Settings (Exact Alignment)</p>
               <ul className="text-[11px] text-slate-700 space-y-1 font-mono">
-                <li>1. Video Settings → FOV: <strong>{cameraPlan.fovDeg}°</strong> (eliminates edge perspective)</li>
-                <li>2. Render Distance: <strong>≥ {cameraPlan.suggestedRenderDistanceChunks} chunks</strong> (zero fog cutoff)</li>
-                <li>3. Press <strong>F1</strong> to hide Hotbar / Hand before F2 screenshot</li>
-                <li>4. Pitch <strong>90.0° straight down</strong>, Yaw <strong>0°</strong> (auto-set by /tp)</li>
+                <li>1. Yaw <strong>180°</strong> (faces North -Z = Top, East +X = Right) · Pitch <strong>90.0° straight down</strong></li>
+                <li>2. Fixed Altitude: <strong>Y={cameraPlan.recommendedCameraY}</strong> (consistent seams across every chunk)</li>
+                <li>3. Video Settings → FOV: <strong>{cameraPlan.fovDeg}°</strong> · Turn <strong>OFF</strong> &quot;FOV Altered by Gameplay&quot; &amp; Clouds</li>
+                <li>4. Render Distance: <strong>≥ {cameraPlan.suggestedRenderDistanceChunks} chunks</strong> · Press <strong>F1</strong> before capture</li>
               </ul>
             </div>
           </div>

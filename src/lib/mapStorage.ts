@@ -26,6 +26,9 @@ export interface MapOverlayImage {
   croppedFrom?: string;
 }
 
+export const DEFAULT_FIXED_CAMERA_Y = 384;
+export const DEFAULT_CAMERA_YAW_DEG = 180;
+
 export interface OverheadCameraPlan {
   minX: number;
   maxX: number;
@@ -38,10 +41,32 @@ export interface OverheadCameraPlan {
   maxSpan: number;
   tallestY: number;
   fovDeg: number;
+  yawDeg: number;
+  isFixedHeight: boolean;
   heightToAdd: number;
   recommendedCameraY: number;
   suggestedRenderDistanceChunks: number;
   tpCommand: string;
+}
+
+export function computeRegionHeightAllowance(naturalGroundY: number): {
+  isTallRegion: boolean;
+  referencePlaneY: number;
+  maxBuildingY: number;
+} {
+  const ground = Math.round(Number(naturalGroundY) || 64);
+  if (ground > 100) {
+    return {
+      isTallRegion: true,
+      referencePlaneY: ground,
+      maxBuildingY: ground + 100,
+    };
+  }
+  return {
+    isTallRegion: false,
+    referencePlaneY: 73,
+    maxBuildingY: 73,
+  };
 }
 
 export interface WorldSeedConfigLocal {
@@ -162,7 +187,11 @@ export function computeOverheadCameraPlan(
   rawMinZ: number,
   rawMaxZ: number,
   tallestY: number,
-  fovDeg = 30
+  fovDeg = 30,
+  options?: {
+    fixedCameraY?: number | null;
+    yawDeg?: number;
+  }
 ): OverheadCameraPlan {
   const minX = Math.min(rawMinX, rawMaxX);
   const maxX = Math.max(rawMinX, rawMaxX);
@@ -175,14 +204,29 @@ export function computeOverheadCameraPlan(
 
   const clampedFov = Math.min(110, Math.max(30, Number(fovDeg) || 30));
   const halfFovRad = ((clampedFov / 2) * Math.PI) / 180;
-  // Add +14 blocks headroom so edges & tall facades stay inside the crop frame
-  const rawDistance = maxSpan / 2 / Math.tan(halfFovRad);
-  const heightToAdd = Math.max(16, Math.ceil(rawDistance + 14));
-  const safeTallest = Math.round(Number(tallestY) || 64);
-  const recommendedCameraY = safeTallest + heightToAdd;
+  const safeTallest = Math.round(Number(tallestY) || 73);
+
+  const useFixed = options?.fixedCameraY !== null;
+  const rawFixed =
+    typeof options?.fixedCameraY === 'number' && Number.isFinite(options.fixedCameraY)
+      ? Math.round(options.fixedCameraY)
+      : DEFAULT_FIXED_CAMERA_Y;
+
+  const autoDistance = maxSpan / 2 / Math.tan(halfFovRad);
+  const autoHeightToAdd = Math.max(16, Math.ceil(autoDistance + 14));
+
+  const recommendedCameraY = useFixed
+    ? Math.max(safeTallest + 16, rawFixed)
+    : safeTallest + autoHeightToAdd;
+  const heightToAdd = Math.max(16, recommendedCameraY - safeTallest);
+  const yawDeg =
+    typeof options?.yawDeg === 'number' && Number.isFinite(options.yawDeg)
+      ? Math.round(options.yawDeg)
+      : DEFAULT_CAMERA_YAW_DEG;
+
   const centerX = Math.round(((minX + maxX + 1) / 2) * 10) / 10;
   const centerZ = Math.round(((minZ + maxZ + 1) / 2) * 10) / 10;
-  const suggestedRenderDistanceChunks = Math.max(8, Math.ceil(maxSpan / 32) + 4);
+  const suggestedRenderDistanceChunks = Math.max(12, Math.ceil((heightToAdd * Math.tan(halfFovRad)) / 16) + 4);
 
   return {
     minX,
@@ -196,10 +240,12 @@ export function computeOverheadCameraPlan(
     maxSpan,
     tallestY: safeTallest,
     fovDeg: clampedFov,
+    yawDeg,
+    isFixedHeight: useFixed,
     heightToAdd,
     recommendedCameraY,
     suggestedRenderDistanceChunks,
-    tpCommand: `/tp @s ${centerX} ${recommendedCameraY} ${centerZ} 0 90`,
+    tpCommand: `/tp @s ${centerX} ${recommendedCameraY} ${centerZ} ${yawDeg} 90`,
   };
 }
 
