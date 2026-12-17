@@ -160,12 +160,21 @@ export interface PlotBlock {
   rateIon: number;
 }
 
+export type PlotType = 'general' | 'house' | 'apt_building' | 'shop' | 'port';
+export type PlotAddressCategory = 'house' | 'shop' | 'apartment' | 'office' | 'land';
+
 export interface Plot {
   id: string;
   docId: string; // PL-xxxx
   citizenDocId: string;
   areaCode: string;
   name: string;
+  plotType?: PlotType;
+  addressCategory?: PlotAddressCategory;
+  districtName?: string;
+  sectionName?: string;
+  roadName?: string;
+  streetAddress?: string;
   stackLabel?: string; // e.g. 'Floor 3 · Unit 3B' or 'Roof Penthouse'
   buildingName?: string; // e.g. 'Emerald Heights Apartments'
   addressLine?: string; // e.g. '104 Oakridge Ave, District MC-01'
@@ -190,6 +199,8 @@ export type MapFeatureKind =
   | 'district'
   | 'section'
   | 'store'
+  | 'agent_shop'
+  | 'gov_office'
   | 'housing_area'
   | 'apartment'
   | 'address'
@@ -197,6 +208,8 @@ export type MapFeatureKind =
   | 'non_render'
   | 'under_render'
   | 'ready_to_claim_plot'
+  | 'ready_house_plot'
+  | 'ready_apt_building_plot'
   | 'claimable_port'
   | 'taken_plot'
   | 'gov_land'
@@ -228,6 +241,7 @@ export interface MapFeature {
   floorOrUnit?: string;
   pinCode?: string; // Auto chunk-derived Postal PIN Code (e.g. '500500')
   merchantDocId?: string;
+  staffDocId?: string;
   status?: string;
   ownerCitizenDocId?: string;
   claimPriceIon?: number;

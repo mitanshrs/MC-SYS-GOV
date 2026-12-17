@@ -191,7 +191,9 @@ service cloud.firestore {
     function isValidPlot(data) {
       return data.keys().hasAll(['docId', 'citizenDocId', 'areaCode', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'docId', 'citizenDocId', 'areaCode', 'name', 'stackLabel', 'buildingName', 'addressLine', 'pinCode',
+          'docId', 'citizenDocId', 'areaCode', 'name',
+          'plotType', 'addressCategory', 'districtName', 'sectionName', 'roadName', 'streetAddress',
+          'stackLabel', 'buildingName', 'addressLine', 'pinCode',
           'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon',
           'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
         ])
@@ -199,6 +201,12 @@ service cloud.firestore {
         && data.citizenDocId is string && data.citizenDocId.size() >= 3 && data.citizenDocId.size() <= 40
         && data.areaCode is string && data.areaCode.size() >= 1 && data.areaCode.size() <= 40
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('plotType' in data) || (data.plotType is string && data.plotType in ['general', 'house', 'apt_building', 'shop', 'port']))
+        && (!('addressCategory' in data) || (data.addressCategory is string && data.addressCategory in ['house', 'shop', 'apartment', 'office', 'land']))
+        && isValidOptionalString(data, 'districtName', 80)
+        && isValidOptionalString(data, 'sectionName', 80)
+        && isValidOptionalString(data, 'roadName', 100)
+        && isValidOptionalString(data, 'streetAddress', 140)
         && isValidOptionalString(data, 'stackLabel', 80)
         && isValidOptionalString(data, 'buildingName', 100)
         && isValidOptionalString(data, 'addressLine', 140)
@@ -220,7 +228,7 @@ service cloud.firestore {
       return data.keys().hasAll(['docId', 'kind', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'docId', 'kind', 'name', 'areaCode', 'districtName', 'sectionName', 'roadName',
-          'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId',
+          'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId', 'staffDocId',
           'status', 'ownerCitizenDocId', 'claimPriceIon',
           'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
           'points', 'notes', 'colorHint', 'madeByMark', 'approvedByMark',
@@ -228,8 +236,10 @@ service cloud.firestore {
         ])
         && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
         && data.kind in [
-          'highway', 'road', 'district', 'section', 'store', 'housing_area', 'apartment', 'address',
-          'no_info', 'non_render', 'under_render', 'ready_to_claim_plot', 'claimable_port',
+          'highway', 'road', 'district', 'section', 'store', 'agent_shop', 'gov_office',
+          'housing_area', 'apartment', 'address',
+          'no_info', 'non_render', 'under_render',
+          'ready_to_claim_plot', 'ready_house_plot', 'ready_apt_building_plot', 'claimable_port',
           'taken_plot', 'gov_land', 'private_land', 'border', 'checkpoint',
           'city_boundary', 'landmark', 'building'
         ]
@@ -244,6 +254,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'floorOrUnit', 60)
         && isValidOptionalString(data, 'pinCode', 24)
         && isValidOptionalString(data, 'merchantDocId', 40)
+        && isValidOptionalString(data, 'staffDocId', 40)
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'ownerCitizenDocId', 40)
         && isValidOptionalNonNegNumber(data, 'claimPriceIon')
@@ -1032,7 +1043,13 @@ service cloud.firestore {
           && incoming().docId == existing().docId
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['citizenDocId', 'areaCode', 'name', 'stackLabel', 'buildingName', 'addressLine', 'pinCode', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'citizenDocId', 'areaCode', 'name',
+            'plotType', 'addressCategory', 'districtName', 'sectionName', 'roadName', 'streetAddress',
+            'stackLabel', 'buildingName', 'addressLine', 'pinCode',
+            'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon',
+            'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
+          ])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(plotId) && (isRegistryMember(registryId) || isAdmin());
       }
@@ -1197,7 +1214,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'kind', 'name', 'areaCode', 'districtName', 'sectionName', 'roadName',
-            'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId',
+            'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId', 'staffDocId',
             'status', 'ownerCitizenDocId', 'claimPriceIon',
             'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
             'points', 'notes', 'colorHint', 'approvedByMark', 'createdAt', 'updatedAt'

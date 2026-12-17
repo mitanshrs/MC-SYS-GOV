@@ -3,6 +3,7 @@ import {
   Anchor,
   ArrowLeftRight,
   Ban,
+  Briefcase,
   Building2,
   Camera,
   Check,
@@ -88,7 +89,7 @@ import {
   resolveChunkRenderContext,
   toggleChunkInNonRenderList,
 } from '../lib/terrainRenderState';
-import { MapFeature, MapFeatureKind, MapPoint3D, Plot } from '../types/civic';
+import { MapFeature, MapFeatureKind, MapPoint3D, Plot, PlotAddressCategory, PlotType } from '../types/civic';
 import { McworldParseResult, parseMcworldOrZipFile } from '../lib/mcworldParser';
 import {
   BorderOffsetAxis,
@@ -103,10 +104,55 @@ import { ChunkSelectorPreview } from './ChunkSelectorPreview';
 
 type EditorMenuGroup = 'road' | 'plot' | 'store' | 'housing' | 'zone';
 
+type KindFilterOption =
+  | MapFeatureKind
+  | 'ALL'
+  | 'GROUP_STORES'
+  | 'GROUP_PLOTS'
+  | 'GROUP_ROADS'
+  | 'GROUP_DISTRICTS'
+  | 'GROUP_HOUSING';
+
+function matchesKindFilter(kind: MapFeatureKind, filter: KindFilterOption): boolean {
+  if (filter === 'ALL') return true;
+  if (filter === 'GROUP_STORES') {
+    return kind === 'store' || kind === 'agent_shop' || kind === 'gov_office';
+  }
+  if (filter === 'GROUP_PLOTS') {
+    return (
+      kind === 'ready_to_claim_plot' ||
+      kind === 'ready_house_plot' ||
+      kind === 'ready_apt_building_plot' ||
+      kind === 'claimable_port' ||
+      kind === 'taken_plot' ||
+      kind === 'gov_land' ||
+      kind === 'private_land'
+    );
+  }
+  if (filter === 'GROUP_ROADS') {
+    return kind === 'road' || kind === 'highway';
+  }
+  if (filter === 'GROUP_DISTRICTS') {
+    return kind === 'district' || kind === 'section' || kind === 'city_boundary';
+  }
+  if (filter === 'GROUP_HOUSING') {
+    return (
+      kind === 'housing_area' ||
+      kind === 'apartment' ||
+      kind === 'address' ||
+      kind === 'ready_house_plot' ||
+      kind === 'ready_apt_building_plot'
+    );
+  }
+  return kind === filter;
+}
+
 function kindToMenuGroup(kind: MapFeatureKind): EditorMenuGroup {
   if (kind === 'highway' || kind === 'road') return 'road';
   if (
     kind === 'ready_to_claim_plot' ||
+    kind === 'ready_house_plot' ||
+    kind === 'ready_apt_building_plot' ||
     kind === 'claimable_port' ||
     kind === 'taken_plot' ||
     kind === 'gov_land' ||
@@ -114,7 +160,7 @@ function kindToMenuGroup(kind: MapFeatureKind): EditorMenuGroup {
   ) {
     return 'plot';
   }
-  if (kind === 'store') return 'store';
+  if (kind === 'store' || kind === 'agent_shop' || kind === 'gov_office') return 'store';
   if (kind === 'housing_area' || kind === 'apartment' || kind === 'address') {
     return 'housing';
   }
@@ -161,6 +207,24 @@ export const MAP_KIND_META: Record<MapFeatureKind, KindMeta> = {
     stroke: '#e11d48',
     text: '#9f1239',
     badgeClass: 'bg-rose-50 text-rose-800 border-rose-200',
+  },
+  agent_shop: {
+    kind: 'agent_shop',
+    label: 'Agent Shop (Official Broker)',
+    shortLabel: 'Agent Shop',
+    fill: 'rgba(147, 51, 234, 0.18)',
+    stroke: '#7e22ce',
+    text: '#581c87',
+    badgeClass: 'bg-purple-50 text-purple-900 border-purple-300',
+  },
+  gov_office: {
+    kind: 'gov_office',
+    label: 'Government Office / Building',
+    shortLabel: 'Gov Office',
+    fill: 'rgba(37, 99, 235, 0.22)',
+    stroke: '#1d4ed8',
+    text: '#1e3a8a',
+    badgeClass: 'bg-blue-50 text-blue-900 border-blue-300',
   },
   housing_area: {
     kind: 'housing_area',
@@ -225,6 +289,24 @@ export const MAP_KIND_META: Record<MapFeatureKind, KindMeta> = {
     stroke: '#059669',
     text: '#065f46',
     badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-300',
+  },
+  ready_house_plot: {
+    kind: 'ready_house_plot',
+    label: 'Ready-to-Claim House Plot',
+    shortLabel: 'Ready House',
+    fill: 'rgba(34, 197, 94, 0.22)',
+    stroke: '#15803d',
+    text: '#14532d',
+    badgeClass: 'bg-green-50 text-green-900 border-green-300',
+  },
+  ready_apt_building_plot: {
+    kind: 'ready_apt_building_plot',
+    label: 'Ready-to-Claim Apt / Building Plot',
+    shortLabel: 'Ready Apt/Bldg',
+    fill: 'rgba(249, 115, 22, 0.20)',
+    stroke: '#ea580c',
+    text: '#7c2d12',
+    badgeClass: 'bg-orange-50 text-orange-900 border-orange-300',
   },
   claimable_port: {
     kind: 'claimable_port',
@@ -335,9 +417,16 @@ function kindIcon(kind: MapFeatureKind) {
   switch (kind) {
     case 'store':
       return Store;
+    case 'agent_shop':
+      return Briefcase;
+    case 'gov_office':
+      return Landmark;
     case 'housing_area':
     case 'apartment':
+    case 'ready_house_plot':
       return Home;
+    case 'ready_apt_building_plot':
+      return Building2;
     case 'address':
       return MapPin;
     case 'highway':
@@ -408,8 +497,15 @@ export interface MapClaimSeed {
   minZ: number;
   maxZ: number;
   defaultRateIon?: number;
+  plotType?: PlotType;
+  addressCategory?: PlotAddressCategory;
+  districtName?: string;
+  sectionName?: string;
+  roadName?: string;
+  streetAddress?: string;
   addressLine?: string;
   buildingName?: string;
+  stackLabel?: string;
 }
 
 export interface WorldMapViewProps {
@@ -437,6 +533,8 @@ export function WorldMapView({
     territories,
     highways,
     merchants,
+    shops,
+    buildings,
     activeCitizen,
     upsertDoc,
     removeDoc,
@@ -520,7 +618,7 @@ export function WorldMapView({
   const [selected, setSelected] = useState<SelectedItem>(null);
   const [mcworldPreviewMeta, setMcworldPreviewMeta] = useState<McworldParseResult | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [kindFilter, setKindFilter] = useState<MapFeatureKind | 'ALL'>('ALL');
+  const [kindFilter, setKindFilter] = useState<KindFilterOption>('ALL');
   const [directoryTab, setDirectoryTab] = useState<DirectoryTab>('all');
   const [showSeedBaseLayer, setShowSeedBaseLayer] = useState(true);
   const [showFeaturesLayer, setShowFeaturesLayer] = useState(true);
@@ -559,6 +657,8 @@ export function WorldMapView({
   const [fBuildingOrComplex, setFBuildingOrComplex] = useState('');
   const [fFloorOrUnit, setFFloorOrUnit] = useState('');
   const [fMerchantDocId, setFMerchantDocId] = useState('');
+  const [fStaffDocId, setFStaffDocId] = useState('');
+  const [fPlotIncludeAddress, setFPlotIncludeAddress] = useState(false);
   const [fStatus, setFStatus] = useState('Mapped');
   const [fOwnerCz, setFOwnerCz] = useState('');
   const [fPriceIon, setFPriceIon] = useState('');
@@ -750,7 +850,7 @@ export function WorldMapView({
   const filteredFeatures = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return mapFeatures.filter((mf) => {
-      if (kindFilter !== 'ALL' && mf.kind !== kindFilter) return false;
+      if (!matchesKindFilter(mf.kind, kindFilter)) return false;
       if (!q) return true;
       if (searchedPinTarget && boxMatchesPinInfo(mf.minX, mf.maxX, mf.minZ, mf.maxZ, searchedPinTarget)) {
         return true;
@@ -771,6 +871,7 @@ export function WorldMapView({
         mf.buildingOrComplex || '',
         mf.floorOrUnit || '',
         mf.merchantDocId || '',
+        mf.staffDocId || '',
         mf.ownerCitizenDocId || '',
         mf.notes || '',
       ]
@@ -783,7 +884,9 @@ export function WorldMapView({
   const filteredPlots = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return plots.filter((pl) => {
-      if (kindFilter !== 'ALL' && kindFilter !== 'taken_plot') return false;
+      if (kindFilter !== 'ALL' && kindFilter !== 'taken_plot' && kindFilter !== 'GROUP_PLOTS') {
+        return false;
+      }
       if (!q) return true;
       if (searchedPinTarget && boxMatchesPinInfo(pl.minX, pl.maxX, pl.minZ, pl.maxZ, searchedPinTarget)) {
         return true;
@@ -794,6 +897,12 @@ export function WorldMapView({
         pl.docId,
         pl.citizenDocId,
         pl.areaCode,
+        pl.plotType || '',
+        pl.addressCategory || '',
+        pl.districtName || '',
+        pl.sectionName || '',
+        pl.roadName || '',
+        pl.streetAddress || '',
         pl.pinCode || boxPin.primaryPin,
         boxPin.primaryPin,
         boxPin.formattedPrimaryPin,
@@ -846,13 +955,31 @@ export function WorldMapView({
         const maxZ = Math.max(pl.minZ, pl.maxZ);
         return x >= minX && x <= maxX && z >= minZ && z <= maxZ;
       });
-      const area = hits.find((h) => h.kind === 'city_boundary')?.name || hits.find((h) => h.areaCode)?.areaCode;
-      const district = hits.find((h) => h.kind === 'district')?.name || hits.find((h) => h.districtName)?.districtName;
-      const section = hits.find((h) => h.kind === 'section')?.name || hits.find((h) => h.sectionName)?.sectionName;
-      const road = hits.find((h) => h.kind === 'road' || h.kind === 'highway')?.name || hits.find((h) => h.roadName)?.roadName;
+      const area =
+        hits.find((h) => h.kind === 'city_boundary')?.name ||
+        hits.find((h) => h.areaCode)?.areaCode ||
+        plotHits[0]?.areaCode;
+      const district =
+        hits.find((h) => h.kind === 'district')?.name ||
+        hits.find((h) => h.districtName)?.districtName ||
+        plotHits.find((p) => p.districtName)?.districtName;
+      const section =
+        hits.find((h) => h.kind === 'section')?.name ||
+        hits.find((h) => h.sectionName)?.sectionName ||
+        plotHits.find((p) => p.sectionName)?.sectionName;
+      const road =
+        hits.find((h) => h.kind === 'road' || h.kind === 'highway')?.name ||
+        hits.find((h) => h.roadName)?.roadName ||
+        plotHits.find((p) => p.roadName)?.roadName;
       const housing = hits.find((h) => h.kind === 'housing_area' || h.kind === 'apartment')?.name;
-      const store = hits.find((h) => h.kind === 'store')?.name;
-      const addr = hits.find((h) => h.kind === 'address')?.name || hits.find((h) => h.streetAddress)?.streetAddress || plotHits.find((p) => p.addressLine)?.addressLine;
+      const store = hits.find(
+        (h) => h.kind === 'store' || h.kind === 'agent_shop' || h.kind === 'gov_office'
+      )?.name;
+      const addr =
+        hits.find((h) => h.kind === 'address')?.name ||
+        hits.find((h) => h.streetAddress)?.streetAddress ||
+        plotHits.find((p) => p.streetAddress || p.addressLine)?.streetAddress ||
+        plotHits.find((p) => p.addressLine)?.addressLine;
       const chunkPin = coordsToPinCode(x, z);
       return {
         area,
@@ -1168,6 +1295,7 @@ export function WorldMapView({
       areaCode?: string;
       storeCategory?: string;
       merchantDocId?: string;
+      staffDocId?: string;
       ownerCz?: string;
     }
   ) => {
@@ -1184,10 +1312,17 @@ export function WorldMapView({
     setFBuildingOrComplex('');
     setFFloorOrUnit('');
     setFMerchantDocId(prefill?.merchantDocId || '');
+    setFStaffDocId(prefill?.staffDocId || '');
+    setFPlotIncludeAddress(false);
     setFStatus(
-      presetKind === 'ready_to_claim_plot' || presetKind === 'claimable_port'
+      presetKind === 'ready_to_claim_plot' ||
+        presetKind === 'ready_house_plot' ||
+        presetKind === 'ready_apt_building_plot' ||
+        presetKind === 'claimable_port'
         ? 'Claimable'
-        : presetKind === 'store'
+        : presetKind === 'store' ||
+          presetKind === 'agent_shop' ||
+          presetKind === 'gov_office'
         ? 'Open Now'
         : 'Mapped'
     );
@@ -1200,7 +1335,12 @@ export function WorldMapView({
         ? 40
         : presetKind === 'section' || presetKind === 'housing_area'
         ? 20
-        : presetKind === 'store' || presetKind === 'address'
+        : presetKind === 'ready_house_plot' || presetKind === 'ready_apt_building_plot'
+        ? 4
+        : presetKind === 'store' ||
+          presetKind === 'agent_shop' ||
+          presetKind === 'gov_office' ||
+          presetKind === 'address'
         ? 3
         : 8;
     setFMinX(String(cx - radius));
@@ -1233,6 +1373,18 @@ export function WorldMapView({
     setFBuildingOrComplex(mf.buildingOrComplex || '');
     setFFloorOrUnit(mf.floorOrUnit || '');
     setFMerchantDocId(mf.merchantDocId || '');
+    setFStaffDocId(mf.staffDocId || '');
+    setFPlotIncludeAddress(
+      Boolean(
+        mf.districtName ||
+          mf.sectionName ||
+          mf.roadName ||
+          mf.streetAddress ||
+          mf.buildingOrComplex ||
+          mf.floorOrUnit ||
+          mf.storeCategory
+      )
+    );
     setFStatus(mf.status || 'Mapped');
     setFOwnerCz(mf.ownerCitizenDocId || '');
     setFPriceIon(mf.claimPriceIon !== undefined ? String(mf.claimPriceIon) : '');
@@ -1386,7 +1538,10 @@ export function WorldMapView({
     }
 
     if (mapToolMode === 'pick_pin') {
-      const defaultR = fKind === 'store' ? Number(storeRadius) || 3 : 1;
+      const defaultR =
+        fKind === 'store' || fKind === 'agent_shop' || fKind === 'gov_office'
+          ? Number(storeRadius) || 3
+          : 1;
       const r = Math.max(0, Math.round(defaultR));
       setFMinX(String(x - r));
       setFMaxX(String(x + r));
@@ -1451,7 +1606,14 @@ export function WorldMapView({
         ? (ownedMerchantDocIds.has(fMerchantDocId)
             ? fMerchantDocId
             : existing?.merchantDocId || ownedMerchants[0]?.docId || undefined)
-        : fMerchantDocId.trim().slice(0, 40) || undefined;
+        : resolvedKind === 'store'
+        ? fMerchantDocId.trim().slice(0, 40) || undefined
+        : undefined;
+      const resolvedStaffDocId =
+        canEdit && (resolvedKind === 'agent_shop' || resolvedKind === 'gov_office')
+          ? fStaffDocId.trim().slice(0, 40) || undefined
+          : undefined;
+      const includeAddressFields = !(canEdit && editorMenuGroup === 'plot' && !fPlotIncludeAddress);
 
       const autoPin = deriveBoxPinInfo(minX, maxX, minZ, maxZ);
 
@@ -1460,15 +1622,16 @@ export function WorldMapView({
         kind: resolvedKind,
         name: fName.trim().slice(0, 120),
         areaCode: fAreaCode.trim().slice(0, 40) || undefined,
-        districtName: fDistrictName.trim().slice(0, 80) || undefined,
-        sectionName: fSectionName.trim().slice(0, 80) || undefined,
-        roadName: fRoadName.trim().slice(0, 100) || undefined,
-        streetAddress: fStreetAddress.trim().slice(0, 140) || undefined,
-        storeCategory: fStoreCategory.trim().slice(0, 60) || undefined,
-        buildingOrComplex: fBuildingOrComplex.trim().slice(0, 100) || undefined,
-        floorOrUnit: fFloorOrUnit.trim().slice(0, 60) || undefined,
+        districtName: includeAddressFields ? fDistrictName.trim().slice(0, 80) || undefined : undefined,
+        sectionName: includeAddressFields ? fSectionName.trim().slice(0, 80) || undefined : undefined,
+        roadName: includeAddressFields ? fRoadName.trim().slice(0, 100) || undefined : undefined,
+        streetAddress: includeAddressFields ? fStreetAddress.trim().slice(0, 140) || undefined : undefined,
+        storeCategory: includeAddressFields ? fStoreCategory.trim().slice(0, 60) || undefined : undefined,
+        buildingOrComplex: includeAddressFields ? fBuildingOrComplex.trim().slice(0, 100) || undefined : undefined,
+        floorOrUnit: includeAddressFields ? fFloorOrUnit.trim().slice(0, 60) || undefined : undefined,
         pinCode: autoPin.primaryPin.slice(0, 24),
         merchantDocId: resolvedMerchantDocId,
+        staffDocId: resolvedStaffDocId,
         status: fStatus.trim().slice(0, 40) || undefined,
         ownerCitizenDocId: resolvedOwnerCz,
         claimPriceIon: canEdit ? priceVal : existing?.claimPriceIon,
@@ -2328,7 +2491,7 @@ export function WorldMapView({
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-rose-900 bg-rose-50 border border-rose-200 rounded-lg hover:bg-rose-100 cursor-pointer whitespace-nowrap"
                   >
                     <Store className="w-3.5 h-3.5" />
-                    <span>+ Store</span>
+                    <span>+ Shop / Office</span>
                   </button>
                   <button
                     type="button"
@@ -2379,21 +2542,30 @@ export function WorldMapView({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search stores, districts, roads, addresses, plots, or Chunk PIN (e.g. 500500)..."
+                  placeholder="Search stores, agent shops, gov offices, roads, addresses, plots, or PIN..."
                   className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
                 />
               </div>
               <select
                 value={kindFilter}
-                onChange={(e) => setKindFilter(e.target.value as MapFeatureKind | 'ALL')}
+                onChange={(e) => setKindFilter(e.target.value as KindFilterOption)}
                 className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
               >
                 <option value="ALL">All Map Types ({mapFeatures.length + plots.length})</option>
-                {Object.values(MAP_KIND_META).map((m) => (
-                  <option key={m.kind} value={m.kind}>
-                    {m.label}
-                  </option>
-                ))}
+                <optgroup label="Category Groups">
+                  <option value="GROUP_STORES">Shops, Agent Shops &amp; Gov Offices</option>
+                  <option value="GROUP_PLOTS">All Plots &amp; Claimable Lots</option>
+                  <option value="GROUP_HOUSING">Housing, Apts &amp; House Plots</option>
+                  <option value="GROUP_ROADS">Roads &amp; Highways</option>
+                  <option value="GROUP_DISTRICTS">Districts &amp; Sections</option>
+                </optgroup>
+                <optgroup label="Specific Types">
+                  {Object.values(MAP_KIND_META).map((m) => (
+                    <option key={m.kind} value={m.kind}>
+                      {m.label}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
               {seedViewDisabledForEveryone ? (
                 <span className="px-2.5 py-1.5 rounded-lg border font-medium bg-emerald-50 text-emerald-900 border-emerald-300 whitespace-nowrap">
@@ -3705,7 +3877,7 @@ export function WorldMapView({
                 [
                   { group: 'road', label: 'Roads / Highway', defaultKind: 'highway', icon: Route },
                   { group: 'plot', label: 'Plots / Land', defaultKind: 'ready_to_claim_plot', icon: Layers },
-                  { group: 'store', label: 'Stores / Shops', defaultKind: 'store', icon: Store },
+                  { group: 'store', label: 'Shops & Offices', defaultKind: 'store', icon: Store },
                   { group: 'housing', label: 'Housing / Apts', defaultKind: 'housing_area', icon: Home },
                   { group: 'zone', label: 'Districts / Borders', defaultKind: 'district', icon: MapPin },
                 ] as const
@@ -3938,10 +4110,24 @@ export function WorldMapView({
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">Plot / Land Type</label>
                   <select
                     value={fKind}
-                    onChange={(e) => setFKind(e.target.value as MapFeatureKind)}
+                    onChange={(e) => {
+                      const nextKind = e.target.value as MapFeatureKind;
+                      setFKind(nextKind);
+                      if (
+                        (nextKind === 'ready_to_claim_plot' ||
+                          nextKind === 'ready_house_plot' ||
+                          nextKind === 'ready_apt_building_plot' ||
+                          nextKind === 'claimable_port') &&
+                        (!fStatus || fStatus === 'Mapped')
+                      ) {
+                        setFStatus('Claimable');
+                      }
+                    }}
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   >
-                    <option value="ready_to_claim_plot">Ready to Claim Plot</option>
+                    <option value="ready_to_claim_plot">Ready to Claim Plot (General)</option>
+                    <option value="ready_house_plot">Ready to Claim House Plot</option>
+                    <option value="ready_apt_building_plot">Ready to Claim Apt / Building Plot</option>
                     <option value="claimable_port">Claimable Port / Dock</option>
                     <option value="taken_plot">Taken Plot</option>
                     <option value="gov_land">Gov Land</option>
@@ -3955,7 +4141,7 @@ export function WorldMapView({
                     required
                     value={fName}
                     onChange={(e) => setFName(e.target.value)}
-                    placeholder="e.g. Lot A-12 or South Harbor Dock"
+                    placeholder="e.g. Lot A-12, Villa Plot 4, or Tower B Lot"
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   />
                 </div>
@@ -3980,6 +4166,99 @@ export function WorldMapView({
                     className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
                   />
                 </div>
+              </div>
+
+              {/* Optional Full Address System for Plots (House / Shop / Apt) */}
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5 text-xs">
+                <label className="inline-flex items-center gap-2 font-semibold text-slate-800 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={fPlotIncludeAddress}
+                    onChange={(e) => setFPlotIncludeAddress(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-700"
+                  />
+                  <span>Full Address System (House / Shop / Apt) — Optional</span>
+                </label>
+                {fPlotIncludeAddress && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1 border-t border-slate-200">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Address Category</label>
+                      <select
+                        value={fStoreCategory}
+                        onChange={(e) => setFStoreCategory(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                      >
+                        <option value="">General Plot</option>
+                        <option value="House">House / Residence</option>
+                        <option value="Shop">Shop / Retail Lot</option>
+                        <option value="Apartment">Apartment / Multi-Unit</option>
+                        <option value="Gov Office">Gov Office / Public</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Street Address / Door #</label>
+                      <input
+                        type="text"
+                        value={fStreetAddress}
+                        onChange={(e) => setFStreetAddress(e.target.value)}
+                        placeholder="e.g. 24 Maple Lane"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Road / Street Name</label>
+                      <input
+                        type="text"
+                        value={fRoadName}
+                        onChange={(e) => setFRoadName(e.target.value)}
+                        placeholder="Maple Lane"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Building / Complex (Optional)</label>
+                      <input
+                        type="text"
+                        value={fBuildingOrComplex}
+                        onChange={(e) => setFBuildingOrComplex(e.target.value)}
+                        placeholder="Horizon Residences"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Floor / Unit / Stack</label>
+                      <input
+                        type="text"
+                        value={fFloorOrUnit}
+                        onChange={(e) => setFFloorOrUnit(e.target.value)}
+                        placeholder="Ground Lot / Unit 2A"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">Section</label>
+                        <input
+                          type="text"
+                          value={fSectionName}
+                          onChange={(e) => setFSectionName(e.target.value)}
+                          placeholder="Sec A"
+                          className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">District</label>
+                        <input
+                          type="text"
+                          value={fDistrictName}
+                          onChange={(e) => setFDistrictName(e.target.value)}
+                          placeholder="West End"
+                          className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3 flex flex-wrap items-end justify-between gap-3 text-xs">
@@ -4048,28 +4327,67 @@ export function WorldMapView({
             </div>
           )}
 
-          {/* 3. STORES & SHOPS MENU (also used for Shop Owners when !canEdit) */}
+          {/* 3. STORES, AGENT SHOPS & GOV OFFICES MENU (also used for Shop Owners when !canEdit) */}
           {(editorMenuGroup === 'store' || !canEdit) && (
             <div className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                {canEdit && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Place Type *</label>
+                    <select
+                      value={
+                        fKind === 'agent_shop' || fKind === 'gov_office' ? fKind : 'store'
+                      }
+                      onChange={(e) => {
+                        const k = e.target.value as MapFeatureKind;
+                        setFKind(k);
+                        if (k !== 'store') setFMerchantDocId('');
+                        if (k === 'store') setFStaffDocId('');
+                      }}
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                    >
+                      <option value="store">Retail Store / Merchant Shop</option>
+                      <option value="agent_shop">Agent Shop (Gov Agent SH-)</option>
+                      <option value="gov_office">Government Office / Building (GO-)</option>
+                    </select>
+                  </div>
+                )}
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Store / Shop Name *</label>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    {fKind === 'agent_shop' && canEdit
+                      ? 'Agent Shop Name *'
+                      : fKind === 'gov_office' && canEdit
+                      ? 'Gov Office Name *'
+                      : 'Store / Shop Name *'}
+                  </label>
                   <input
                     type="text"
                     required
                     value={fName}
                     onChange={(e) => setFName(e.target.value)}
-                    placeholder="e.g. Apex Tools & Armor"
+                    placeholder={
+                      fKind === 'gov_office' && canEdit
+                        ? 'e.g. Central Registry D3'
+                        : fKind === 'agent_shop' && canEdit
+                        ? 'e.g. Apex Transit & Doc Counter'
+                        : 'e.g. Apex Tools & Armor'
+                    }
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Store Category</label>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Category / Service</label>
                   <input
                     type="text"
                     value={fStoreCategory}
                     onChange={(e) => setFStoreCategory(e.target.value)}
-                    placeholder="e.g. Food, Armor, Bank"
+                    placeholder={
+                      fKind === 'gov_office' && canEdit
+                        ? 'e.g. Docs, Tax, Customs'
+                        : fKind === 'agent_shop' && canEdit
+                        ? 'e.g. Passes, Permits, Cash Desk'
+                        : 'e.g. Food, Armor, Bank'
+                    }
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   />
                 </div>
@@ -4083,21 +4401,74 @@ export function WorldMapView({
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   />
                 </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Linked Merchant (MR- ID)</label>
-                  <select
-                    value={fMerchantDocId}
-                    onChange={(e) => setFMerchantDocId(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-                  >
-                    {canEdit && <option value="">None / Unlinked</option>}
-                    {(canEdit ? merchants : ownedMerchants).map((mr) => (
-                      <option key={mr.id} value={mr.docId}>
-                        {mr.docId} — {mr.businessName || 'Merchant'}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                {canEdit && fKind === 'agent_shop' ? (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Linked Agent Shop (SH- ID)</label>
+                    <select
+                      value={fStaffDocId}
+                      onChange={(e) => {
+                        const docId = e.target.value;
+                        setFStaffDocId(docId);
+                        const match = shops.find((s) => s.docId === docId);
+                        if (match) {
+                          if (!fName.trim()) setFName(match.name);
+                          if (!fAreaCode.trim()) setFAreaCode(match.areaCode);
+                          if (!fOwnerCz.trim() && match.ownerCitizenDocId) setFOwnerCz(match.ownerCitizenDocId);
+                          if (!fStoreCategory.trim()) setFStoreCategory('Agent Shop');
+                        }
+                      }}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                    >
+                      <option value="">None / Unlinked</option>
+                      {shops.map((sh) => (
+                        <option key={sh.id} value={sh.docId}>
+                          {sh.docId} — {sh.name} ({sh.areaCode})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : canEdit && fKind === 'gov_office' ? (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Linked Gov Office (GO- ID)</label>
+                    <select
+                      value={fStaffDocId}
+                      onChange={(e) => {
+                        const docId = e.target.value;
+                        setFStaffDocId(docId);
+                        const match = buildings.find((b) => b.docId === docId);
+                        if (match) {
+                          if (!fName.trim()) setFName(match.name);
+                          if (!fAreaCode.trim()) setFAreaCode(match.areaCode);
+                          if (!fStoreCategory.trim()) setFStoreCategory('Government Office');
+                        }
+                      }}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                    >
+                      <option value="">None / Unlinked</option>
+                      {buildings.map((go) => (
+                        <option key={go.id} value={go.docId}>
+                          {go.docId} — {go.name} ({go.areaCode})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Linked Merchant (MR- ID)</label>
+                    <select
+                      value={fMerchantDocId}
+                      onChange={(e) => setFMerchantDocId(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                    >
+                      {canEdit && <option value="">None / Unlinked</option>}
+                      {(canEdit ? merchants : ownedMerchants).map((mr) => (
+                        <option key={mr.id} value={mr.docId}>
+                          {mr.docId} — {mr.businessName || 'Merchant'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">Street Address</label>
                   <input
@@ -4119,24 +4490,42 @@ export function WorldMapView({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Floor / Unit # (Optional)</label>
-                  <input
-                    type="text"
-                    value={fFloorOrUnit}
-                    onChange={(e) => setFFloorOrUnit(e.target.value)}
-                    placeholder="Floor 1 · Suite B"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                  />
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Building / Floor / Unit</label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      type="text"
+                      value={fBuildingOrComplex}
+                      onChange={(e) => setFBuildingOrComplex(e.target.value)}
+                      placeholder="Complex"
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                    />
+                    <input
+                      type="text"
+                      value={fFloorOrUnit}
+                      onChange={(e) => setFFloorOrUnit(e.target.value)}
+                      placeholder="Suite B"
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                    />
+                  </div>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">District</label>
-                  <input
-                    type="text"
-                    value={fDistrictName}
-                    onChange={(e) => setFDistrictName(e.target.value)}
-                    placeholder="North Market"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                  />
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Section &amp; District</label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      type="text"
+                      value={fSectionName}
+                      onChange={(e) => setFSectionName(e.target.value)}
+                      placeholder="Sec 1"
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                    />
+                    <input
+                      type="text"
+                      value={fDistrictName}
+                      onChange={(e) => setFDistrictName(e.target.value)}
+                      placeholder="North Market"
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -4148,7 +4537,9 @@ export function WorldMapView({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-md cursor-pointer"
                   >
                     <MapPin className="w-3.5 h-3.5" />
-                    <span>Click Store Location on Map</span>
+                    <span>
+                      {canEdit ? 'Click Shop / Office Location on Map' : 'Click Store Location on Map'}
+                    </span>
                   </button>
                   <span className="text-[11px] font-mono text-rose-900">
                     Box X[{fMinX}..{fMaxX}] Z[{fMinZ}..{fMaxZ}]
@@ -4812,11 +5203,11 @@ export function WorldMapView({
                     {(
                       [
                         { id: 'ALL', label: 'All' },
-                        { id: 'store', label: 'Stores' },
-                        { id: 'district', label: 'Districts' },
-                        { id: 'road', label: 'Roads' },
-                        { id: 'housing_area', label: 'Housing' },
-                        { id: 'taken_plot', label: 'Plots' },
+                        { id: 'GROUP_STORES', label: 'Shops & Offices' },
+                        { id: 'GROUP_DISTRICTS', label: 'Districts' },
+                        { id: 'GROUP_ROADS', label: 'Roads' },
+                        { id: 'GROUP_HOUSING', label: 'Housing' },
+                        { id: 'GROUP_PLOTS', label: 'Plots' },
                       ] as const
                     ).map((cat) => {
                       const active = kindFilter === cat.id;
@@ -5399,7 +5790,12 @@ export function WorldMapView({
                   const hasPolyline = Boolean(mf.points && mf.points.length >= 2);
                   const isGeographicLabel =
                     mf.kind === 'district' || mf.kind === 'city_boundary' || mf.kind === 'section';
-                  const isPinMarker = mf.kind === 'store' || mf.kind === 'address' || mf.kind === 'checkpoint';
+                  const isPinMarker =
+                    mf.kind === 'store' ||
+                    mf.kind === 'agent_shop' ||
+                    mf.kind === 'gov_office' ||
+                    mf.kind === 'address' ||
+                    mf.kind === 'checkpoint';
                   const displayName =
                     mf.kind === 'road' && mf.roadName
                       ? mf.roadName
@@ -5590,9 +5986,13 @@ export function WorldMapView({
                     'highway',
                     'road',
                     'store',
+                    'agent_shop',
+                    'gov_office',
                     'housing_area',
                     'apartment',
                     'ready_to_claim_plot',
+                    'ready_house_plot',
+                    'ready_apt_building_plot',
                     'taken_plot',
                     'gov_land',
                     'no_info',
@@ -5688,10 +6088,17 @@ export function WorldMapView({
                         selected.item.maxZ
                       ).pinRangeLabel}
                     </p>
-                    {selected.item.storeCategory && (
+                    {(selected.item.storeCategory ||
+                      selected.item.merchantDocId ||
+                      selected.item.staffDocId) && (
                       <p className="font-sans text-rose-800 font-semibold">
-                        Store Category: {selected.item.storeCategory}
-                        {selected.item.merchantDocId ? ` · Merchant ${selected.item.merchantDocId}` : ''}
+                        {[
+                          selected.item.storeCategory && `Category: ${selected.item.storeCategory}`,
+                          selected.item.merchantDocId && `Merchant ${selected.item.merchantDocId}`,
+                          selected.item.staffDocId && `Registry ${selected.item.staffDocId}`,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </p>
                     )}
                     <p>
@@ -5742,6 +6149,8 @@ export function WorldMapView({
                     </button>
                     {onClaimAreaFromMap &&
                       (selected.item.kind === 'ready_to_claim_plot' ||
+                        selected.item.kind === 'ready_house_plot' ||
+                        selected.item.kind === 'ready_apt_building_plot' ||
                         selected.item.kind === 'claimable_port' ||
                         selected.item.kind === 'apartment' ||
                         selected.item.kind === 'housing_area' ||
@@ -5749,24 +6158,58 @@ export function WorldMapView({
                         <button
                           type="button"
                           onClick={() => {
-                            const spanX = Math.max(1, Math.abs(selected.item.maxX - selected.item.minX) + 1);
-                            const spanZ = Math.max(1, Math.abs(selected.item.maxZ - selected.item.minZ) + 1);
+                            const item = selected.item;
+                            const spanX = Math.max(1, Math.abs(item.maxX - item.minX) + 1);
+                            const spanZ = Math.max(1, Math.abs(item.maxZ - item.minZ) + 1);
                             const estRate =
-                              selected.item.claimPriceIon !== undefined
-                                ? Math.max(1, Math.round(selected.item.claimPriceIon / (spanX * spanZ)))
+                              item.claimPriceIon !== undefined
+                                ? Math.max(1, Math.round(item.claimPriceIon / (spanX * spanZ)))
                                 : undefined;
+                            const inferredPlotType: PlotType =
+                              item.kind === 'ready_house_plot' || item.storeCategory === 'House'
+                                ? 'house'
+                                : item.kind === 'ready_apt_building_plot' ||
+                                  item.kind === 'apartment' ||
+                                  item.storeCategory === 'Apartment'
+                                ? 'apt_building'
+                                : item.kind === 'claimable_port'
+                                ? 'port'
+                                : item.storeCategory === 'Shop'
+                                ? 'shop'
+                                : 'general';
+                            const inferredAddrCategory: PlotAddressCategory =
+                              inferredPlotType === 'house'
+                                ? 'house'
+                                : inferredPlotType === 'apt_building'
+                                ? 'apartment'
+                                : inferredPlotType === 'shop'
+                                ? 'shop'
+                                : item.storeCategory === 'Gov Office'
+                                ? 'office'
+                                : 'land';
                             onClaimAreaFromMap({
-                              name: selected.item.name,
-                              areaCode: selected.item.areaCode || 'MC-01',
-                              minX: selected.item.minX,
-                              maxX: selected.item.maxX,
-                              yLevel: selected.item.minY,
-                              maxYLevel: selected.item.maxY,
-                              minZ: selected.item.minZ,
-                              maxZ: selected.item.maxZ,
+                              name: item.name,
+                              areaCode: item.areaCode || 'MC-01',
+                              plotType: inferredPlotType,
+                              minX: item.minX,
+                              maxX: item.maxX,
+                              yLevel: item.minY,
+                              maxYLevel: item.maxY,
+                              minZ: item.minZ,
+                              maxZ: item.maxZ,
                               defaultRateIon: estRate,
-                              addressLine: selected.item.streetAddress || selected.item.roadName,
-                              buildingName: selected.item.buildingOrComplex || (selected.item.kind === 'apartment' ? selected.item.name : undefined),
+                              addressCategory: inferredAddrCategory,
+                              districtName: item.districtName,
+                              sectionName: item.sectionName,
+                              roadName: item.roadName,
+                              streetAddress: item.streetAddress,
+                              addressLine: item.streetAddress || item.roadName,
+                              buildingName:
+                                item.buildingOrComplex ||
+                                (item.kind === 'apartment' || item.kind === 'ready_apt_building_plot'
+                                  ? item.name
+                                  : undefined),
+                              stackLabel: item.floorOrUnit,
                             });
                           }}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer"
@@ -5803,9 +6246,29 @@ export function WorldMapView({
                 <>
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded border bg-amber-50 text-amber-900 border-amber-300">
-                        Registered Citizen Plot
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded border bg-amber-50 text-amber-900 border-amber-300">
+                          Registered Citizen Plot
+                        </span>
+                        {selected.item.plotType && selected.item.plotType !== 'general' && (
+                          <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-semibold rounded border bg-emerald-50 text-emerald-900 border-emerald-300">
+                            {selected.item.plotType === 'house'
+                              ? 'House Plot'
+                              : selected.item.plotType === 'apt_building'
+                              ? 'Apt / Building Plot'
+                              : selected.item.plotType === 'shop'
+                              ? 'Shop Plot'
+                              : 'Port / Dock'}
+                          </span>
+                        )}
+                        {selected.item.addressCategory && selected.item.addressCategory !== 'land' && (
+                          <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-semibold rounded border bg-rose-50 text-rose-900 border-rose-200">
+                            {selected.item.addressCategory === 'office'
+                              ? 'Gov Office Addr'
+                              : selected.item.addressCategory.toUpperCase()}
+                          </span>
+                        )}
+                      </div>
                       <h3 className="text-sm font-bold text-slate-900 mt-1.5">
                         {selected.item.name}
                       </h3>
@@ -5823,9 +6286,22 @@ export function WorldMapView({
                             ).primaryPin}
                         </span>
                       </p>
-                      {(selected.item.buildingName || selected.item.stackLabel || selected.item.addressLine) && (
+                      {(selected.item.streetAddress ||
+                        selected.item.addressLine ||
+                        selected.item.roadName ||
+                        selected.item.buildingName ||
+                        selected.item.stackLabel ||
+                        selected.item.sectionName ||
+                        selected.item.districtName) && (
                         <p className="text-[11px] text-slate-700 mt-0.5">
-                          {[selected.item.buildingName, selected.item.stackLabel, selected.item.addressLine]
+                          {[
+                            selected.item.streetAddress || selected.item.addressLine,
+                            selected.item.roadName,
+                            selected.item.buildingName,
+                            selected.item.stackLabel,
+                            selected.item.sectionName,
+                            selected.item.districtName,
+                          ]
                             .filter(Boolean)
                             .join(' · ')}
                         </p>
@@ -5994,10 +6470,10 @@ export function WorldMapView({
               {(
                 [
                   { id: 'all', label: 'All' },
-                  { id: 'stores', label: 'Store Finder' },
+                  { id: 'stores', label: 'Shops & Offices' },
                   { id: 'districts', label: 'Districts & Areas' },
                   { id: 'roads', label: 'Roads' },
-                  { id: 'housing', label: 'Housing & Apts' },
+                  { id: 'housing', label: 'Housing & Plots' },
                 ] as { id: DirectoryTab; label: string }[]
               ).map((t) => (
                 <button
@@ -6018,7 +6494,12 @@ export function WorldMapView({
             <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
               {filteredFeatures
                 .filter((mf) => {
-                  if (directoryTab === 'stores') return mf.kind === 'store';
+                  if (directoryTab === 'stores')
+                    return (
+                      mf.kind === 'store' ||
+                      mf.kind === 'agent_shop' ||
+                      mf.kind === 'gov_office'
+                    );
                   if (directoryTab === 'districts')
                     return (
                       mf.kind === 'district' ||
@@ -6031,7 +6512,9 @@ export function WorldMapView({
                     return (
                       mf.kind === 'housing_area' ||
                       mf.kind === 'apartment' ||
-                      mf.kind === 'address'
+                      mf.kind === 'address' ||
+                      mf.kind === 'ready_house_plot' ||
+                      mf.kind === 'ready_apt_building_plot'
                     );
                   return true;
                 })
@@ -6079,7 +6562,7 @@ export function WorldMapView({
                   );
                 })}
 
-              {/* Quick Store Finder bridge: show registered Business Merchants not yet pinned on map */}
+              {/* Quick Store Finder bridge: show registered Business Merchants, Agent Shops, & Gov Offices not yet pinned on map */}
               {(directoryTab === 'stores' || directoryTab === 'all') &&
                 merchants
                   .filter(
@@ -6131,9 +6614,118 @@ export function WorldMapView({
                     </div>
                   ))}
 
+              {(directoryTab === 'stores' || directoryTab === 'all') &&
+                shops
+                  .filter(
+                    (sh) =>
+                      !mapFeatures.some(
+                        (mf) => mf.kind === 'agent_shop' && mf.staffDocId === sh.docId
+                      )
+                  )
+                  .filter((sh) => {
+                    const q = searchQuery.trim().toLowerCase();
+                    if (!q) return directoryTab === 'stores';
+                    return `${sh.name} ${sh.docId} ${sh.areaCode} ${sh.officialMark}`
+                      .toLowerCase()
+                      .includes(q);
+                  })
+                  .map((sh) => (
+                    <div
+                      key={sh.id}
+                      className="px-2.5 py-2 rounded-lg border border-dashed border-fuchsia-200 bg-fuchsia-50/40 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-900 truncate flex items-center gap-1.5">
+                          <Briefcase className="w-3.5 h-3.5 text-fuchsia-700 shrink-0" />
+                          <span className="truncate">{sh.name}</span>
+                        </p>
+                        <p className="text-[10px] font-mono text-slate-500 truncate">
+                          {sh.docId} · Agent Shop · {sh.areaCode}
+                        </p>
+                      </div>
+                      {canEdit ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openNewFeatureForm('agent_shop', {
+                              name: sh.name,
+                              areaCode: sh.areaCode || 'MC-01',
+                              storeCategory: 'Agent Shop',
+                              staffDocId: sh.docId,
+                              ownerCz: sh.ownerCitizenDocId,
+                            })
+                          }
+                          className="px-2 py-1 text-[10px] font-semibold text-fuchsia-800 bg-white border border-fuchsia-300 rounded hover:bg-fuchsia-50 cursor-pointer shrink-0"
+                        >
+                          Pin on Map
+                        </button>
+                      ) : (
+                        <span className="text-[10px] text-slate-400 shrink-0">Unpinned</span>
+                      )}
+                    </div>
+                  ))}
+
+              {(directoryTab === 'stores' || directoryTab === 'all') &&
+                buildings
+                  .filter(
+                    (go) =>
+                      !mapFeatures.some(
+                        (mf) => mf.kind === 'gov_office' && mf.staffDocId === go.docId
+                      )
+                  )
+                  .filter((go) => {
+                    const q = searchQuery.trim().toLowerCase();
+                    if (!q) return directoryTab === 'stores';
+                    return `${go.name} ${go.docId} ${go.areaCode} ${go.officialMark}`
+                      .toLowerCase()
+                      .includes(q);
+                  })
+                  .map((go) => (
+                    <div
+                      key={go.id}
+                      className="px-2.5 py-2 rounded-lg border border-dashed border-sky-200 bg-sky-50/40 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-900 truncate flex items-center gap-1.5">
+                          <Building2 className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                          <span className="truncate">{go.name}</span>
+                        </p>
+                        <p className="text-[10px] font-mono text-slate-500 truncate">
+                          {go.docId} · Gov Office · {go.areaCode}
+                        </p>
+                      </div>
+                      {canEdit ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openNewFeatureForm('gov_office', {
+                              name: go.name,
+                              areaCode: go.areaCode || 'MC-01',
+                              storeCategory: 'Government Office',
+                              staffDocId: go.docId,
+                            })
+                          }
+                          className="px-2 py-1 text-[10px] font-semibold text-sky-800 bg-white border border-sky-300 rounded hover:bg-sky-50 cursor-pointer shrink-0"
+                        >
+                          Pin on Map
+                        </button>
+                      ) : (
+                        <span className="text-[10px] text-slate-400 shrink-0">Unpinned</span>
+                      )}
+                    </div>
+                  ))}
+
               {(directoryTab === 'all' || directoryTab === 'housing') &&
                 filteredPlots.map((pl) => {
                   const stackTotal = stackedPlotPeersMap.get(pl.id)?.length ?? 1;
+                  const addrLineParts = [
+                    pl.streetAddress || pl.addressLine,
+                    pl.roadName,
+                    pl.buildingName,
+                    pl.stackLabel,
+                    pl.sectionName,
+                    pl.districtName,
+                  ].filter(Boolean);
                   return (
                     <button
                       key={pl.id}
@@ -6149,9 +6741,9 @@ export function WorldMapView({
                         <p className="text-xs font-semibold text-slate-900 truncate">
                           {pl.name} ({pl.docId})
                         </p>
-                        {(pl.buildingName || pl.stackLabel || pl.addressLine) && (
+                        {addrLineParts.length > 0 && (
                           <p className="text-[10px] text-slate-600 truncate mt-0.5">
-                            {[pl.buildingName, pl.stackLabel, pl.addressLine].filter(Boolean).join(' · ')}
+                            {addrLineParts.join(' · ')}
                           </p>
                         )}
                         <p className="text-[10px] font-mono text-slate-500 tabular-nums mt-0.5">
@@ -6159,7 +6751,17 @@ export function WorldMapView({
                         </p>
                       </div>
                       <span className="px-1.5 py-0.5 text-[10px] font-medium rounded border bg-amber-50 text-amber-900 border-amber-300 shrink-0">
-                        {stackTotal > 1 ? `Plot ×${stackTotal}` : 'Plot'}
+                        {pl.plotType === 'house'
+                          ? stackTotal > 1
+                            ? `House ×${stackTotal}`
+                            : 'House Plot'
+                          : pl.plotType === 'apt_building'
+                          ? stackTotal > 1
+                            ? `Apt ×${stackTotal}`
+                            : 'Apt Plot'
+                          : stackTotal > 1
+                          ? `Plot ×${stackTotal}`
+                          : 'Plot'}
                       </span>
                     </button>
                   );
