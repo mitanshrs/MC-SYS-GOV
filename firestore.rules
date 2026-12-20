@@ -271,6 +271,35 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidGalleryImage(data) {
+      return data.keys().hasAll(['title', 'imageUrl', 'minX', 'maxX', 'minZ', 'maxZ', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'title', 'imageUrl', 'publicId', 'minX', 'maxX', 'minZ', 'maxZ',
+          'yLevel', 'coordMode', 'mapScale', 'blocksPerPixel', 'widthPx', 'heightPx',
+          'visible', 'opacity', 'uploadedByMark', 'notes', 'ownerId',
+          'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.imageUrl is string && data.imageUrl.size() >= 8 && data.imageUrl.size() <= 600
+        && data.imageUrl.matches('^https://.*$')
+        && isValidOptionalString(data, 'publicId', 180)
+        && data.minX is number && data.maxX is number
+        && data.minZ is number && data.maxZ is number
+        && isValidOptionalNumber(data, 'yLevel')
+        && isValidOptionalEnum(data, 'coordMode', ['corners', 'center_scale'])
+        && isValidOptionalString(data, 'mapScale', 60)
+        && isValidOptionalNonNegNumber(data, 'blocksPerPixel')
+        && isValidOptionalNonNegNumber(data, 'widthPx')
+        && isValidOptionalNonNegNumber(data, 'heightPx')
+        && isValidOptionalBool(data, 'visible')
+        && (!('opacity' in data) || data.opacity == null || (data.opacity is number && data.opacity >= 0 && data.opacity <= 1))
+        && isValidOptionalString(data, 'uploadedByMark', 80)
+        && isValidOptionalString(data, 'notes', 320)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidStation(data) {
       return data.keys().hasAll(['code', 'name', 'areaCode', 'tiersServed', 'transferStationIds', 'accessMode', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['code', 'name', 'areaCode', 'tiersServed', 'transferStationIds', 'accessMode', 'createdAt', 'updatedAt'])
@@ -1222,6 +1251,32 @@ service cloud.firestore {
           ]);
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(featureId) && (isAdmin() || isRegistryMember(registryId));
       }
+    }
+
+    // -------------------------------------------------------------------------
+    // Cloudinary Map Terrain Gallery (/gallery/{imageId})
+    // -------------------------------------------------------------------------
+    match /gallery/{imageId} {
+      allow get: if isSignedIn() && isValidId(imageId) && (isAdmin() || isRegistryMember('main'));
+      allow list: if isSignedIn() && (isAdmin() || isRegistryMember('main'));
+      allow create: if isSignedIn() && isValidId(imageId)
+        && (isAdmin() || isRegistryMember('main'))
+        && isValidGalleryImage(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(imageId)
+        && (isAdmin() || isRegistryMember('main'))
+        && isValidGalleryImage(incoming())
+        && incoming().ownerId == existing().ownerId
+        && isValidImmutableCreatedAt()
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'imageUrl', 'publicId', 'minX', 'maxX', 'minZ', 'maxZ',
+          'yLevel', 'coordMode', 'mapScale', 'blocksPerPixel', 'widthPx', 'heightPx',
+          'visible', 'opacity', 'uploadedByMark', 'notes', 'createdAt', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(imageId) && (isAdmin() || isRegistryMember('main'));
     }
   }
 }

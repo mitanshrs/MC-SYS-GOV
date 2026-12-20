@@ -46,7 +46,7 @@ export function UnifiedAtlasAndPlotsView({
             <span>World Map &amp; Plot Ownership</span>
           </h1>
           <p className="text-xs text-slate-600 mt-0.5">
-            Live Minecraft coordinate atlas (.mcworld, .mca, overhead screenshots) connected directly with plot deeds, block rates, and X/Y/Z ownership records.
+            Live Minecraft coordinate atlas (Cloudinary-synced terrain layers) connected directly with plot deeds, block rates, and X/Y/Z ownership records.
           </p>
         </div>
 

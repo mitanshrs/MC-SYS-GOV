@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   Check,
+  Cloud,
   Download,
   Edit3,
   Lock,
@@ -32,6 +33,7 @@ import { CivicRole, StaffRank, StaffRecord, ToolPermission } from '../types/civi
 import { CitizenCodeInput } from './CitizenCodeInput';
 import { FindBar } from './FindBar';
 import { AgentSettlementView } from './AgentSettlementView';
+import { TerrainUploadStudio } from './TerrainUploadStudio';
 
 type SubTab = 'queue' | 'roles' | 'workers' | 'shops' | 'settings';
 
@@ -104,7 +106,7 @@ export function GovStaffAndQueueView() {
       list.push({ key: 'shops', label: `Agent Shops (${shops.length})` });
     }
     if (hasTool('settings')) {
-      list.push({ key: 'settings', label: 'Exchange & Backup' });
+      list.push({ key: 'settings', label: 'Map Terrain & Settings' });
     }
     return list;
   }, [hasTool, approvals, roles.length, workers.length, shops.length]);
@@ -1986,9 +1988,23 @@ export function GovStaffAndQueueView() {
         </div>
       )}
 
-      {/* EXCHANGE RATE, ADMIN LOCK & BACKUP SETTINGS TAB */}
+      {/* EXCHANGE RATE, ADMIN LOCK, MAP TERRAIN UPLOAD & BACKUP SETTINGS TAB */}
       {tab === 'settings' && hasTool('settings') && (
         <div className="space-y-6">
+          {/* Admin Panel Cloud Map Terrain Upload (Cloudinary + Firestore /gallery) */}
+          <div className="bg-white border border-emerald-200 rounded-xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <Cloud className="w-4 h-4 text-emerald-700" />
+                <span>Admin Panel — Cloud Map Terrain Upload (Cloudinary)</span>
+              </div>
+              <span className="text-[11px] font-mono text-emerald-800">
+                Preset: Mc-gov-sys · Syncs to World Map
+              </span>
+            </div>
+            <TerrainUploadStudio compact />
+          </div>
+
           {/* Admin Panel Lock Passcode Control */}
           <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">

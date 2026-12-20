@@ -503,9 +503,41 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["docId", "kind", "name", "minX", "maxX", "minY", "maxY", "minZ", "maxZ", "createdAt", "updatedAt"]
+    },
+    "GalleryImage": {
+      "title": "GalleryImage",
+      "description": "Cloudinary-hosted overhead map terrain image synced across devices via Firestore with world X/Z coordinate bounds and map scale.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "publicId": { "type": "string", "maxLength": 180 },
+        "minX": { "type": "number" },
+        "maxX": { "type": "number" },
+        "minZ": { "type": "number" },
+        "maxZ": { "type": "number" },
+        "yLevel": { "type": "number" },
+        "coordMode": { "type": "string", "enum": ["corners", "center_scale"] },
+        "mapScale": { "type": "string", "maxLength": 60 },
+        "blocksPerPixel": { "type": "number" },
+        "widthPx": { "type": "number" },
+        "heightPx": { "type": "number" },
+        "visible": { "type": "boolean" },
+        "opacity": { "type": "number" },
+        "uploadedByMark": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 320 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "imageUrl", "minX", "maxX", "minZ", "maxZ", "ownerId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
+    "/gallery/{imageId}": {
+      "schema": { "$ref": "#/entities/GalleryImage" },
+      "description": "Cloud-synced Cloudinary overhead terrain images mapped to Minecraft world coordinates and map scale."
+    },
     "/registries/{registryId}": {
       "schema": { "$ref": "#/entities/Registry" },
       "description": "Root civic registry configuration, live exchange rate, and pricing rules."

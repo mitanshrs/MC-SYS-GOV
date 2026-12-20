@@ -280,6 +280,30 @@ export interface MapFeature {
   approvedByMark?: string;
 }
 
+export interface GalleryTerrainItem {
+  id: string;
+  title: string;
+  imageUrl: string;
+  publicId?: string;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  yLevel?: number;
+  coordMode?: 'corners' | 'center_scale';
+  mapScale?: string;
+  blocksPerPixel?: number;
+  widthPx?: number;
+  heightPx?: number;
+  visible?: boolean;
+  opacity?: number;
+  uploadedByMark?: string;
+  notes?: string;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface Station {
   id: string;
   code: string;

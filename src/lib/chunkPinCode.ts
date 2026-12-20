@@ -1,4 +1,44 @@
-import { chunkBounds, worldToChunk } from './mapStorage';
+export function worldToChunk(worldX: number, worldZ: number): { chunkX: number; chunkZ: number } {
+  return {
+    chunkX: Math.floor(Math.round(worldX) / 16),
+    chunkZ: Math.floor(Math.round(worldZ) / 16),
+  };
+}
+
+export function chunkBounds(
+  chunkX: number,
+  chunkZ: number,
+  spanChunks = 1
+): {
+  chunkX: number;
+  chunkZ: number;
+  spanChunks: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  centerX: number;
+  centerZ: number;
+  spanBlocks: number;
+} {
+  const safeSpan = Math.max(1, Math.min(16, Math.round(spanChunks || 1)));
+  const minX = chunkX * 16;
+  const maxX = (chunkX + safeSpan) * 16 - 1;
+  const minZ = chunkZ * 16;
+  const maxZ = (chunkZ + safeSpan) * 16 - 1;
+  return {
+    chunkX,
+    chunkZ,
+    spanChunks: safeSpan,
+    minX,
+    maxX,
+    minZ,
+    maxZ,
+    centerX: (minX + maxX + 1) / 2,
+    centerZ: (minZ + maxZ + 1) / 2,
+    spanBlocks: safeSpan * 16,
+  };
+}
 
 export const PIN_OFFSET_STANDARD = 500; // Covers chunks -500..+499 (-8,000..+7,999 blocks) in 6 digits
 export const PIN_OFFSET_EXTENDED = 5000; // Covers chunks -5000..+4999 (-80,000..+79,999 blocks) in 8 digits

@@ -34,6 +34,7 @@ import {
   CivicRole,
   DiscountConfig,
   FinanceRecord,
+  GalleryTerrainItem,
   Highway,
   MapFeature,
   OperatorSession,
@@ -356,6 +357,7 @@ export interface CivicContextValue {
   staff: StaffRecord[];
   approvals: ApprovalRequest[];
   finance: FinanceRecord[];
+  galleryTerrain: GalleryTerrainItem[];
 
   // Derived helpers
   buildings: StaffRecord[];
@@ -426,6 +428,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [rawFinance, setRawFinance] = useState<FinanceRecord[]>([]);
   const [dedicatedDepositChecks, setDedicatedDepositChecks] = useState<FinanceRecord[]>([]);
+  const [galleryTerrain, setGalleryTerrain] = useState<GalleryTerrainItem[]>([]);
   const [anonAuthError, setAnonAuthError] = useState<string | null>(null);
   const [manualDisconnect, setManualDisconnect] = useState<boolean>(false);
   const [quickResignPrefs, setQuickResignPrefs] = useState<QuickResignPrefs>(() =>
@@ -687,6 +690,21 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           setDedicatedDepositChecks(list);
         },
         (err) => handleFirestoreError(err, OperationType.LIST, depositChecksPath)
+      )
+    );
+
+    const galleryQuery = query(collection(db, 'gallery'), limit(100));
+    unsubs.push(
+      onSnapshot(
+        galleryQuery,
+        (snap) => {
+          const list = snap.docs.map((d) => ({
+            ...(d.data() as Omit<GalleryTerrainItem, 'id'>),
+            id: d.id,
+          })) as GalleryTerrainItem[];
+          setGalleryTerrain(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'gallery')
       )
     );
 
@@ -2778,6 +2796,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         staff,
         approvals,
         finance,
+        galleryTerrain,
         buildings,
         workers,
         shops,
