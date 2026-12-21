@@ -260,6 +260,7 @@ service cloud.firestore {
           'roadAccessType', 'decoratedByComplex', 'publicAccessRequired',
           'apartmentComplexName', 'blockName', 'floorCount', 'unitsPerFloor', 'floorGapBlocks',
           'flatWidth', 'flatLength', 'flatHeight', 'blockWidth', 'blockLength', 'blockHeight',
+          'isSingleBlock', 'apartmentBlocks',
           'ownershipType', 'ownerBusinessDocId', 'ownerBusinessName', 'ownerGroupLabel',
           'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
           'points', 'notes', 'colorHint', 'madeByMark', 'approvedByMark',
@@ -308,6 +309,8 @@ service cloud.firestore {
         && isValidOptionalNonNegNumber(data, 'blockWidth')
         && isValidOptionalNonNegNumber(data, 'blockLength')
         && isValidOptionalNonNegNumber(data, 'blockHeight')
+        && isValidOptionalBool(data, 'isSingleBlock')
+        && isValidBoundedList(data, 'apartmentBlocks', 30)
         && isValidOptionalEnum(data, 'ownershipType', ['private_person', 'private_business', 'government', 'apartment_residents'])
         && isValidOptionalString(data, 'ownerBusinessDocId', 40)
         && isValidOptionalString(data, 'ownerBusinessName', 100)
@@ -1308,6 +1311,7 @@ service cloud.firestore {
             'roadAccessType', 'decoratedByComplex', 'publicAccessRequired',
             'apartmentComplexName', 'blockName', 'floorCount', 'unitsPerFloor', 'floorGapBlocks',
             'flatWidth', 'flatLength', 'flatHeight', 'blockWidth', 'blockLength', 'blockHeight',
+            'isSingleBlock', 'apartmentBlocks',
             'ownershipType', 'ownerBusinessDocId', 'ownerBusinessName', 'ownerGroupLabel',
             'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
             'points', 'notes', 'colorHint', 'approvedByMark', 'createdAt', 'updatedAt'

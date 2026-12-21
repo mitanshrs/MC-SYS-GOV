@@ -1,4 +1,12 @@
-import { Citizen, MapFeature, OwnershipKind, Plot } from '../types/civic';
+import { ApartmentBlockDef, Citizen, GroundFloorMode, MapFeature, OwnershipKind, Plot } from '../types/civic';
+
+export const GROUND_FLOOR_MODE_LABELS: Record<GroundFloorMode, string> = {
+  lobby: 'Lobby (no flats on GF)',
+  flat: 'Flats (GF = Floor 0)',
+  commercial: 'Commercial / Shops',
+  parking: 'Parking',
+  amenities: 'Amenities',
+};
 
 export const OWNERSHIP_KIND_LABELS: Record<OwnershipKind, string> = {
   private_person: 'Private (Person)',
@@ -511,6 +519,142 @@ export function groupApartmentComplexes(
 }
 
 /**
+ * Formats a flat number according to the exact server auto-numbering rule:
+ * - Multi-block (default):
+ *   - 1 room/floor: (block)(floor) padded to 2 digits -> e.g. A01, A02 (GF: A00)
+ *   - >1 rooms/floor: (block)(floor)(no) with 2-digit room no -> e.g. A101, A102 (GF: A001)
+ * - Single block (omitBlockPrefix = true or empty blockCode):
+ *   - 1 room/floor: (floor) padded to 2 digits -> e.g. 01, 02 (GF: 00)
+ *   - >1 rooms/floor: (floor)(no) with 2-digit room no -> e.g. 101, 102 (GF: 001)
+ */
+export function formatAutoFlatNumber(
+  blockCode: string,
+  floorNumber: number,
+  unitIndex: number,
+  unitsPerFloor: number,
+  omitBlockPrefix = false
+): string {
+  const rawBlk = (blockCode || '')
+    .trim()
+    .toUpperCase()
+    .replace(/^BLOCK\s+/i, '')
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 6);
+  const blk = omitBlockPrefix ? '' : rawBlk;
+  const fl = Math.max(0, Math.floor(Number(floorNumber) || 0));
+  const upf = Math.max(1, Math.floor(Number(unitsPerFloor) || 1));
+  if (upf === 1) {
+    return `${blk}${String(fl).padStart(2, '0')}`;
+  }
+  const u = Math.max(1, Math.floor(Number(unitIndex) || 1));
+  return `${blk}${fl}${String(u).padStart(2, '0')}`;
+}
+
+/**
+ * Computes total vertical height (in blocks) for an ApartmentBlockDef including Ground Floor
+ * (whether GF is a flat level or lobby/commercial/parking/amenities) and ownership-line gaps (0 allowed).
+ */
+export function computeBlockDefHeight(block: {
+  floorCount: number;
+  gfMode: GroundFloorMode;
+  flatHeight: number;
+  floorGapBlocks: number;
+}): number {
+  const upperFloors = Math.max(0, Math.floor(Number(block.floorCount) || 0));
+  const totalLevels = upperFloors + 1; // Ground Floor + upper floors 1..N
+  const fH = Math.max(1, Math.floor(Number(block.flatHeight) || 4));
+  const gap = Math.max(0, Math.floor(Number(block.floorGapBlocks) || 0));
+  return totalLevels * fH + Math.max(0, totalLevels - 1) * gap;
+}
+
+/**
+ * Auto-generates every individual flat for an ApartmentBlockDef using its unique size,
+ * GF mode (flat vs lobby/etc.), gap between ownership lines, and auto-numbering rule.
+ * When isSingleBlock is true, block code prefix is omitted (e.g. 01, 102 instead of A01, A102).
+ */
+export function generateFlatsFromBlockDef(
+  complexName: string,
+  block: ApartmentBlockDef,
+  plots: Plot[],
+  isSingleBlock = false
+): GeneratedFlatUnit[] {
+  const upperFloors = Math.min(40, Math.max(0, Math.floor(Number(block.floorCount) || 0)));
+  const units = Math.min(50, Math.max(0, Math.floor(Number(block.unitsPerFloor) || 0)));
+  const fH = Math.max(1, Math.floor(Number(block.flatHeight) || 4));
+  const fW = Math.max(1, Math.floor(Number(block.flatWidth) || 6));
+  const fL = Math.max(1, Math.floor(Number(block.flatLength) || 6));
+  const gap = Math.max(0, Math.floor(Number(block.floorGapBlocks) || 0));
+  const complexNorm = complexName.trim().toLowerCase();
+  const blkCodeClean = (block.blockCode || block.blockName || '').trim().toLowerCase();
+  const blkNameClean = (block.blockName || '').trim().toLowerCase();
+  const omitPrefix = isSingleBlock || !blkCodeClean;
+
+  const matchingPlots = plots.filter((pl) => {
+    if ((pl.apartmentComplexName || '').trim().toLowerCase() !== complexNorm) return false;
+    if (!omitPrefix && blkCodeClean) {
+      const plBlk = (pl.blockName || '').trim().toLowerCase();
+      if (plBlk && plBlk !== blkCodeClean && plBlk !== blkNameClean && plBlk !== `block ${blkCodeClean}`) {
+        return false;
+      }
+    }
+    return Boolean(pl.flatNumber?.trim());
+  });
+
+  const out: GeneratedFlatUnit[] = [];
+  let cursorY = Math.round(Math.min(block.minY, block.maxY) || 64);
+
+  // Level 0 = Ground Floor
+  const gfMinY = cursorY;
+  const gfMaxY = gfMinY + fH - 1;
+  if (block.gfMode === 'flat' && units > 0) {
+    for (let u = 1; u <= units; u++) {
+      const flatNumber = formatAutoFlatNumber(block.blockCode, 0, u, units, omitPrefix);
+      const ownedPlot = matchingPlots.find(
+        (pl) => (pl.flatNumber || '').trim().toLowerCase() === flatNumber.toLowerCase()
+      );
+      out.push({
+        flatNumber,
+        floorNumber: 0,
+        unitIndex: u,
+        minY: gfMinY,
+        maxY: gfMaxY,
+        flatWidth: fW,
+        flatLength: fL,
+        flatHeight: fH,
+        ownedPlot,
+      });
+    }
+  }
+  cursorY = gfMaxY + 1 + gap;
+
+  // Upper Floors 1 .. floorCount
+  for (let f = 1; f <= upperFloors; f++) {
+    const bandMinY = cursorY;
+    const bandMaxY = bandMinY + fH - 1;
+    for (let u = 1; u <= units; u++) {
+      const flatNumber = formatAutoFlatNumber(block.blockCode, f, u, units, omitPrefix);
+      const ownedPlot = matchingPlots.find(
+        (pl) => (pl.flatNumber || '').trim().toLowerCase() === flatNumber.toLowerCase()
+      );
+      out.push({
+        flatNumber,
+        floorNumber: f,
+        unitIndex: u,
+        minY: bandMinY,
+        maxY: bandMaxY,
+        flatWidth: fW,
+        flatLength: fL,
+        flatHeight: fH,
+        ownedPlot,
+      });
+    }
+    cursorY = bandMaxY + 1 + gap;
+  }
+
+  return out;
+}
+
+/**
  * Auto-generates every individual flat (room/unit) across all floors of an apartment block
  * for internal buying and plot record ownership tracking.
  * Matches existing Plot deeds by apartmentComplexName + blockName + flatNumber.
@@ -526,6 +670,7 @@ export function generateApartmentBlockFlats(
     flatWidth: number;
     flatLength: number;
     flatHeight: number;
+    isSingleBlock?: boolean;
   },
   plots: Plot[]
 ): GeneratedFlatUnit[] {
@@ -537,20 +682,22 @@ export function generateApartmentBlockFlats(
   const gap = Math.max(0, Math.floor(Number(spec.floorGapBlocks) || 0));
   const complexNorm = spec.apartmentComplexName.trim().toLowerCase();
   const blockNorm = (spec.blockName || '').trim().toLowerCase();
+  const omitPrefix = Boolean(spec.isSingleBlock) || !blockNorm;
 
   const matchingPlots = plots.filter((pl) => {
     if ((pl.apartmentComplexName || '').trim().toLowerCase() !== complexNorm) return false;
-    if (blockNorm && (pl.blockName || '').trim().toLowerCase() !== blockNorm) return false;
+    if (!omitPrefix && blockNorm && (pl.blockName || '').trim().toLowerCase() !== blockNorm) return false;
     return Boolean(pl.flatNumber?.trim());
   });
 
   const out: GeneratedFlatUnit[] = [];
   let cursorY = Math.round(Number(spec.minY) || 64);
+  const blockCodeForLabel = omitPrefix ? '' : spec.blockName?.trim() || 'A';
   for (let f = 1; f <= floors; f++) {
     const bandMinY = cursorY;
     const bandMaxY = bandMinY + fH - 1;
     for (let u = 1; u <= units; u++) {
-      const flatNumber = `${f}${String(u).padStart(2, '0')}`;
+      const flatNumber = formatAutoFlatNumber(blockCodeForLabel, f, u, units, omitPrefix);
       const ownedPlot = matchingPlots.find(
         (pl) => (pl.flatNumber || '').trim().toLowerCase() === flatNumber.toLowerCase()
       );

@@ -271,6 +271,27 @@ export type MapFeatureKind =
   | 'landmark'
   | 'building';
 
+export type GroundFloorMode = 'lobby' | 'flat' | 'commercial' | 'parking' | 'amenities';
+
+export interface ApartmentBlockDef {
+  id: string;
+  blockCode: string; // e.g. 'A', 'B', 'C'
+  blockName?: string; // optional display label e.g. 'Tower A'
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  floorCount: number; // number of upper floors (starting at Floor 1)
+  gfMode: GroundFloorMode; // is Ground Floor a flat or lobby / commercial / parking / amenities
+  unitsPerFloor: number; // if 1 => (block)(floor) e.g. A01; if >1 => (block)(floor)(no) e.g. A102
+  floorGapBlocks: number; // gap between each ownership line (0 allowed)
+  flatWidth: number; // unique flat/room width for this block
+  flatLength: number; // unique flat/room length for this block
+  flatHeight: number; // unique flat/room height for this block
+}
+
 export interface MapPoint3D {
   x: number;
   y: number;
@@ -318,6 +339,9 @@ export interface MapFeature {
   blockWidth?: number;
   blockLength?: number;
   blockHeight?: number;
+  // Multi-block or single-block apartment complex definition (only Apartment shows on map; blocks & flats show inside Info)
+  isSingleBlock?: boolean; // true = single building (no block prefix: 01, 102); false/unset = multi-block (A01, A102)
+  apartmentBlocks?: ApartmentBlockDef[];
   // Ownership classification (shop plots belong to business name & transfer with the business)
   ownershipType?: OwnershipKind;
   ownerBusinessDocId?: string;

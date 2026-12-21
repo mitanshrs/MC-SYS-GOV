@@ -527,6 +527,8 @@
         "blockWidth": { "type": "number" },
         "blockLength": { "type": "number" },
         "blockHeight": { "type": "number" },
+        "isSingleBlock": { "type": "boolean" },
+        "apartmentBlocks": { "type": "array" },
         "ownershipType": { "type": "string", "enum": ["private_person", "private_business", "government", "apartment_residents"] },
         "ownerBusinessDocId": { "type": "string", "maxLength": 40 },
         "ownerBusinessName": { "type": "string", "maxLength": 100 },

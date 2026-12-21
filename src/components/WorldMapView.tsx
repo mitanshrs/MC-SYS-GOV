@@ -4,6 +4,8 @@ import {
   ArrowLeftRight,
   Briefcase,
   Building2,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   Compass,
   Crosshair,
@@ -64,11 +66,15 @@ import {
   collectApartmentComplexNames,
   collectHousingSections,
   computeApartmentBlockHeight,
+  computeBlockDefHeight,
   computePlotFootprint,
+  formatAutoFlatNumber,
   formatHousingPlotCode,
   generateApartmentBlockFlats,
+  generateFlatsFromBlockDef,
   getOwnershipDisplayLabel,
   getPublicFeatureDisplayLabel,
+  GROUND_FLOOR_MODE_LABELS,
   groupApartmentComplexes,
   isPreCutPlotClaimed,
   isSemiPublicDecoratedRoad,
@@ -77,7 +83,9 @@ import {
   resolvePlotOwnershipKind,
 } from '../lib/housingHelpers';
 import {
+  ApartmentBlockDef,
   GalleryTerrainItem,
+  GroundFloorMode,
   MapFeature,
   MapFeatureKind,
   MapPoint3D,
@@ -710,6 +718,9 @@ export function WorldMapView({
   const [fOwnerBusinessDocId, setFOwnerBusinessDocId] = useState('');
   const [fOwnerGroupLabel, setFOwnerGroupLabel] = useState('');
   const [showInspectorFlats, setShowInspectorFlats] = useState(false);
+  const [fIsSingleBlock, setFIsSingleBlock] = useState(false);
+  const [fAptBlocks, setFAptBlocks] = useState<ApartmentBlockDef[]>([]);
+  const [expandedInfoBlockId, setExpandedInfoBlockId] = useState<string | null>(null);
   const [quickCoordPaste, setQuickCoordPaste] = useState('');
   const [storeRadius, setStoreRadius] = useState('3');
   const [borderOffsetValue, setBorderOffsetValue] = useState('-3');
@@ -728,6 +739,17 @@ export function WorldMapView({
     () => groupApartmentComplexes(mapFeatures, plots),
     [mapFeatures, plots]
   );
+
+  const apartmentComplexFeatureNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const mf of mapFeatures) {
+      if (mf.kind === 'apartment') {
+        if (mf.name?.trim()) names.add(mf.name.trim().toLowerCase());
+        if (mf.apartmentComplexName?.trim()) names.add(mf.apartmentComplexName.trim().toLowerCase());
+      }
+    }
+    return names;
+  }, [mapFeatures]);
 
   const housingSectionsList = useMemo(
     () => collectHousingSections(mapFeatures),
@@ -895,6 +917,15 @@ export function WorldMapView({
   const filteredFeatures = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return mapFeatures.filter((mf) => {
+      // Strictly show only the Apartment Complex on the map; hide child block features linked to it
+      if (
+        mf.kind !== 'apartment' &&
+        mf.kind !== 'road' &&
+        mf.apartmentComplexName?.trim() &&
+        apartmentComplexFeatureNames.has(mf.apartmentComplexName.trim().toLowerCase())
+      ) {
+        return false;
+      }
       if (!matchesKindFilter(mf.kind, kindFilter)) return false;
       if (areaFilter !== 'ALL' && (mf.areaCode || '') !== areaFilter) return false;
       if (searchedPinTarget) {
@@ -921,7 +952,7 @@ export function WorldMapView({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [mapFeatures, kindFilter, areaFilter, searchQuery, searchedPinTarget]);
+  }, [mapFeatures, apartmentComplexFeatureNames, kindFilter, areaFilter, searchQuery, searchedPinTarget]);
 
   const filteredPlots = useMemo(() => {
     if (
@@ -934,6 +965,13 @@ export function WorldMapView({
     }
     const q = searchQuery.trim().toLowerCase();
     return plots.filter((pl) => {
+      // Hide child apartment flat/block plot deeds from the map when the parent Apartment feature exists
+      if (
+        pl.apartmentComplexName?.trim() &&
+        apartmentComplexFeatureNames.has(pl.apartmentComplexName.trim().toLowerCase())
+      ) {
+        return false;
+      }
       if (areaFilter !== 'ALL' && pl.areaCode !== areaFilter) return false;
       if (searchedPinTarget) {
         return boxMatchesPinInfo(pl.minX, pl.maxX, pl.minZ, pl.maxZ, searchedPinTarget);
@@ -958,7 +996,7 @@ export function WorldMapView({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [plots, kindFilter, areaFilter, searchQuery, searchedPinTarget]);
+  }, [plots, apartmentComplexFeatureNames, kindFilter, areaFilter, searchQuery, searchedPinTarget]);
 
   // Group stacked plots sharing exact X/Z footprint
   const stackedPlotPeersMap = useMemo(() => {
@@ -1165,6 +1203,8 @@ export function WorldMapView({
     );
     setFOwnerBusinessDocId('');
     setFOwnerGroupLabel('');
+    setFIsSingleBlock(false);
+    setFAptBlocks([]);
     setShowEditor(true);
     setViewMode('studio');
     setIsFullView(false);
@@ -1233,9 +1273,139 @@ export function WorldMapView({
     );
     setFOwnerBusinessDocId(mf.ownerBusinessDocId || mf.merchantDocId || '');
     setFOwnerGroupLabel(mf.ownerGroupLabel || '');
+    setFIsSingleBlock(Boolean(mf.isSingleBlock));
+    setFAptBlocks(mf.apartmentBlocks ? mf.apartmentBlocks.map((b) => ({ ...b })) : []);
     setShowEditor(true);
     setViewMode('studio');
     setIsFullView(false);
+  };
+
+  const switchApartmentBlockMode = (single: boolean) => {
+    setFIsSingleBlock(single);
+    if (single) {
+      setFAptBlocks((prev) => {
+        if (prev.length > 0) {
+          return [{ ...prev[0], blockCode: '', blockName: undefined }];
+        }
+        const baseMinX = Math.round(Number(fMinX) || 0);
+        const baseMaxX = Math.round(Number(fMaxX) || baseMinX + 12);
+        const baseMinY = Math.round(Number(fMinY) || 64);
+        const baseMinZ = Math.round(Number(fMinZ) || 0);
+        const baseMaxZ = Math.round(Number(fMaxZ) || baseMinZ + 12);
+        const defaultGap = Math.max(0, Math.floor(Number(fFloorGapBlocks) || 0));
+        const defaultFloors = 4;
+        const defaultFlatH = 4;
+        const h = computeBlockDefHeight({
+          floorCount: defaultFloors,
+          gfMode: 'lobby',
+          flatHeight: defaultFlatH,
+          floorGapBlocks: defaultGap,
+        });
+        return [
+          {
+            id: `blk_${Date.now()}_single`,
+            blockCode: '',
+            minX: Math.min(baseMinX, baseMaxX),
+            maxX: Math.max(baseMinX, baseMaxX),
+            minY: baseMinY,
+            maxY: baseMinY + Math.max(1, h) - 1,
+            minZ: Math.min(baseMinZ, baseMaxZ),
+            maxZ: Math.max(baseMinZ, baseMaxZ),
+            floorCount: defaultFloors,
+            gfMode: 'lobby',
+            unitsPerFloor: 1,
+            floorGapBlocks: defaultGap,
+            flatWidth: 6,
+            flatLength: 6,
+            flatHeight: defaultFlatH,
+          },
+        ];
+      });
+    } else {
+      setFAptBlocks((prev) =>
+        prev.map((b, idx) =>
+          !b.blockCode?.trim()
+            ? {
+                ...b,
+                blockCode: String.fromCharCode(65 + (idx % 26)),
+                blockName: b.blockName || `Block ${String.fromCharCode(65 + (idx % 26))}`,
+              }
+            : b
+        )
+      );
+    }
+  };
+
+  const addApartmentBlock = () => {
+    setFAptBlocks((prev) => {
+      if (prev.length >= 30) {
+        notify('Maximum 30 blocks per apartment complex.', 'info');
+        return prev;
+      }
+      const usedCodes = new Set(prev.map((b) => b.blockCode.trim().toUpperCase()));
+      let nextCode = 'A';
+      for (let i = 0; i < 26; i++) {
+        const ch = String.fromCharCode(65 + i);
+        if (!usedCodes.has(ch)) {
+          nextCode = ch;
+          break;
+        }
+      }
+      if (usedCodes.has(nextCode)) {
+        nextCode = `B${prev.length + 1}`;
+      }
+      const baseMinX = Math.round(Number(fMinX) || 0);
+      const baseMaxX = Math.round(Number(fMaxX) || baseMinX + 12);
+      const baseMinY = Math.round(Number(fMinY) || 64);
+      const baseMinZ = Math.round(Number(fMinZ) || 0);
+      const baseMaxZ = Math.round(Number(fMaxZ) || baseMinZ + 12);
+      const defaultGap = Math.max(0, Math.floor(Number(fFloorGapBlocks) || 0));
+      const defaultFloors = 4;
+      const defaultFlatH = 4;
+      const h = computeBlockDefHeight({
+        floorCount: defaultFloors,
+        gfMode: 'lobby',
+        flatHeight: defaultFlatH,
+        floorGapBlocks: defaultGap,
+      });
+      const newBlock: ApartmentBlockDef = {
+        id: `blk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        blockCode: nextCode,
+        blockName: `Block ${nextCode}`,
+        minX: Math.min(baseMinX, baseMaxX),
+        maxX: Math.max(baseMinX, baseMaxX),
+        minY: baseMinY,
+        maxY: baseMinY + Math.max(1, h) - 1,
+        minZ: Math.min(baseMinZ, baseMaxZ),
+        maxZ: Math.max(baseMinZ, baseMaxZ),
+        floorCount: defaultFloors,
+        gfMode: 'lobby',
+        unitsPerFloor: 1,
+        floorGapBlocks: defaultGap,
+        flatWidth: 6,
+        flatLength: 6,
+        flatHeight: defaultFlatH,
+      };
+      return [...prev, newBlock];
+    });
+  };
+
+  const updateApartmentBlock = (id: string, patch: Partial<ApartmentBlockDef>) => {
+    setFAptBlocks((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
+  };
+
+  const removeApartmentBlock = (id: string) => {
+    setFAptBlocks((prev) => prev.filter((b) => b.id !== id));
+  };
+
+  const syncApartmentBlockMaxY = (id: string) => {
+    setFAptBlocks((prev) =>
+      prev.map((b) => {
+        if (b.id !== id) return b;
+        const h = computeBlockDefHeight(b);
+        return { ...b, maxY: Math.round(b.minY) + Math.max(1, h) - 1 };
+      })
+    );
   };
 
   const handleStartMapTool = (mode: 'pick_box' | 'pick_pin' | 'draw_poly') => {
@@ -1394,12 +1564,12 @@ export function WorldMapView({
       const y2 = Number(fMaxY) || 0;
       const z1 = Number(fMinZ) || 0;
       const z2 = Number(fMaxZ) || 0;
-      const minX = Math.min(x1, x2);
-      const maxX = Math.max(x1, x2);
-      const minY = Math.min(y1, y2);
-      const maxY = Math.max(y1, y2);
-      const minZ = Math.min(z1, z2);
-      const maxZ = Math.max(z1, z2);
+      let minX = Math.min(x1, x2);
+      let maxX = Math.max(x1, x2);
+      let minY = Math.min(y1, y2);
+      let maxY = Math.max(y1, y2);
+      let minZ = Math.min(z1, z2);
+      let maxZ = Math.max(z1, z2);
       const pts = parsePointsText3D(fPointsText).slice(0, 60);
       const docId = existing?.docId || generateDocId('MAP', 'GEO');
       const recId = existing?.id || `map_${Date.now()}`;
@@ -1426,7 +1596,6 @@ export function WorldMapView({
           : undefined;
       const includeAddressFields = !(canEdit && editorMenuGroup === 'plot' && !fPlotIncludeAddress);
 
-      const autoPin = deriveBoxPinInfo(minX, maxX, minZ, maxZ);
       const isPlotKind = kindToMenuGroup(resolvedKind) === 'plot';
       const isHousingOrSection = resolvedKind === 'housing_area' || resolvedKind === 'section';
       const isRoadKind = resolvedKind === 'road';
@@ -1437,7 +1606,9 @@ export function WorldMapView({
       const parsedFlatW = fFlatWidth.trim() ? Math.max(1, Math.floor(Number(fFlatWidth) || 0)) : undefined;
       const parsedFlatL = fFlatLength.trim() ? Math.max(1, Math.floor(Number(fFlatLength) || 0)) : undefined;
       const parsedFlatH = fFlatHeight.trim() ? Math.max(1, Math.floor(Number(fFlatHeight) || 0)) : undefined;
-      const hasAptBlockSpecs = Boolean(fAptComplexName.trim() || fBlockName.trim() || parsedFloors);
+      const hasAptBlockSpecs =
+        (isPlotKind || resolvedKind === 'apartment') &&
+        Boolean(fAptComplexName.trim() || fBlockName.trim() || parsedFloors);
       const calcBlockHeight =
         parsedFloors && parsedFlatH
           ? computeApartmentBlockHeight(parsedFloors, parsedFlatH, parsedGap)
@@ -1482,6 +1653,56 @@ export function WorldMapView({
                 : 'People of the Apartment')
             ).slice(0, 100)
           : undefined;
+
+      const sanitizedAptBlocks: ApartmentBlockDef[] | undefined =
+        canEdit && resolvedKind === 'apartment' && fAptBlocks.length > 0
+          ? (fIsSingleBlock ? fAptBlocks.slice(0, 1) : fAptBlocks.slice(0, 30)).map((b, idx) => {
+              const bx1 = Math.round(Number(b.minX) || 0);
+              const bx2 = Math.round(Number(b.maxX) || 0);
+              const by1 = Math.round(Number(b.minY) || 64);
+              const by2 = Math.round(Number(b.maxY) || 64);
+              const bz1 = Math.round(Number(b.minZ) || 0);
+              const bz2 = Math.round(Number(b.maxZ) || 0);
+              const cleanCode = fIsSingleBlock
+                ? ''
+                : (b.blockCode || String.fromCharCode(65 + (idx % 26)))
+                    .trim()
+                    .toUpperCase()
+                    .replace(/[^A-Z0-9-]/g, '')
+                    .slice(0, 12) || `B${idx + 1}`;
+              return {
+                id: (b.id || `blk_${idx + 1}`).slice(0, 48),
+                blockCode: cleanCode,
+                blockName: fIsSingleBlock ? undefined : b.blockName?.trim().slice(0, 60) || undefined,
+                minX: Math.min(bx1, bx2),
+                maxX: Math.max(bx1, bx2),
+                minY: Math.min(by1, by2),
+                maxY: Math.max(by1, by2),
+                minZ: Math.min(bz1, bz2),
+                maxZ: Math.max(bz1, bz2),
+                floorCount: Math.max(0, Math.min(80, Math.floor(Number(b.floorCount) || 0))),
+                gfMode: (['lobby', 'flat', 'commercial', 'parking', 'amenities'].includes(b.gfMode)
+                  ? b.gfMode
+                  : 'lobby') as GroundFloorMode,
+                unitsPerFloor: Math.max(0, Math.min(50, Math.floor(Number(b.unitsPerFloor) || 0))),
+                floorGapBlocks: Math.max(0, Math.min(30, Math.floor(Number(b.floorGapBlocks) || 0))),
+                flatWidth: Math.max(1, Math.floor(Number(b.flatWidth) || 6)),
+                flatLength: Math.max(1, Math.floor(Number(b.flatLength) || 6)),
+                flatHeight: Math.max(1, Math.floor(Number(b.flatHeight) || 4)),
+              };
+            })
+          : undefined;
+
+      if (sanitizedAptBlocks && sanitizedAptBlocks.length > 0) {
+        minX = Math.min(minX, ...sanitizedAptBlocks.map((b) => b.minX));
+        maxX = Math.max(maxX, ...sanitizedAptBlocks.map((b) => b.maxX));
+        minY = Math.min(minY, ...sanitizedAptBlocks.map((b) => b.minY));
+        maxY = Math.max(maxY, ...sanitizedAptBlocks.map((b) => b.maxY));
+        minZ = Math.min(minZ, ...sanitizedAptBlocks.map((b) => b.minZ));
+        maxZ = Math.max(maxZ, ...sanitizedAptBlocks.map((b) => b.maxZ));
+      }
+
+      const autoPin = deriveBoxPinInfo(minX, maxX, minZ, maxZ);
 
       const payload: Record<string, unknown> = {
         docId,
@@ -1528,7 +1749,7 @@ export function WorldMapView({
             ? fAptComplexName.trim().slice(0, 100) || undefined
             : undefined,
         blockName:
-          canEdit && (isPlotKind || resolvedKind === 'apartment')
+          canEdit && (isPlotKind || (resolvedKind === 'apartment' && !fIsSingleBlock))
             ? fBlockName.trim().slice(0, 40) || undefined
             : undefined,
         floorCount: canEdit && hasAptBlockSpecs && parsedFloors !== undefined ? parsedFloors : undefined,
@@ -1540,6 +1761,8 @@ export function WorldMapView({
         blockWidth: canEdit && hasAptBlockSpecs ? footprint.width : undefined,
         blockLength: canEdit && hasAptBlockSpecs ? footprint.length : undefined,
         blockHeight: canEdit && hasAptBlockSpecs && calcBlockHeight !== undefined ? calcBlockHeight : undefined,
+        isSingleBlock: canEdit && resolvedKind === 'apartment' ? fIsSingleBlock : undefined,
+        apartmentBlocks: sanitizedAptBlocks,
         ownershipType: resolvedOwnershipType,
         ownerBusinessDocId: linkedBizDocId,
         ownerBusinessName: linkedBizName,
@@ -3022,6 +3245,298 @@ export function WorldMapView({
                   ) : null}
                 </div>
               )}
+              {fKind === 'apartment' && (
+                <div className="bg-orange-50/40 border border-orange-200 rounded-lg p-3 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-orange-950">
+                        {fIsSingleBlock
+                          ? 'Single-Block Apartment Info'
+                          : `Apartment Blocks (${fAptBlocks.length}/30)`}
+                      </p>
+                      <p className="text-[11px] text-orange-900/80">
+                        {fIsSingleBlock
+                          ? 'Goes directly to block info linked to this apartment. Flat numbers have no block prefix (e.g. 01, 02 or 101, 102).'
+                          : 'Only the apartment complex appears on the map. Blocks and auto-numbered flats appear inside Info.'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="inline-flex rounded-md border border-orange-300 bg-white p-0.5 text-[11px] font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => switchApartmentBlockMode(true)}
+                          className={`px-2 py-1 rounded cursor-pointer ${
+                            fIsSingleBlock
+                              ? 'bg-orange-600 text-white'
+                              : 'text-orange-900 hover:bg-orange-50'
+                          }`}
+                        >
+                          Single Block
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => switchApartmentBlockMode(false)}
+                          className={`px-2 py-1 rounded cursor-pointer ${
+                            !fIsSingleBlock
+                              ? 'bg-orange-600 text-white'
+                              : 'text-orange-900 hover:bg-orange-50'
+                          }`}
+                        >
+                          Multi-Block
+                        </button>
+                      </div>
+                      {!fIsSingleBlock && (
+                        <button
+                          type="button"
+                          onClick={addApartmentBlock}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-orange-600 text-white rounded-md hover:bg-orange-700 cursor-pointer shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Add Block
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {fAptBlocks.length === 0 ? (
+                    <p className="text-[11px] text-slate-600 bg-white border border-dashed border-orange-200 rounded-md px-3 py-2">
+                      No blocks added yet. Click <strong>+ Add Block</strong> to define each block&apos;s unique area (X×Y×Z), gap, Ground Floor mode, rooms per floor, and unique flat size — or switch to <strong>Single Block</strong>.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5 max-h-96 overflow-y-auto pr-0.5">
+                      {(fIsSingleBlock ? fAptBlocks.slice(0, 1) : fAptBlocks).map((blk) => {
+                        const w = Math.max(1, Math.abs(Math.round(blk.maxX) - Math.round(blk.minX)) + 1);
+                        const h = Math.max(1, Math.abs(Math.round(blk.maxY) - Math.round(blk.minY)) + 1);
+                        const l = Math.max(1, Math.abs(Math.round(blk.maxZ) - Math.round(blk.minZ)) + 1);
+                        const autoH = computeBlockDefHeight(blk);
+                        const upperFl = Math.max(0, Math.floor(Number(blk.floorCount) || 0));
+                        const upf = Math.max(0, Math.floor(Number(blk.unitsPerFloor) || 0));
+                        const totalFlatsInBlk = (blk.gfMode === 'flat' ? 1 : 0) * upf + upperFl * upf;
+                        const sampleNums: string[] = [];
+                        if (upf > 0) {
+                          if (blk.gfMode === 'flat') {
+                            sampleNums.push(formatAutoFlatNumber(blk.blockCode, 0, 1, upf, fIsSingleBlock));
+                            if (upf > 1) sampleNums.push(formatAutoFlatNumber(blk.blockCode, 0, upf, upf, fIsSingleBlock));
+                          }
+                          if (upperFl >= 1) {
+                            sampleNums.push(formatAutoFlatNumber(blk.blockCode, 1, 1, upf, fIsSingleBlock));
+                            if (upf > 1) sampleNums.push(formatAutoFlatNumber(blk.blockCode, 1, 2, upf, fIsSingleBlock));
+                          }
+                          if (upperFl >= 2) {
+                            sampleNums.push(formatAutoFlatNumber(blk.blockCode, 2, 1, upf, fIsSingleBlock));
+                            if (upf > 1) sampleNums.push(formatAutoFlatNumber(blk.blockCode, 2, 2, upf, fIsSingleBlock));
+                          }
+                        }
+                        return (
+                          <div
+                            key={blk.id}
+                            className="bg-white border border-orange-200 rounded-lg p-2.5 space-y-2"
+                          >
+                            {!fIsSingleBlock && (
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                                  <div className="w-20">
+                                    <label className="block text-[10px] font-medium text-slate-500">Code</label>
+                                    <input
+                                      type="text"
+                                      maxLength={12}
+                                      value={blk.blockCode}
+                                      onChange={(e) =>
+                                        updateApartmentBlock(blk.id, { blockCode: e.target.value.toUpperCase() })
+                                      }
+                                      placeholder="A"
+                                      className="w-full px-2 py-1 text-xs font-mono uppercase bg-slate-50 border border-slate-300 rounded"
+                                    />
+                                  </div>
+                                  <div className="flex-1">
+                                    <label className="block text-[10px] font-medium text-slate-500">Block Name</label>
+                                    <input
+                                      type="text"
+                                      maxLength={60}
+                                      value={blk.blockName || ''}
+                                      onChange={(e) => updateApartmentBlock(blk.id, { blockName: e.target.value })}
+                                      placeholder={`Tower ${blk.blockCode || 'A'}`}
+                                      className="w-full px-2 py-1 text-xs bg-slate-50 border border-slate-300 rounded"
+                                    />
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => removeApartmentBlock(blk.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded hover:bg-rose-100 cursor-pointer"
+                                  title="Remove Block"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  Remove
+                                </button>
+                              </div>
+                            )}
+
+                            <div className="bg-slate-50 border border-slate-200 rounded p-2 space-y-1.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[10px] font-semibold text-slate-700">
+                                  Block Area X×Y×Z (Size: {w}W × {h}H × {l}L blk)
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => syncApartmentBlockMaxY(blk.id)}
+                                  className="px-1.5 py-0.5 text-[10px] font-semibold bg-white border border-orange-300 text-orange-800 rounded hover:bg-orange-50 cursor-pointer"
+                                >
+                                  Sync Max Y ({autoH}H)
+                                </button>
+                              </div>
+                              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                                {(
+                                  [
+                                    ['minX', 'Min X'],
+                                    ['maxX', 'Max X'],
+                                    ['minY', 'Min Y'],
+                                    ['maxY', 'Max Y'],
+                                    ['minZ', 'Min Z'],
+                                    ['maxZ', 'Max Z'],
+                                  ] as const
+                                ).map(([field, label]) => (
+                                  <div key={field}>
+                                    <label className="block text-[9px] font-medium text-slate-500">{label}</label>
+                                    <input
+                                      type="number"
+                                      value={blk[field]}
+                                      onChange={(e) =>
+                                        updateApartmentBlock(blk.id, { [field]: Number(e.target.value) })
+                                      }
+                                      className="w-full px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded"
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                              <div>
+                                <label className="block text-[10px] font-medium text-slate-600">Upper Floors</label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={80}
+                                  value={blk.floorCount}
+                                  onChange={(e) =>
+                                    updateApartmentBlock(blk.id, { floorCount: Math.max(0, Number(e.target.value) || 0) })
+                                  }
+                                  className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-medium text-slate-600">Ground Floor (GF)</label>
+                                <select
+                                  value={blk.gfMode}
+                                  onChange={(e) =>
+                                    updateApartmentBlock(blk.id, { gfMode: e.target.value as GroundFloorMode })
+                                  }
+                                  className="w-full px-1.5 py-1 text-[11px] bg-white border border-slate-300 rounded"
+                                >
+                                  {(Object.keys(GROUND_FLOOR_MODE_LABELS) as GroundFloorMode[]).map((mode) => (
+                                    <option key={mode} value={mode}>
+                                      {GROUND_FLOOR_MODE_LABELS[mode]}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-medium text-slate-600">Rooms / Floor</label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={50}
+                                  value={blk.unitsPerFloor}
+                                  onChange={(e) =>
+                                    updateApartmentBlock(blk.id, {
+                                      unitsPerFloor: Math.max(0, Number(e.target.value) || 0),
+                                    })
+                                  }
+                                  className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-medium text-slate-600">Line Gap (0 ok)</label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={30}
+                                  value={blk.floorGapBlocks}
+                                  onChange={(e) =>
+                                    updateApartmentBlock(blk.id, {
+                                      floorGapBlocks: Math.max(0, Number(e.target.value) || 0),
+                                    })
+                                  }
+                                  className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-2">
+                              <div>
+                                <label className="block text-[10px] font-medium text-slate-600">Flat Width (X)</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={blk.flatWidth}
+                                  onChange={(e) =>
+                                    updateApartmentBlock(blk.id, { flatWidth: Math.max(1, Number(e.target.value) || 1) })
+                                  }
+                                  className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-medium text-slate-600">Flat Length (Z)</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={blk.flatLength}
+                                  onChange={(e) =>
+                                    updateApartmentBlock(blk.id, { flatLength: Math.max(1, Number(e.target.value) || 1) })
+                                  }
+                                  className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-medium text-slate-600">Flat Height (Y)</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={blk.flatHeight}
+                                  onChange={(e) =>
+                                    updateApartmentBlock(blk.id, { flatHeight: Math.max(1, Number(e.target.value) || 1) })
+                                  }
+                                  className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono bg-orange-50/70 border border-orange-200 rounded px-2 py-1 text-orange-950">
+                              <span>
+                                Auto-Numbering (
+                                {fIsSingleBlock
+                                  ? upf === 1
+                                    ? 'Single · Floor only → 01, 02'
+                                    : `Single · ${upf}/floor → Floor+No`
+                                  : upf === 1
+                                  ? '1/floor → Block+Floor'
+                                  : `${upf}/floor → Block+Floor+No`}
+                                ):{' '}
+                                <strong>{sampleNums.length > 0 ? sampleNums.join(', ') : 'None'}</strong>
+                                {totalFlatsInBlk > sampleNums.length ? ' ...' : ''}
+                              </span>
+                              <span className="font-semibold">
+                                {totalFlatsInBlk} {totalFlatsInBlk === 1 ? 'Flat' : 'Flats'} · Flat {blk.flatWidth}×{blk.flatLength}×{blk.flatHeight}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5">
                 <CascadingLocationFields
                   compact
@@ -3667,45 +4182,6 @@ export function WorldMapView({
                 </g>
               )}
 
-              {/* Grouped Apartment Complex Hulls (adds together all blocks in the same complex) */}
-              {apartmentComplexGroups.map((grp) => {
-                const pad = 2;
-                const gx = grp.minX - pad;
-                const gz = grp.minZ - pad;
-                const gw = Math.max(4, grp.maxX - grp.minX + 1 + pad * 2);
-                const gh = Math.max(4, grp.maxZ - grp.minZ + 1 + pad * 2);
-                const showHull = grp.totalBlocks > 0 && (kindFilter === 'ALL' || kindFilter === 'apartment' || kindFilter === 'housing_area');
-                if (!showHull) return null;
-                return (
-                  <g key={`aptgrp_${grp.complexName}`} pointerEvents="none">
-                    <rect
-                      x={gx}
-                      y={gz}
-                      width={gw}
-                      height={gh}
-                      rx={1.5}
-                      fill="rgba(234, 88, 12, 0.08)"
-                      stroke="#ea580c"
-                      strokeWidth={2 / zoom}
-                      strokeDasharray={`${6 / zoom} ${3 / zoom}`}
-                    />
-                    <text
-                      x={gx + gw / 2}
-                      y={gz - 2.5 / zoom}
-                      textAnchor="middle"
-                      fontSize={10.5 / zoom}
-                      fontWeight={800}
-                      fill="#9a3412"
-                      stroke="#ffffff"
-                      strokeWidth={2.8 / zoom}
-                      paintOrder="stroke"
-                    >
-                      {grp.complexName} ({grp.totalBlocks} {grp.totalBlocks === 1 ? 'Block' : 'Blocks'})
-                    </text>
-                  </g>
-                );
-              })}
-
               {/* Claimed Citizen Plots Layer */}
               {showPlotsLayer &&
                 filteredPlots.map((pl) => {
@@ -3949,7 +4425,7 @@ export function WorldMapView({
 
                     {/* Housing Plot / Claimed / Private House / Semi-Public Road / Grouped Apartment Complex Status Badges */}
                     {(() => {
-                      const item = selected.item;
+                      const item = mapFeatures.find((m) => m.id === selected.item.id) || selected.item;
                       const isPlotItem = kindToMenuGroup(item.kind) === 'plot';
                       const claimed = isPlotItem ? isPreCutPlotClaimed(item, plots) : false;
                       const semiPublicRoad = isSemiPublicDecoratedRoad(item);
@@ -4044,131 +4520,378 @@ export function WorldMapView({
                               </span>
                             )}
                           </div>
-                          {complexName && (
-                            <div className="bg-orange-50/70 border border-orange-200 rounded-lg px-2.5 py-2 text-orange-950 space-y-1.5">
-                              <div className="flex flex-wrap items-center justify-between gap-1">
-                                <p className="font-semibold">
-                                  {complexName}
-                                  {item.blockName ? ` · ${item.blockName}` : ''}
-                                </p>
-                                {complexGroup && (
-                                  <span className="text-[10px] font-mono font-semibold bg-white border border-orange-200 rounded px-1.5 py-0.5">
-                                    {complexGroup.totalBlocks} Blocks · {complexGroup.totalFloors}F · {complexGroup.totalFlats} Flats
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-[10px] text-orange-900">
-                                Public Map: Complex &amp; Blocks only · Internal floors/flats below are for buying &amp; ownership records.
-                              </p>
-                              {(item.floorCount || item.blockHeight) && (
-                                <p className="text-[10px] font-mono text-orange-900">
-                                  This Block: {item.blockWidth || Math.abs(item.maxX - item.minX) + 1}×{item.blockLength || Math.abs(item.maxZ - item.minZ) + 1}
-                                  {item.blockHeight ? `×${item.blockHeight}H` : ''} blk
-                                  {item.floorCount ? ` · ${item.floorCount}F` : ''}
-                                  {item.unitsPerFloor ? ` · ${item.unitsPerFloor}/floor` : ''}
-                                  {item.floorGapBlocks !== undefined ? ` · Gap ${item.floorGapBlocks}` : ''}
-                                </p>
-                              )}
-                              {complexGroup && complexGroup.blocks.length > 0 && (
-                                <div className="space-y-1 pt-1 border-t border-orange-200/80">
-                                  <p className="text-[10px] font-semibold text-orange-950">
-                                    Combined Complex Blocks ({complexGroup.totalBlocks}) · Area {complexGroup.totalFootprintArea} blk²
+                          {complexName && (() => {
+                            const isSingleBlk = Boolean(item.isSingleBlock);
+                            const inlineBlocks = item.apartmentBlocks || [];
+                            const hasInlineBlocks = inlineBlocks.length > 0;
+                            const inlineBlocksWithFlats = hasInlineBlocks
+                              ? (isSingleBlk ? inlineBlocks.slice(0, 1) : inlineBlocks).map((blk) => {
+                                  const flatUnits = generateFlatsFromBlockDef(complexName, blk, plots, isSingleBlk);
+                                  const ownedCount = flatUnits.filter((f) => Boolean(f.ownedPlot)).length;
+                                  const bW = Math.max(1, Math.abs(Math.round(blk.maxX) - Math.round(blk.minX)) + 1);
+                                  const bH = Math.max(1, Math.abs(Math.round(blk.maxY) - Math.round(blk.minY)) + 1);
+                                  const bL = Math.max(1, Math.abs(Math.round(blk.maxZ) - Math.round(blk.minZ)) + 1);
+                                  return { blk, flatUnits, ownedCount, bW, bH, bL };
+                                })
+                              : [];
+                            const totalInlineFlats = inlineBlocksWithFlats.reduce((s, x) => s + x.flatUnits.length, 0);
+                            const totalInlineOwned = inlineBlocksWithFlats.reduce((s, x) => s + x.ownedCount, 0);
+
+                            return (
+                              <div className="bg-orange-50/70 border border-orange-200 rounded-lg px-2.5 py-2 text-orange-950 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-1">
+                                  <p className="font-semibold">
+                                    {complexName}
+                                    {!hasInlineBlocks && item.blockName ? ` · ${item.blockName}` : ''}
                                   </p>
-                                  <div className="flex flex-wrap gap-1">
-                                    {complexGroup.blocks.map((blk) => (
-                                      <button
-                                        key={blk.key}
-                                        type="button"
-                                        onClick={() => focusBox(blk.minX, blk.maxX, blk.minZ, blk.maxZ)}
-                                        className="px-1.5 py-0.5 text-[10px] font-mono bg-white border border-orange-300 rounded hover:bg-orange-100 cursor-pointer"
-                                      >
-                                        {blk.plotCode ? `${blk.plotCode} · ` : ''}{blk.blockName} ({blk.floorCount}F/{blk.totalFlats}u)
-                                      </button>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
-                              {complexGroup && complexGroup.decoratedRoads.length > 0 && (
-                                <p className="text-[10px] text-amber-900">
-                                  Semi-Public Decorated Roads (Public Access): {complexGroup.decoratedRoads.map((rd) => rd.name).join(', ')}
-                                </p>
-                              )}
-                              {generatedFlats.length > 0 && (
-                                <div className="pt-1 border-t border-orange-200/80 space-y-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => setShowInspectorFlats((v) => !v)}
-                                    className="w-full flex items-center justify-between text-[10px] font-semibold text-orange-950 bg-white border border-orange-200 rounded px-2 py-1 hover:bg-orange-100/70 cursor-pointer"
-                                  >
-                                    <span>
-                                      Auto-Generated Floors &amp; Flats ({generatedFlats.filter((f) => f.ownedPlot).length}/{generatedFlats.length} Owned)
+                                  {hasInlineBlocks ? (
+                                    <span className="text-[10px] font-mono font-semibold bg-white border border-orange-200 rounded px-1.5 py-0.5">
+                                      {isSingleBlk
+                                        ? `Single Block · ${totalInlineOwned}/${totalInlineFlats} Owned`
+                                        : `${inlineBlocks.length} ${inlineBlocks.length === 1 ? 'Block' : 'Blocks'} · ${totalInlineOwned}/${totalInlineFlats} Owned`}
                                     </span>
-                                    <span>{showInspectorFlats ? 'Hide' : 'View / Buy'}</span>
-                                  </button>
-                                  {showInspectorFlats && (
-                                    <div className="max-h-44 overflow-y-auto bg-white border border-orange-200 rounded divide-y divide-slate-100">
-                                      {generatedFlats.map((u) => (
-                                        <div
-                                          key={u.flatNumber}
-                                          className="flex items-center justify-between gap-2 px-2 py-1 text-[10px] font-mono"
-                                        >
-                                          <div className="min-w-0">
-                                            <span className="font-bold text-slate-900">Flat {u.flatNumber}</span>{' '}
-                                            <span className="text-slate-500">F{u.floorNumber} · Y[{u.minY}..{u.maxY}]</span>
-                                          </div>
-                                          {u.ownedPlot ? (
-                                            <span className="text-amber-800 font-semibold truncate">
-                                              Owned: {getOwnershipDisplayLabel(u.ownedPlot, citizens)}
-                                            </span>
-                                          ) : onClaimAreaFromMap ? (
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                onClaimAreaFromMap({
-                                                  name: `${complexName} ${item.blockName || ''} Flat ${u.flatNumber}`.trim(),
-                                                  areaCode: item.areaCode || 'MC-02',
-                                                  plotType: 'apt_building',
-                                                  minX: item.minX,
-                                                  maxX: Math.min(item.maxX, item.minX + u.flatWidth - 1),
-                                                  yLevel: u.minY,
-                                                  maxYLevel: u.maxY,
-                                                  minZ: item.minZ,
-                                                  maxZ: Math.min(item.maxZ, item.minZ + u.flatLength - 1),
-                                                  buildingName: complexName,
-                                                  stackLabel: `Floor ${u.floorNumber} · Flat ${u.flatNumber}`,
-                                                  housingPrefix: item.housingPrefix,
-                                                  plotCode: item.plotCode,
-                                                  isPrivateHouse: false,
-                                                  apartmentComplexName: complexName,
-                                                  blockName: item.blockName,
-                                                  floorCount: item.floorCount,
-                                                  unitsPerFloor: item.unitsPerFloor,
-                                                  floorGapBlocks: item.floorGapBlocks,
-                                                  flatWidth: u.flatWidth,
-                                                  flatLength: u.flatLength,
-                                                  flatHeight: u.flatHeight,
-                                                  flatNumber: u.flatNumber,
-                                                  ownershipType: item.ownershipType || 'private_person',
-                                                  ownerBusinessDocId: item.ownerBusinessDocId,
-                                                  ownerBusinessName: item.ownerBusinessName,
-                                                  ownerGroupLabel: item.ownerGroupLabel,
-                                                })
-                                              }
-                                              className="px-1.5 py-0.5 text-[9px] font-sans font-semibold bg-emerald-700 text-white rounded hover:bg-emerald-800 cursor-pointer shrink-0"
-                                            >
-                                              Buy / Claim
-                                            </button>
+                                  ) : complexGroup ? (
+                                    <span className="text-[10px] font-mono font-semibold bg-white border border-orange-200 rounded px-1.5 py-0.5">
+                                      {complexGroup.totalBlocks} Blocks · {complexGroup.totalFloors}F · {complexGroup.totalFlats} Flats
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <p className="text-[10px] text-orange-900">
+                                  {isSingleBlk && hasInlineBlocks
+                                    ? 'Single-block building — flat numbers have no block prefix (e.g. 01, 102).'
+                                    : 'Public Map shows only the apartment complex. Blocks & flat availability are listed below.'}
+                                </p>
+
+                                {hasInlineBlocks && isSingleBlk ? (
+                                  inlineBlocksWithFlats.map(({ blk, flatUnits, ownedCount, bW, bH, bL }) => {
+                                    const availCount = Math.max(0, flatUnits.length - ownedCount);
+                                    return (
+                                      <div key={blk.id} className="space-y-1.5 pt-1 border-t border-orange-200/80">
+                                        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono text-slate-700">
+                                          <span>
+                                            {bW}×{bH}×{bL} blk · {blk.floorCount}F + GF ({blk.gfMode}) · Gap {blk.floorGapBlocks} · {blk.unitsPerFloor}/floor · Flat {blk.flatWidth}×{blk.flatLength}×{blk.flatHeight}
+                                          </span>
+                                          <span
+                                            className={`font-sans text-[9px] font-semibold px-1.5 py-0.5 rounded border shrink-0 ${
+                                              availCount > 0
+                                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                                            }`}
+                                          >
+                                            {availCount > 0 ? `${availCount} Avail` : 'All Owned'}
+                                          </span>
+                                        </div>
+                                        <div className="bg-white border border-orange-200 rounded-md divide-y divide-slate-100 max-h-56 overflow-y-auto">
+                                          {flatUnits.length === 0 ? (
+                                            <p className="px-2.5 py-2 text-[10px] text-slate-500">
+                                              No flats configured (0 rooms/floor).
+                                            </p>
                                           ) : (
-                                            <span className="text-emerald-700 font-semibold">Available</span>
+                                            flatUnits.map((u) => (
+                                              <div
+                                                key={u.flatNumber}
+                                                className="flex items-center justify-between gap-2 px-2.5 py-1 text-[10px] font-mono"
+                                              >
+                                                <div className="min-w-0">
+                                                  <span className="font-bold text-slate-900">{u.flatNumber}</span>{' '}
+                                                  <span className="text-slate-500">
+                                                    {u.floorNumber === 0 ? 'GF' : `F${u.floorNumber}`} · Y[{u.minY}..{u.maxY}] · {u.flatWidth}×{u.flatLength}×{u.flatHeight}
+                                                  </span>
+                                                </div>
+                                                {u.ownedPlot ? (
+                                                  <span className="text-amber-800 font-semibold truncate">
+                                                    Owned: {getOwnershipDisplayLabel(u.ownedPlot, citizens)}
+                                                  </span>
+                                                ) : onClaimAreaFromMap ? (
+                                                  <div className="flex items-center gap-1.5 shrink-0">
+                                                    <span className="text-emerald-700 font-semibold font-sans">Available</span>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() =>
+                                                        onClaimAreaFromMap({
+                                                          name: `${complexName} Flat ${u.flatNumber}`.trim(),
+                                                          areaCode: item.areaCode || 'MC-02',
+                                                          plotType: 'apt_building',
+                                                          minX: blk.minX,
+                                                          maxX: Math.min(blk.maxX, blk.minX + u.flatWidth - 1),
+                                                          yLevel: u.minY,
+                                                          maxYLevel: u.maxY,
+                                                          minZ: blk.minZ,
+                                                          maxZ: Math.min(blk.maxZ, blk.minZ + u.flatLength - 1),
+                                                          buildingName: complexName,
+                                                          stackLabel: `${u.floorNumber === 0 ? 'GF' : `Floor ${u.floorNumber}`} · Flat ${u.flatNumber}`,
+                                                          housingPrefix: item.housingPrefix,
+                                                          plotCode: item.plotCode,
+                                                          isPrivateHouse: false,
+                                                          apartmentComplexName: complexName,
+                                                          blockName: undefined,
+                                                          floorCount: blk.floorCount,
+                                                          unitsPerFloor: blk.unitsPerFloor,
+                                                          floorGapBlocks: blk.floorGapBlocks,
+                                                          flatWidth: u.flatWidth,
+                                                          flatLength: u.flatLength,
+                                                          flatHeight: u.flatHeight,
+                                                          flatNumber: u.flatNumber,
+                                                          ownershipType: item.ownershipType || 'private_person',
+                                                          ownerBusinessDocId: item.ownerBusinessDocId,
+                                                          ownerBusinessName: item.ownerBusinessName,
+                                                          ownerGroupLabel: item.ownerGroupLabel,
+                                                        })
+                                                      }
+                                                      className="px-1.5 py-0.5 text-[9px] font-sans font-semibold bg-emerald-700 text-white rounded hover:bg-emerald-800 cursor-pointer"
+                                                    >
+                                                      Buy / Claim
+                                                    </button>
+                                                  </div>
+                                                ) : (
+                                                  <span className="text-emerald-700 font-semibold font-sans shrink-0">
+                                                    Available
+                                                  </span>
+                                                )}
+                                              </div>
+                                            ))
                                           )}
                                         </div>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          )}
+                                      </div>
+                                    );
+                                  })
+                                ) : hasInlineBlocks ? (
+                                  <div className="space-y-1.5 pt-1 border-t border-orange-200/80">
+                                    {inlineBlocksWithFlats.map(({ blk, flatUnits, ownedCount, bW, bH, bL }) => {
+                                      const isExpanded = expandedInfoBlockId === blk.id;
+                                      const availCount = Math.max(0, flatUnits.length - ownedCount);
+                                      return (
+                                        <div
+                                          key={blk.id}
+                                          className="bg-white border border-orange-200 rounded-md overflow-hidden"
+                                        >
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setExpandedInfoBlockId((prev) => (prev === blk.id ? null : blk.id))
+                                            }
+                                            className="w-full flex items-center justify-between gap-2 px-2 py-1.5 text-left hover:bg-orange-50 cursor-pointer"
+                                          >
+                                            <div className="min-w-0 flex items-start gap-1.5">
+                                              {isExpanded ? (
+                                                <ChevronDown className="w-3.5 h-3.5 text-orange-700 shrink-0 mt-0.5" />
+                                              ) : (
+                                                <ChevronRight className="w-3.5 h-3.5 text-orange-700 shrink-0 mt-0.5" />
+                                              )}
+                                              <div className="min-w-0">
+                                                <p className="text-[11px] font-semibold text-slate-900 truncate">
+                                                  Block {blk.blockCode}
+                                                  {blk.blockName && blk.blockName.toLowerCase() !== `block ${blk.blockCode}`.toLowerCase()
+                                                    ? ` — ${blk.blockName}`
+                                                    : ''}
+                                                </p>
+                                                <p className="text-[10px] font-mono text-slate-600">
+                                                  {bW}×{bH}×{bL} blk · {blk.floorCount}F + GF ({blk.gfMode}) · Gap {blk.floorGapBlocks} · {blk.unitsPerFloor}/floor · Flat {blk.flatWidth}×{blk.flatLength}×{blk.flatHeight}
+                                                </p>
+                                              </div>
+                                            </div>
+                                            <span
+                                              className={`text-[9px] font-semibold px-1.5 py-0.5 rounded border shrink-0 ${
+                                                availCount > 0
+                                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                                              }`}
+                                            >
+                                              {availCount > 0 ? `${availCount} Avail` : 'All Owned'}
+                                            </span>
+                                          </button>
+
+                                          {isExpanded && (
+                                            <div className="border-t border-orange-100 divide-y divide-slate-100 max-h-48 overflow-y-auto bg-slate-50/40">
+                                              {flatUnits.length === 0 ? (
+                                                <p className="px-2.5 py-2 text-[10px] text-slate-500">
+                                                  No flats configured for this block (0 rooms/floor).
+                                                </p>
+                                              ) : (
+                                                flatUnits.map((u) => (
+                                                  <div
+                                                    key={u.flatNumber}
+                                                    className="flex items-center justify-between gap-2 px-2.5 py-1 text-[10px] font-mono"
+                                                  >
+                                                    <div className="min-w-0">
+                                                      <span className="font-bold text-slate-900">{u.flatNumber}</span>{' '}
+                                                      <span className="text-slate-500">
+                                                        {u.floorNumber === 0 ? 'GF' : `F${u.floorNumber}`} · Y[{u.minY}..{u.maxY}] · {u.flatWidth}×{u.flatLength}×{u.flatHeight}
+                                                      </span>
+                                                    </div>
+                                                    {u.ownedPlot ? (
+                                                      <span className="text-amber-800 font-semibold truncate">
+                                                        Owned: {getOwnershipDisplayLabel(u.ownedPlot, citizens)}
+                                                      </span>
+                                                    ) : onClaimAreaFromMap ? (
+                                                      <div className="flex items-center gap-1.5 shrink-0">
+                                                        <span className="text-emerald-700 font-semibold font-sans">Available</span>
+                                                        <button
+                                                          type="button"
+                                                          onClick={() =>
+                                                            onClaimAreaFromMap({
+                                                              name: `${complexName} Block ${blk.blockCode} Flat ${u.flatNumber}`.trim(),
+                                                              areaCode: item.areaCode || 'MC-02',
+                                                              plotType: 'apt_building',
+                                                              minX: blk.minX,
+                                                              maxX: Math.min(blk.maxX, blk.minX + u.flatWidth - 1),
+                                                              yLevel: u.minY,
+                                                              maxYLevel: u.maxY,
+                                                              minZ: blk.minZ,
+                                                              maxZ: Math.min(blk.maxZ, blk.minZ + u.flatLength - 1),
+                                                              buildingName: complexName,
+                                                              stackLabel: `${u.floorNumber === 0 ? 'GF' : `Floor ${u.floorNumber}`} · Flat ${u.flatNumber}`,
+                                                              housingPrefix: item.housingPrefix,
+                                                              plotCode: item.plotCode,
+                                                              isPrivateHouse: false,
+                                                              apartmentComplexName: complexName,
+                                                              blockName: blk.blockCode,
+                                                              floorCount: blk.floorCount,
+                                                              unitsPerFloor: blk.unitsPerFloor,
+                                                              floorGapBlocks: blk.floorGapBlocks,
+                                                              flatWidth: u.flatWidth,
+                                                              flatLength: u.flatLength,
+                                                              flatHeight: u.flatHeight,
+                                                              flatNumber: u.flatNumber,
+                                                              ownershipType: item.ownershipType || 'private_person',
+                                                              ownerBusinessDocId: item.ownerBusinessDocId,
+                                                              ownerBusinessName: item.ownerBusinessName,
+                                                              ownerGroupLabel: item.ownerGroupLabel,
+                                                            })
+                                                          }
+                                                          className="px-1.5 py-0.5 text-[9px] font-sans font-semibold bg-emerald-700 text-white rounded hover:bg-emerald-800 cursor-pointer"
+                                                        >
+                                                          Buy / Claim
+                                                        </button>
+                                                      </div>
+                                                    ) : (
+                                                      <span className="text-emerald-700 font-semibold font-sans shrink-0">
+                                                        Available
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                ))
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                ) : (
+                                  <>
+                                    {(item.floorCount || item.blockHeight) && (
+                                      <p className="text-[10px] font-mono text-orange-900">
+                                        This Block: {item.blockWidth || Math.abs(item.maxX - item.minX) + 1}×{item.blockLength || Math.abs(item.maxZ - item.minZ) + 1}
+                                        {item.blockHeight ? `×${item.blockHeight}H` : ''} blk
+                                        {item.floorCount ? ` · ${item.floorCount}F` : ''}
+                                        {item.unitsPerFloor ? ` · ${item.unitsPerFloor}/floor` : ''}
+                                        {item.floorGapBlocks !== undefined ? ` · Gap ${item.floorGapBlocks}` : ''}
+                                      </p>
+                                    )}
+                                    {complexGroup && complexGroup.blocks.length > 0 && (
+                                      <div className="space-y-1 pt-1 border-t border-orange-200/80">
+                                        <p className="text-[10px] font-semibold text-orange-950">
+                                          Blocks ({complexGroup.totalBlocks}) · Area {complexGroup.totalFootprintArea} blk²
+                                        </p>
+                                        <div className="flex flex-wrap gap-1">
+                                          {complexGroup.blocks.map((blk) => (
+                                            <button
+                                              key={blk.key}
+                                              type="button"
+                                              onClick={() => focusBox(blk.minX, blk.maxX, blk.minZ, blk.maxZ)}
+                                              className="px-1.5 py-0.5 text-[10px] font-mono bg-white border border-orange-300 rounded hover:bg-orange-100 cursor-pointer"
+                                            >
+                                              {blk.plotCode ? `${blk.plotCode} · ` : ''}{blk.blockName} ({blk.floorCount}F/{blk.totalFlats}u)
+                                            </button>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    )}
+                                    {generatedFlats.length > 0 && (
+                                      <div className="pt-1 border-t border-orange-200/80 space-y-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => setShowInspectorFlats((v) => !v)}
+                                          className="w-full flex items-center justify-between text-[10px] font-semibold text-orange-950 bg-white border border-orange-200 rounded px-2 py-1 hover:bg-orange-100/70 cursor-pointer"
+                                        >
+                                          <span>
+                                            Auto-Generated Floors &amp; Flats ({generatedFlats.filter((f) => f.ownedPlot).length}/{generatedFlats.length} Owned)
+                                          </span>
+                                          <span>{showInspectorFlats ? 'Hide' : 'View / Buy'}</span>
+                                        </button>
+                                        {showInspectorFlats && (
+                                          <div className="max-h-44 overflow-y-auto bg-white border border-orange-200 rounded divide-y divide-slate-100">
+                                            {generatedFlats.map((u) => (
+                                              <div
+                                                key={u.flatNumber}
+                                                className="flex items-center justify-between gap-2 px-2 py-1 text-[10px] font-mono"
+                                              >
+                                                <div className="min-w-0">
+                                                  <span className="font-bold text-slate-900">Flat {u.flatNumber}</span>{' '}
+                                                  <span className="text-slate-500">F{u.floorNumber} · Y[{u.minY}..{u.maxY}]</span>
+                                                </div>
+                                                {u.ownedPlot ? (
+                                                  <span className="text-amber-800 font-semibold truncate">
+                                                    Owned: {getOwnershipDisplayLabel(u.ownedPlot, citizens)}
+                                                  </span>
+                                                ) : onClaimAreaFromMap ? (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      onClaimAreaFromMap({
+                                                        name: `${complexName} ${item.blockName || ''} Flat ${u.flatNumber}`.trim(),
+                                                        areaCode: item.areaCode || 'MC-02',
+                                                        plotType: 'apt_building',
+                                                        minX: item.minX,
+                                                        maxX: Math.min(item.maxX, item.minX + u.flatWidth - 1),
+                                                        yLevel: u.minY,
+                                                        maxYLevel: u.maxY,
+                                                        minZ: item.minZ,
+                                                        maxZ: Math.min(item.maxZ, item.minZ + u.flatLength - 1),
+                                                        buildingName: complexName,
+                                                        stackLabel: `Floor ${u.floorNumber} · Flat ${u.flatNumber}`,
+                                                        housingPrefix: item.housingPrefix,
+                                                        plotCode: item.plotCode,
+                                                        isPrivateHouse: false,
+                                                        apartmentComplexName: complexName,
+                                                        blockName: item.blockName,
+                                                        floorCount: item.floorCount,
+                                                        unitsPerFloor: item.unitsPerFloor,
+                                                        floorGapBlocks: item.floorGapBlocks,
+                                                        flatWidth: u.flatWidth,
+                                                        flatLength: u.flatLength,
+                                                        flatHeight: u.flatHeight,
+                                                        flatNumber: u.flatNumber,
+                                                        ownershipType: item.ownershipType || 'private_person',
+                                                        ownerBusinessDocId: item.ownerBusinessDocId,
+                                                        ownerBusinessName: item.ownerBusinessName,
+                                                        ownerGroupLabel: item.ownerGroupLabel,
+                                                      })
+                                                    }
+                                                    className="px-1.5 py-0.5 text-[9px] font-sans font-semibold bg-emerald-700 text-white rounded hover:bg-emerald-800 cursor-pointer shrink-0"
+                                                  >
+                                                    Buy / Claim
+                                                  </button>
+                                                ) : (
+                                                  <span className="text-emerald-700 font-semibold">Available</span>
+                                                )}
+                                              </div>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
+                                  </>
+                                )}
+                                {complexGroup && complexGroup.decoratedRoads.length > 0 && (
+                                  <p className="text-[10px] text-amber-900">
+                                    Semi-Public Decorated Roads (Public Access): {complexGroup.decoratedRoads.map((rd) => rd.name).join(', ')}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     })()}
