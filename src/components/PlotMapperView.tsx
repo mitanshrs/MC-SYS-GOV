@@ -8,6 +8,13 @@ import {
 } from '../lib/chunkPinCode';
 import { generateDocId, ionToEmr } from '../lib/currency';
 import {
+  collectApartmentComplexNames,
+  computeApartmentBlockHeight,
+  computeApartmentFloorBands,
+  computePlotFootprint,
+  formatHousingPlotCode,
+} from '../lib/housingHelpers';
+import {
   executeFlexibleDebit,
   FlexibleChargeSelection,
   PRIORITY_PRESETS,
@@ -64,6 +71,17 @@ export interface PlotPrefillClaim {
   addressLine?: string;
   buildingName?: string;
   stackLabel?: string;
+  housingPrefix?: string;
+  plotCode?: string;
+  isPrivateHouse?: boolean;
+  apartmentComplexName?: string;
+  blockName?: string;
+  floorCount?: number;
+  unitsPerFloor?: number;
+  floorGapBlocks?: number;
+  flatWidth?: number;
+  flatLength?: number;
+  flatHeight?: number;
 }
 
 interface PlotMapperViewProps {
@@ -141,6 +159,10 @@ export function PlotMapperView({
         p.stackLabel || '',
         p.buildingName || '',
         p.addressLine || '',
+        p.plotCode || '',
+        p.housingPrefix || '',
+        p.apartmentComplexName || '',
+        p.blockName || '',
         p.pinCode || autoPin.primaryPin,
         autoPin.primaryPin,
         autoPin.formattedPrimaryPin,
@@ -187,6 +209,20 @@ export function PlotMapperView({
   const [newBuildingName, setNewBuildingName] = useState('');
   const [newStackLabel, setNewStackLabel] = useState('');
   const [newAddressLine, setNewAddressLine] = useState('');
+  // Housing / Pre-Cut Plot & Apartment Complex / Block Ownership Spec state
+  const [newHousingPrefix, setNewHousingPrefix] = useState('P');
+  const [newPlotCode, setNewPlotCode] = useState('');
+  const [newIsPrivateHouse, setNewIsPrivateHouse] = useState(true);
+  const [newAptComplexName, setNewAptComplexName] = useState('');
+  const [newCustomComplex, setNewCustomComplex] = useState(false);
+  const [newBlockName, setNewBlockName] = useState('');
+  const [newFloorCount, setNewFloorCount] = useState('3');
+  const [newUnitsPerFloor, setNewUnitsPerFloor] = useState('4');
+  const [newFloorGapBlocks, setNewFloorGapBlocks] = useState('0');
+  const [newFlatWidth, setNewFlatWidth] = useState('6');
+  const [newFlatLength, setNewFlatLength] = useState('6');
+  const [newFlatHeight, setNewFlatHeight] = useState('4');
+  const [newFlatNumber, setNewFlatNumber] = useState('');
   const [newCitizenDocId, setNewCitizenDocId] = useState(scopedCitizenDocId || '');
   const [newAgentAuthorized, setNewAgentAuthorized] = useState(true);
   const [newAreaCode, setNewAreaCode] = useState(areas[0]?.fullCode || 'MC-02');
@@ -204,6 +240,11 @@ export function PlotMapperView({
   const [plotPriorityTier, setPlotPriorityTier] = useState<PriorityTierChoice>('Standard');
   const [plotCustomPriorityIon, setPlotCustomPriorityIon] = useState('100');
   const [submitting, setSubmitting] = useState(false);
+
+  const apartmentComplexList = useMemo(
+    () => collectApartmentComplexNames(mapFeatures, plots),
+    [mapFeatures, plots]
+  );
 
   // Add single custom block to selected plot
   const [singleX, setSingleX] = useState(0);
@@ -250,6 +291,23 @@ export function PlotMapperView({
     setNewBuildingName(prefillClaim.buildingName || '');
     setNewAddressLine(prefillClaim.streetAddress || prefillClaim.addressLine || '');
     setNewStackLabel(prefillClaim.stackLabel || '');
+    setNewHousingPrefix(prefillClaim.housingPrefix || 'P');
+    setNewPlotCode(prefillClaim.plotCode || '');
+    setNewIsPrivateHouse(
+      prefillClaim.isPrivateHouse !== undefined
+        ? prefillClaim.isPrivateHouse
+        : pt === 'house'
+    );
+    setNewAptComplexName(prefillClaim.apartmentComplexName || '');
+    setNewCustomComplex(false);
+    setNewBlockName(prefillClaim.blockName || '');
+    if (prefillClaim.floorCount !== undefined) setNewFloorCount(String(prefillClaim.floorCount));
+    if (prefillClaim.unitsPerFloor !== undefined) setNewUnitsPerFloor(String(prefillClaim.unitsPerFloor));
+    if (prefillClaim.floorGapBlocks !== undefined) setNewFloorGapBlocks(String(prefillClaim.floorGapBlocks));
+    if (prefillClaim.flatWidth !== undefined) setNewFlatWidth(String(prefillClaim.flatWidth));
+    if (prefillClaim.flatLength !== undefined) setNewFlatLength(String(prefillClaim.flatLength));
+    if (prefillClaim.flatHeight !== undefined) setNewFlatHeight(String(prefillClaim.flatHeight));
+    setNewFlatNumber('');
     if (prefillClaim.areaCode) setNewAreaCode(prefillClaim.areaCode);
     setMinX(prefillClaim.minX);
     setMaxX(prefillClaim.maxX);
@@ -535,8 +593,26 @@ export function PlotMapperView({
         : 'Pending Gov Worker';
 
       const autoPlotPin = deriveBoxPinInfo(x1, x2, z1, z2).primaryPin.slice(0, 24);
-
       const cleanStreet = newAddressLine.trim().slice(0, 140) || undefined;
+      const footprint = computePlotFootprint(x1, x2, z1, z2);
+      const isAptPlot = newPlotType === 'apt_building' || Boolean(newAptComplexName.trim());
+      const isHousePlot = newPlotType === 'house';
+      const formattedCode = newPlotCode.trim()
+        ? formatHousingPlotCode(newHousingPrefix || 'P', newPlotCode)
+        : undefined;
+      const parsedFloors = isAptPlot ? Math.max(0, Math.floor(Number(newFloorCount) || 0)) : undefined;
+      const parsedUnits = isAptPlot ? Math.max(0, Math.floor(Number(newUnitsPerFloor) || 0)) : undefined;
+      const parsedGap = isAptPlot ? Math.max(0, Math.floor(Number(newFloorGapBlocks) || 0)) : undefined;
+      const parsedFlatW = isAptPlot ? Math.max(1, Math.floor(Number(newFlatWidth) || 1)) : undefined;
+      const parsedFlatL = isAptPlot ? Math.max(1, Math.floor(Number(newFlatLength) || 1)) : undefined;
+      const parsedFlatH = isAptPlot ? Math.max(1, Math.floor(Number(newFlatHeight) || 1)) : undefined;
+      const calcBlockHeight =
+        isAptPlot && parsedFloors && parsedFlatH
+          ? computeApartmentBlockHeight(parsedFloors, parsedFlatH, parsedGap ?? 0)
+          : undefined;
+      const resolvedBuildingName =
+        (isAptPlot ? newAptComplexName.trim() : '') || newBuildingName.trim();
+
       await upsertDoc(
         'plots',
         id,
@@ -552,9 +628,26 @@ export function PlotMapperView({
           roadName: includeFullAddress ? (newRoadName.trim().slice(0, 100) || undefined) : undefined,
           streetAddress: includeFullAddress ? cleanStreet : undefined,
           stackLabel: includeFullAddress ? (newStackLabel.trim().slice(0, 80) || undefined) : undefined,
-          buildingName: includeFullAddress ? (newBuildingName.trim().slice(0, 100) || undefined) : undefined,
+          buildingName: resolvedBuildingName ? resolvedBuildingName.slice(0, 100) : undefined,
           addressLine: includeFullAddress ? cleanStreet : undefined,
           pinCode: autoPlotPin,
+          housingPrefix: (isHousePlot || formattedCode) ? (newHousingPrefix.trim().toUpperCase().slice(0, 16) || undefined) : undefined,
+          plotCode: formattedCode,
+          isPrivateHouse: isHousePlot ? newIsPrivateHouse : isAptPlot ? false : undefined,
+          isClaimed: true,
+          apartmentComplexName: isAptPlot ? (newAptComplexName.trim().slice(0, 100) || undefined) : undefined,
+          blockName: isAptPlot ? (newBlockName.trim().slice(0, 40) || undefined) : undefined,
+          floorCount: parsedFloors,
+          unitsPerFloor: parsedUnits,
+          floorGapBlocks: parsedGap,
+          flatWidth: parsedFlatW,
+          flatLength: parsedFlatL,
+          flatHeight: parsedFlatH,
+          blockWidth: isAptPlot ? footprint.width : undefined,
+          blockLength: isAptPlot ? footprint.length : undefined,
+          blockHeight: calcBlockHeight,
+          publicLandOnly: isAptPlot ? true : undefined,
+          flatNumber: isAptPlot ? (newFlatNumber.trim().slice(0, 40) || undefined) : undefined,
           minX: x1,
           maxX: x2,
           minY: y1,
@@ -633,6 +726,10 @@ export function PlotMapperView({
       setNewStackLabel('');
       setNewBuildingName('');
       setNewAddressLine('');
+      setNewPlotCode('');
+      setNewAptComplexName('');
+      setNewBlockName('');
+      setNewFlatNumber('');
       notify(
         isInstant
           ? `Plot ${docId} registered (${blocks.length} blocks · Y[${y1}..${y2}]) — Instant Approval`
@@ -815,6 +912,242 @@ export function PlotMapperView({
               </select>
             </div>
           </div>
+
+          {/* House Plot Naming (P01) & Private House Status */}
+          {newPlotType === 'house' && (
+            <div className="border border-green-200 rounded-lg p-3.5 bg-green-50/60 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-green-950">
+                  Housing Area Plot Naming &amp; House Ownership Status
+                </span>
+                {newPlotCode.trim() && (
+                  <span className="px-2 py-0.5 font-mono font-bold rounded bg-white border border-green-300 text-green-900">
+                    Plot Name: {formatHousingPlotCode(newHousingPrefix || 'P', newPlotCode)}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Housing Prefix (e.g. P for Plierno)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={12}
+                    value={newHousingPrefix}
+                    onChange={(e) => setNewHousingPrefix(e.target.value.toUpperCase())}
+                    placeholder="P"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono uppercase bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Plot # / Code (e.g. 01 → P01)
+                  </label>
+                  <input
+                    type="text"
+                    value={newPlotCode}
+                    onChange={(e) => setNewPlotCode(e.target.value)}
+                    placeholder="01 or P01"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <label className="flex items-center gap-2 pb-1.5 font-semibold text-slate-800 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={newIsPrivateHouse}
+                    onChange={(e) => setNewIsPrivateHouse(e.target.checked)}
+                    className="h-4 w-4 accent-green-700 rounded cursor-pointer"
+                  />
+                  <span>Private House Plot</span>
+                </label>
+              </div>
+            </div>
+          )}
+
+          {/* Apartment Complex & Block Ownership Specs (0-gap supported, Flat No. NOT public land) */}
+          {newPlotType === 'apt_building' && (() => {
+            const fp = computePlotFootprint(minX, maxX, minZ, maxZ);
+            const fl = Math.max(0, Math.floor(Number(newFloorCount) || 0));
+            const upf = Math.max(0, Math.floor(Number(newUnitsPerFloor) || 0));
+            const gap = newFloorGapBlocks.trim() !== '' ? Math.max(0, Math.floor(Number(newFloorGapBlocks) || 0)) : 0;
+            const fw = Math.max(1, Math.floor(Number(newFlatWidth) || 1));
+            const fL = Math.max(1, Math.floor(Number(newFlatLength) || 1));
+            const fh = Math.max(1, Math.floor(Number(newFlatHeight) || 1));
+            const totalH = computeApartmentBlockHeight(fl, fh, gap);
+            const baseMinY = Math.min(minYLevel, maxYLevel);
+            const bands = computeApartmentFloorBands(baseMinY, Math.min(fl, 12), upf, fh, gap);
+            return (
+              <div className="border border-orange-200 rounded-lg p-3.5 bg-orange-50/60 space-y-3 text-xs">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-orange-950">
+                      Apartment Complex &amp; Block Ownership Specs
+                    </p>
+                    <p className="text-[11px] text-orange-900 mt-0.5">
+                      Public land shows <strong>Apartment Complex &amp; Block only</strong>. Flat No. is stored in land ownership records only.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (totalH > 0) {
+                        setMaxYLevel(baseMinY + totalH - 1);
+                        notify(`Synced Max Y to ${baseMinY + totalH - 1} (${totalH} blocks tall)`, 'info');
+                      }
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-orange-300 text-orange-950 rounded-md hover:bg-orange-100 cursor-pointer shrink-0"
+                  >
+                    Sync Max Y ({totalH}H)
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-medium text-slate-700">Apartment Name (List)</label>
+                      <button
+                        type="button"
+                        onClick={() => setNewCustomComplex((v) => !v)}
+                        className="text-[10px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                      >
+                        {newCustomComplex ? 'List' : '+ New'}
+                      </button>
+                    </div>
+                    {newCustomComplex || apartmentComplexList.length === 0 ? (
+                      <input
+                        type="text"
+                        value={newAptComplexName}
+                        onChange={(e) => setNewAptComplexName(e.target.value)}
+                        placeholder="e.g. Colo Apartments"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                      />
+                    ) : (
+                      <select
+                        value={apartmentComplexList.includes(newAptComplexName) ? newAptComplexName : newAptComplexName ? '__cur__' : ''}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === '__new__') {
+                            setNewCustomComplex(true);
+                            return;
+                          }
+                          if (v !== '__cur__') setNewAptComplexName(v);
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                      >
+                        <option value="">— Select Apartment Complex —</option>
+                        {newAptComplexName && !apartmentComplexList.includes(newAptComplexName) && (
+                          <option value="__cur__">{newAptComplexName}</option>
+                        )}
+                        {apartmentComplexList.map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                        <option value="__new__">+ New Apartment Complex...</option>
+                      </select>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">Block Name / Code</label>
+                    <input
+                      type="text"
+                      value={newBlockName}
+                      onChange={(e) => setNewBlockName(e.target.value)}
+                      placeholder="e.g. Block A"
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">Pre-Cut Plot Code (e.g. P06)</label>
+                    <input
+                      type="text"
+                      value={newPlotCode}
+                      onChange={(e) => setNewPlotCode(e.target.value)}
+                      placeholder="P06"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      Flat No. (Ownership Record Only)
+                    </label>
+                    <input
+                      type="text"
+                      value={newFlatNumber}
+                      onChange={(e) => setNewFlatNumber(e.target.value)}
+                      placeholder="Optional, e.g. 203"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-600 mb-0.5">No. of Floors</label>
+                    <input type="number" min={0} value={newFloorCount} onChange={(e) => setNewFloorCount(e.target.value)} className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg" />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-600 mb-0.5">Apts / Floor</label>
+                    <input type="number" min={0} value={newUnitsPerFloor} onChange={(e) => setNewUnitsPerFloor(e.target.value)} className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg" />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-600 mb-0.5">Floor Gap (0 ok)</label>
+                    <input type="number" min={0} value={newFloorGapBlocks} onChange={(e) => setNewFloorGapBlocks(e.target.value)} className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg" />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-600 mb-0.5">Flat Width</label>
+                    <input type="number" min={1} value={newFlatWidth} onChange={(e) => setNewFlatWidth(e.target.value)} className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg" />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-600 mb-0.5">Flat Length</label>
+                    <input type="number" min={1} value={newFlatLength} onChange={(e) => setNewFlatLength(e.target.value)} className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg" />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-600 mb-0.5">Flat Height</label>
+                    <input type="number" min={1} value={newFlatHeight} onChange={(e) => setNewFlatHeight(e.target.value)} className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg" />
+                  </div>
+                </div>
+
+                <div className="bg-white border border-orange-200 rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                  <span>
+                    Auto Block Size (from plot): <strong>{fp.width}W × {fp.length}L × {totalH}H</strong> blk
+                  </span>
+                  <span>
+                    Flat Size (independent): <strong>{fw}W × {fL}L × {fh}H</strong> blk
+                  </span>
+                  <span>
+                    Total Flats: <strong>{fl * upf}</strong> · Gap: <strong>{gap}</strong> blk
+                  </span>
+                </div>
+
+                {bands.length > 0 && (
+                  <div className="max-h-36 overflow-y-auto bg-white border border-orange-200 rounded-lg">
+                    <table className="w-full text-left border-collapse text-[11px] font-mono tabular-nums">
+                      <thead className="bg-orange-50/80 border-b border-orange-200 text-orange-950 sticky top-0">
+                        <tr>
+                          <th className="py-1 px-2.5">Floor</th>
+                          <th className="py-1 px-2.5">Ownership Y-Line</th>
+                          <th className="py-1 px-2.5">Gap Above</th>
+                          <th className="py-1 px-2.5">Flats (Record Only)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {bands.map((b) => (
+                          <tr key={b.floorNumber}>
+                            <td className="py-1 px-2.5 font-semibold">F{b.floorNumber}</td>
+                            <td className="py-1 px-2.5">Y[{b.minY}..{b.maxY}]</td>
+                            <td className="py-1 px-2.5">{b.gapAbove} blk</td>
+                            <td className="py-1 px-2.5 text-slate-600">{b.sampleFlatRange}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/70 space-y-3">
             <label className="flex items-center justify-between gap-3 cursor-pointer">
@@ -1204,11 +1537,34 @@ export function PlotMapperView({
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="text-sm font-semibold text-slate-900 truncate">{p.name}</p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {p.plotCode && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded border bg-slate-900 text-white border-slate-900 shrink-0">
+                            {p.plotCode}
+                          </span>
+                        )}
+                        <p className="text-sm font-semibold text-slate-900 truncate">
+                          {p.apartmentComplexName
+                            ? `${p.apartmentComplexName}${p.blockName ? ` · ${p.blockName}` : ''}`
+                            : p.name}
+                        </p>
                         {p.plotType && p.plotType !== 'general' && (
                           <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded border bg-emerald-50 text-emerald-800 border-emerald-200 shrink-0">
                             {PLOT_TYPE_LABELS[p.plotType]}
+                          </span>
+                        )}
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] font-semibold rounded border shrink-0 ${
+                            p.isClaimed === false
+                              ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                              : 'bg-amber-50 text-amber-900 border-amber-300'
+                          }`}
+                        >
+                          {p.isClaimed === false ? 'Unclaimed' : 'Claimed'}
+                        </span>
+                        {p.isPrivateHouse && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded border bg-green-50 text-green-900 border-green-300 shrink-0">
+                            Private House
                           </span>
                         )}
                       </div>
@@ -1340,6 +1696,87 @@ export function PlotMapperView({
                   )}
                 </div>
               </div>
+
+              {/* Apartment Complex / Block / Height / House Ownership Details */}
+              {(selectedPlot.apartmentComplexName || selectedPlot.plotCode || selectedPlot.isPrivateHouse !== undefined) && (
+                <div className="border border-orange-200 rounded-lg p-3.5 bg-orange-50/60 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {selectedPlot.plotCode && (
+                        <span className="px-2 py-0.5 font-mono font-bold rounded bg-slate-900 text-white text-[11px]">
+                          {selectedPlot.plotCode}
+                        </span>
+                      )}
+                      <span
+                        className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                          selectedPlot.isClaimed === false
+                            ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                            : 'bg-amber-50 text-amber-900 border-amber-300'
+                        }`}
+                      >
+                        {selectedPlot.isClaimed === false ? 'Unclaimed Plot' : 'Claimed Plot'}
+                      </span>
+                      {selectedPlot.isPrivateHouse !== undefined && (
+                        <span
+                          className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                            selectedPlot.isPrivateHouse
+                              ? 'bg-green-50 text-green-900 border-green-300'
+                              : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          {selectedPlot.isPrivateHouse ? 'Private House' : 'Not Private House'}
+                        </span>
+                      )}
+                    </div>
+                    {selectedPlot.apartmentComplexName && (
+                      <span className="text-[10px] font-semibold text-orange-900">
+                        Public Land: Complex &amp; Block only · Flat No. is record-only
+                      </span>
+                    )}
+                  </div>
+                  {selectedPlot.apartmentComplexName && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-white border border-orange-200 rounded-md p-2.5 font-mono text-[11px] tabular-nums">
+                      <div>
+                        <p className="text-[10px] font-sans text-slate-500">Apartment / Block</p>
+                        <p className="font-semibold text-slate-900">
+                          {selectedPlot.apartmentComplexName}
+                          {selectedPlot.blockName ? ` · ${selectedPlot.blockName}` : ''}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-sans text-slate-500">Block Size (Plot)</p>
+                        <p className="font-semibold text-slate-900">
+                          {selectedPlot.blockWidth || Math.abs(selectedPlot.maxX - selectedPlot.minX) + 1}×
+                          {selectedPlot.blockLength || Math.abs(selectedPlot.maxZ - selectedPlot.minZ) + 1}
+                          {selectedPlot.blockHeight !== undefined ? `×${selectedPlot.blockHeight}H` : ''} blk
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-sans text-slate-500">Floors / Flats / Gap</p>
+                        <p className="font-semibold text-slate-900">
+                          {selectedPlot.floorCount ?? '—'}F · {selectedPlot.unitsPerFloor ?? '—'}/F · Gap {selectedPlot.floorGapBlocks ?? 0}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-sans text-slate-500">Flat Size (Indep.)</p>
+                        <p className="font-semibold text-slate-900">
+                          {selectedPlot.flatWidth ?? '—'}×{selectedPlot.flatLength ?? '—'}×{selectedPlot.flatHeight ?? '—'} blk
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                  {selectedPlot.flatNumber && (
+                    <div className="bg-white border border-slate-200 rounded-md px-2.5 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Ownership Record Flat No.: <strong className="font-mono">{selectedPlot.flatNumber}</strong>
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        Not shown on public land
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Stacked Vertical Ownership Cross-Section at Footprint */}
               <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/70 space-y-2.5">

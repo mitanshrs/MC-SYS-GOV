@@ -61,6 +61,16 @@ import {
   parsePointsText3D,
 } from '../lib/mapBorderTools';
 import {
+  collectApartmentComplexNames,
+  collectHousingSections,
+  computeApartmentBlockHeight,
+  computePlotFootprint,
+  formatHousingPlotCode,
+  getPublicFeatureDisplayLabel,
+  isPreCutPlotClaimed,
+  isSemiPublicDecoratedRoad,
+} from '../lib/housingHelpers';
+import {
   GalleryTerrainItem,
   MapFeature,
   MapFeatureKind,
@@ -526,6 +536,17 @@ export interface MapClaimSeed {
   addressLine?: string;
   buildingName?: string;
   stackLabel?: string;
+  housingPrefix?: string;
+  plotCode?: string;
+  isPrivateHouse?: boolean;
+  apartmentComplexName?: string;
+  blockName?: string;
+  floorCount?: number;
+  unitsPerFloor?: number;
+  floorGapBlocks?: number;
+  flatWidth?: number;
+  flatLength?: number;
+  flatHeight?: number;
 }
 
 export interface WorldMapViewProps {
@@ -655,6 +676,22 @@ export function WorldMapView({
   const [fMaxZ, setFMaxZ] = useState('15');
   const [fPointsText, setFPointsText] = useState('');
   const [fNotes, setFNotes] = useState('');
+  // Housing area / pre-cut plot / semi-public road / apartment block fields
+  const [fHousingPrefix, setFHousingPrefix] = useState('P');
+  const [fPlotCode, setFPlotCode] = useState('');
+  const [fIsPrivateHouse, setFIsPrivateHouse] = useState(false);
+  const [fIsClaimed, setFIsClaimed] = useState<'auto' | 'claimed' | 'unclaimed'>('auto');
+  const [fRoadAccessType, setFRoadAccessType] = useState<'public' | 'semi_public_decorated'>('public');
+  const [fDecoratedByComplex, setFDecoratedByComplex] = useState('');
+  const [fAptComplexName, setFAptComplexName] = useState('');
+  const [fCustomComplexInput, setFCustomComplexInput] = useState(false);
+  const [fBlockName, setFBlockName] = useState('');
+  const [fFloorCount, setFFloorCount] = useState('');
+  const [fUnitsPerFloor, setFUnitsPerFloor] = useState('');
+  const [fFloorGapBlocks, setFFloorGapBlocks] = useState('0');
+  const [fFlatWidth, setFFlatWidth] = useState('');
+  const [fFlatLength, setFFlatLength] = useState('');
+  const [fFlatHeight, setFFlatHeight] = useState('4');
   const [quickCoordPaste, setQuickCoordPaste] = useState('');
   const [storeRadius, setStoreRadius] = useState('3');
   const [borderOffsetValue, setBorderOffsetValue] = useState('-3');
@@ -663,6 +700,16 @@ export function WorldMapView({
   const [preOffsetPointsBackup, setPreOffsetPointsBackup] = useState<string | null>(null);
   const [drawToolY, setDrawToolY] = useState('65');
   const [savingFeature, setSavingFeature] = useState(false);
+
+  const apartmentComplexList = useMemo(
+    () => collectApartmentComplexNames(mapFeatures, plots),
+    [mapFeatures, plots]
+  );
+
+  const housingSectionsList = useMemo(
+    () => collectHousingSections(mapFeatures),
+    [mapFeatures]
+  );
 
   const areaOptions = useMemo(() => {
     const codes = new Set<string>();
@@ -1069,6 +1116,21 @@ export function WorldMapView({
     setFPointsText('');
     setPreOffsetPointsBackup(null);
     setFNotes('');
+    setFHousingPrefix('P');
+    setFPlotCode('');
+    setFIsPrivateHouse(initialKind === 'ready_house_plot');
+    setFIsClaimed('auto');
+    setFRoadAccessType('public');
+    setFDecoratedByComplex('');
+    setFAptComplexName('');
+    setFCustomComplexInput(false);
+    setFBlockName('');
+    setFFloorCount('');
+    setFUnitsPerFloor('');
+    setFFloorGapBlocks('0');
+    setFFlatWidth('');
+    setFFlatLength('');
+    setFFlatHeight('4');
     setShowEditor(true);
     setViewMode('studio');
     setIsFullView(false);
@@ -1112,6 +1174,21 @@ export function WorldMapView({
     setFPointsText(mf.points && mf.points.length > 0 ? formatPointsText3D(mf.points) : '');
     setPreOffsetPointsBackup(null);
     setFNotes(mf.notes || '');
+    setFHousingPrefix(mf.housingPrefix || 'P');
+    setFPlotCode(mf.plotCode || '');
+    setFIsPrivateHouse(Boolean(mf.isPrivateHouse));
+    setFIsClaimed(mf.isClaimed === true ? 'claimed' : mf.isClaimed === false ? 'unclaimed' : 'auto');
+    setFRoadAccessType(mf.roadAccessType || (mf.decoratedByComplex ? 'semi_public_decorated' : 'public'));
+    setFDecoratedByComplex(mf.decoratedByComplex || '');
+    setFAptComplexName(mf.apartmentComplexName || '');
+    setFCustomComplexInput(Boolean(mf.apartmentComplexName && !apartmentComplexList.includes(mf.apartmentComplexName)));
+    setFBlockName(mf.blockName || '');
+    setFFloorCount(mf.floorCount !== undefined ? String(mf.floorCount) : '');
+    setFUnitsPerFloor(mf.unitsPerFloor !== undefined ? String(mf.unitsPerFloor) : '');
+    setFFloorGapBlocks(mf.floorGapBlocks !== undefined ? String(mf.floorGapBlocks) : '0');
+    setFFlatWidth(mf.flatWidth !== undefined ? String(mf.flatWidth) : '');
+    setFFlatLength(mf.flatLength !== undefined ? String(mf.flatLength) : '');
+    setFFlatHeight(mf.flatHeight !== undefined ? String(mf.flatHeight) : '4');
     setShowEditor(true);
     setViewMode('studio');
     setIsFullView(false);
@@ -1306,6 +1383,30 @@ export function WorldMapView({
       const includeAddressFields = !(canEdit && editorMenuGroup === 'plot' && !fPlotIncludeAddress);
 
       const autoPin = deriveBoxPinInfo(minX, maxX, minZ, maxZ);
+      const isPlotKind = kindToMenuGroup(resolvedKind) === 'plot';
+      const isHousingOrSection = resolvedKind === 'housing_area' || resolvedKind === 'section';
+      const isRoadKind = resolvedKind === 'road';
+      const footprint = computePlotFootprint(minX, maxX, minZ, maxZ);
+      const parsedFloors = fFloorCount.trim() ? Math.max(0, Math.floor(Number(fFloorCount) || 0)) : undefined;
+      const parsedUnits = fUnitsPerFloor.trim() ? Math.max(0, Math.floor(Number(fUnitsPerFloor) || 0)) : undefined;
+      const parsedGap = fFloorGapBlocks.trim() !== '' ? Math.max(0, Math.floor(Number(fFloorGapBlocks) || 0)) : 0;
+      const parsedFlatW = fFlatWidth.trim() ? Math.max(1, Math.floor(Number(fFlatWidth) || 0)) : undefined;
+      const parsedFlatL = fFlatLength.trim() ? Math.max(1, Math.floor(Number(fFlatLength) || 0)) : undefined;
+      const parsedFlatH = fFlatHeight.trim() ? Math.max(1, Math.floor(Number(fFlatHeight) || 0)) : undefined;
+      const hasAptBlockSpecs = Boolean(fAptComplexName.trim() || fBlockName.trim() || parsedFloors);
+      const calcBlockHeight =
+        parsedFloors && parsedFlatH
+          ? computeApartmentBlockHeight(parsedFloors, parsedFlatH, parsedGap)
+          : undefined;
+      const resolvedPlotCode = fPlotCode.trim()
+        ? formatHousingPlotCode(fHousingPrefix || 'P', fPlotCode)
+        : undefined;
+      const resolvedClaimedFlag =
+        fIsClaimed === 'claimed'
+          ? true
+          : fIsClaimed === 'unclaimed'
+          ? false
+          : undefined;
 
       const payload: Record<string, unknown> = {
         docId,
@@ -1317,15 +1418,53 @@ export function WorldMapView({
         roadName: includeAddressFields ? fRoadName.trim().slice(0, 100) || undefined : undefined,
         streetAddress: includeAddressFields ? fStreetAddress.trim().slice(0, 140) || undefined : undefined,
         storeCategory: includeAddressFields ? fStoreCategory.trim().slice(0, 60) || undefined : undefined,
-        buildingOrComplex: includeAddressFields ? fBuildingOrComplex.trim().slice(0, 100) || undefined : undefined,
+        buildingOrComplex: includeAddressFields
+          ? (fAptComplexName.trim() || fBuildingOrComplex.trim()).slice(0, 100) || undefined
+          : fAptComplexName.trim().slice(0, 100) || undefined,
         floorOrUnit: includeAddressFields ? fFloorOrUnit.trim().slice(0, 60) || undefined : undefined,
         pinCode: autoPin.primaryPin.slice(0, 24),
         merchantDocId: resolvedMerchantDocId,
         staffDocId: resolvedStaffDocId,
         branchCode: resolvedBranchCode,
-        status: fStatus.trim().slice(0, 40) || undefined,
+        status:
+          isPlotKind && resolvedClaimedFlag !== undefined
+            ? resolvedClaimedFlag
+              ? 'Claimed'
+              : 'Unclaimed'
+            : fStatus.trim().slice(0, 40) || undefined,
         ownerCitizenDocId: resolvedOwnerCz,
         claimPriceIon: canEdit ? priceVal : existing?.claimPriceIon,
+        housingPrefix:
+          canEdit && (isHousingOrSection || isPlotKind)
+            ? fHousingPrefix.trim().toUpperCase().slice(0, 16) || undefined
+            : undefined,
+        plotCode: canEdit && isPlotKind ? resolvedPlotCode : undefined,
+        isPrivateHouse: canEdit && isPlotKind ? fIsPrivateHouse : undefined,
+        isClaimed: canEdit && isPlotKind ? resolvedClaimedFlag : undefined,
+        roadAccessType: canEdit && isRoadKind ? fRoadAccessType : undefined,
+        decoratedByComplex:
+          canEdit && isRoadKind && fRoadAccessType === 'semi_public_decorated'
+            ? fDecoratedByComplex.trim().slice(0, 100) || undefined
+            : undefined,
+        publicAccessRequired:
+          canEdit && isRoadKind ? true : undefined,
+        apartmentComplexName:
+          canEdit && (isPlotKind || resolvedKind === 'apartment')
+            ? fAptComplexName.trim().slice(0, 100) || undefined
+            : undefined,
+        blockName:
+          canEdit && (isPlotKind || resolvedKind === 'apartment')
+            ? fBlockName.trim().slice(0, 40) || undefined
+            : undefined,
+        floorCount: canEdit && hasAptBlockSpecs && parsedFloors !== undefined ? parsedFloors : undefined,
+        unitsPerFloor: canEdit && hasAptBlockSpecs && parsedUnits !== undefined ? parsedUnits : undefined,
+        floorGapBlocks: canEdit && hasAptBlockSpecs ? parsedGap : undefined,
+        flatWidth: canEdit && hasAptBlockSpecs && parsedFlatW !== undefined ? parsedFlatW : undefined,
+        flatLength: canEdit && hasAptBlockSpecs && parsedFlatL !== undefined ? parsedFlatL : undefined,
+        flatHeight: canEdit && hasAptBlockSpecs && parsedFlatH !== undefined ? parsedFlatH : undefined,
+        blockWidth: canEdit && hasAptBlockSpecs ? footprint.width : undefined,
+        blockLength: canEdit && hasAptBlockSpecs ? footprint.length : undefined,
+        blockHeight: canEdit && hasAptBlockSpecs && calcBlockHeight !== undefined ? calcBlockHeight : undefined,
         minX,
         maxX,
         minY,
@@ -1784,6 +1923,57 @@ export function WorldMapView({
                   hideFloorOrUnit
                 />
 
+                {fKind === 'road' && (
+                  <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-bold text-amber-950">Road Access &amp; Apartment Decoration</p>
+                        <p className="text-[11px] text-amber-900">
+                          Land record ALWAYS stays <strong>Road</strong> (publicly accessible to everyone). Apartment complexes may decorate roads between their plots.
+                        </p>
+                      </div>
+                      <span className="px-2 py-0.5 text-[10px] font-semibold rounded bg-white border border-amber-300 text-amber-900">
+                        Public Access Required
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">Road Decoration Mode</label>
+                        <select
+                          value={fRoadAccessType}
+                          onChange={(e) => {
+                            const val = e.target.value as 'public' | 'semi_public_decorated';
+                            setFRoadAccessType(val);
+                            if (val === 'public') setFDecoratedByComplex('');
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                        >
+                          <option value="public">Standard Public Road</option>
+                          <option value="semi_public_decorated">Semi-Public Road (Decorated by Apartment Complex)</option>
+                        </select>
+                      </div>
+                      {fRoadAccessType === 'semi_public_decorated' && (
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Decorated By Apartment Complex</label>
+                          <input
+                            type="text"
+                            list="apt-complex-datalist"
+                            value={fDecoratedByComplex}
+                            onChange={(e) => setFDecoratedByComplex(e.target.value)}
+                            placeholder="e.g. Colo Apartments"
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                          />
+                          <datalist id="apt-complex-datalist">
+                            {apartmentComplexList.map((name) => (
+                              <option key={name} value={name} />
+                            ))}
+                          </datalist>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <div className="bg-sky-50/70 border border-sky-200 rounded-lg p-3.5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -1978,6 +2168,233 @@ export function WorldMapView({
                   />
                 </div>
               </div>
+
+              {/* Housing Pre-Cut Plot & Apartment Complex / Block Assignment */}
+              {(() => {
+                const plotFP = computePlotFootprint(
+                  Number(fMinX) || 0,
+                  Number(fMaxX) || 0,
+                  Number(fMinZ) || 0,
+                  Number(fMaxZ) || 0
+                );
+                const previewCode = fPlotCode.trim()
+                  ? formatHousingPlotCode(fHousingPrefix || 'P', fPlotCode)
+                  : '';
+                const previewFloors = Math.max(0, Math.floor(Number(fFloorCount) || 0));
+                const previewFlatH = Math.max(1, Math.floor(Number(fFlatHeight) || 4));
+                const previewGap = fFloorGapBlocks.trim() !== '' ? Math.max(0, Math.floor(Number(fFloorGapBlocks) || 0)) : 0;
+                const previewHeight = previewFloors > 0 ? computeApartmentBlockHeight(previewFloors, previewFlatH, previewGap) : 0;
+                return (
+                  <div className="bg-emerald-50/60 border border-emerald-200 rounded-lg p-3 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-bold text-emerald-950">
+                        Housing Pre-Cut Plot &amp; Apartment Block Assignment
+                      </p>
+                      {previewCode && (
+                        <span className="px-2 py-0.5 text-[11px] font-mono font-bold rounded bg-white border border-emerald-300 text-emerald-900">
+                          Plot Code: {previewCode}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                          Section Prefix (e.g. P)
+                        </label>
+                        <input
+                          type="text"
+                          value={fHousingPrefix}
+                          maxLength={12}
+                          onChange={(e) => setFHousingPrefix(e.target.value.toUpperCase())}
+                          placeholder="P (Plierno)"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono uppercase bg-white border border-slate-300 rounded-md"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                          Plot # / Code (e.g. 01 → P01)
+                        </label>
+                        <input
+                          type="text"
+                          value={fPlotCode}
+                          onChange={(e) => setFPlotCode(e.target.value)}
+                          placeholder="01 or P06"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                          Claim Status
+                        </label>
+                        <select
+                          value={fIsClaimed}
+                          onChange={(e) => setFIsClaimed(e.target.value as 'auto' | 'claimed' | 'unclaimed')}
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                        >
+                          <option value="auto">Auto (from Owner / Deed)</option>
+                          <option value="unclaimed">Unclaimed (Available)</option>
+                          <option value="claimed">Claimed</option>
+                        </select>
+                      </div>
+                      <label className="flex items-center gap-2 pt-5 font-semibold text-slate-800 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={fIsPrivateHouse}
+                          onChange={(e) => setFIsPrivateHouse(e.target.checked)}
+                          className="rounded border-slate-300 text-emerald-700"
+                        />
+                        <span>Private House Plot</span>
+                      </label>
+                    </div>
+
+                    {/* Optional Apartment Complex & Block assignment (links plots 6, 7, 10, 11 -> Colo Apartments) */}
+                    <div className="pt-2 border-t border-emerald-200/80 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-orange-950">
+                          Apartment Complex / Block (Optional — link multiple pre-cut plots e.g. P06, P07, P10, P11)
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-600">
+                          Public land shows Complex &amp; Block only (no flat #)
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-[11px] font-medium text-slate-700">Apartment Name</label>
+                            <button
+                              type="button"
+                              onClick={() => setFCustomComplexInput((v) => !v)}
+                              className="text-[10px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                            >
+                              {fCustomComplexInput ? 'List' : '+ New'}
+                            </button>
+                          </div>
+                          {fCustomComplexInput || apartmentComplexList.length === 0 ? (
+                            <input
+                              type="text"
+                              value={fAptComplexName}
+                              onChange={(e) => setFAptComplexName(e.target.value)}
+                              placeholder="e.g. Colo Apartments"
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                            />
+                          ) : (
+                            <select
+                              value={apartmentComplexList.includes(fAptComplexName) ? fAptComplexName : fAptComplexName ? '__cur__' : ''}
+                              onChange={(e) => {
+                                const v = e.target.value;
+                                if (v === '__new__') {
+                                  setFCustomComplexInput(true);
+                                  return;
+                                }
+                                if (v !== '__cur__') setFAptComplexName(v);
+                              }}
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                            >
+                              <option value="">— Not part of an apartment complex —</option>
+                              {fAptComplexName && !apartmentComplexList.includes(fAptComplexName) && (
+                                <option value="__cur__">{fAptComplexName}</option>
+                              )}
+                              {apartmentComplexList.map((name) => (
+                                <option key={name} value={name}>
+                                  {name}
+                                </option>
+                              ))}
+                              <option value="__new__">+ Create New Complex...</option>
+                            </select>
+                          )}
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Block Name / Code</label>
+                          <input
+                            type="text"
+                            value={fBlockName}
+                            onChange={(e) => setFBlockName(e.target.value)}
+                            placeholder="e.g. Block A"
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                          />
+                        </div>
+                        <div className="flex items-end">
+                          <div className="w-full px-2.5 py-1.5 text-[11px] font-mono bg-white border border-slate-200 rounded-md text-slate-700">
+                            Auto Block: <strong>{plotFP.width}×{plotFP.length}</strong>
+                            {previewHeight > 0 ? ` × ${previewHeight}H` : ' blk'}
+                          </div>
+                        </div>
+                      </div>
+                      {fAptComplexName.trim() && (
+                        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                          <div>
+                            <label className="block text-[10px] text-slate-600 mb-0.5">Floors</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={fFloorCount}
+                              onChange={(e) => setFFloorCount(e.target.value)}
+                              placeholder="4"
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-600 mb-0.5">Flats / Floor</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={fUnitsPerFloor}
+                              onChange={(e) => setFUnitsPerFloor(e.target.value)}
+                              placeholder="4"
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-600 mb-0.5">Gap (blk)</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={fFloorGapBlocks}
+                              onChange={(e) => setFFloorGapBlocks(e.target.value)}
+                              placeholder="0"
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-600 mb-0.5">Flat W</label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={fFlatWidth}
+                              onChange={(e) => setFFlatWidth(e.target.value)}
+                              placeholder="6"
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-600 mb-0.5">Flat L</label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={fFlatLength}
+                              onChange={(e) => setFFlatLength(e.target.value)}
+                              placeholder="6"
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-600 mb-0.5">Flat H</label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={fFlatHeight}
+                              onChange={(e) => setFFlatHeight(e.target.value)}
+                              placeholder="4"
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2350,7 +2767,7 @@ export function WorldMapView({
           {/* 4. HOUSING, OFFICE BUILDINGS & ADDRESSES MENU */}
           {canEdit && editorMenuGroup === 'housing' && (
             <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">Building / Housing Type</label>
                   <select
@@ -2358,14 +2775,14 @@ export function WorldMapView({
                     onChange={(e) => setFKind(e.target.value as MapFeatureKind)}
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   >
-                    <option value="housing_area">Housing Area / Subdivision</option>
-                    <option value="apartment">Apartment Building / Complex</option>
+                    <option value="housing_area">Housing Area / Residence Section</option>
+                    <option value="apartment">Apartment Complex</option>
                     <option value="office_building">Office Building / Commercial Complex</option>
                     <option value="address">Street Address Pin</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Place / Building Name *</label>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Place / Complex Name *</label>
                   <input
                     type="text"
                     required
@@ -2375,11 +2792,55 @@ export function WorldMapView({
                       if (fKind === 'apartment' || fKind === 'office_building') {
                         setFBuildingOrComplex(e.target.value);
                       }
+                      if (fKind === 'apartment') {
+                        setFAptComplexName(e.target.value);
+                      }
                     }}
-                    placeholder="e.g. Emerald Heights Apts"
+                    placeholder={
+                      fKind === 'housing_area'
+                        ? 'e.g. MC103 (Plierno Housing Area)'
+                        : fKind === 'apartment'
+                        ? 'e.g. Colo Apartments'
+                        : 'e.g. Emerald Heights Apts'
+                    }
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   />
                 </div>
+                {fKind === 'housing_area' ? (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Plot Code Prefix (e.g. P → P01)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={12}
+                      value={fHousingPrefix}
+                      onChange={(e) => setFHousingPrefix(e.target.value.toUpperCase())}
+                      placeholder="P"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono uppercase bg-white border border-slate-300 rounded-md"
+                    />
+                  </div>
+                ) : fKind === 'apartment' ? (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Default Floor Gap (0 allowed)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={fFloorGapBlocks}
+                      onChange={(e) => setFFloorGapBlocks(e.target.value)}
+                      placeholder="0"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                    />
+                  </div>
+                ) : (
+                  <div className="flex items-end">
+                    <p className="text-[11px] text-slate-500 pb-1.5">
+                      Link Section/City below to group plots.
+                    </p>
+                  </div>
+                )}
               </div>
               <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5">
                 <CascadingLocationFields
@@ -2477,6 +2938,28 @@ export function WorldMapView({
                   </select>
                 </div>
               </div>
+              {fKind === 'section' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-cyan-50/60 border border-cyan-200 rounded-lg p-2.5">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      Housing Plot Prefix (Optional, e.g. P for Plierno → P01)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={12}
+                      value={fHousingPrefix}
+                      onChange={(e) => setFHousingPrefix(e.target.value.toUpperCase())}
+                      placeholder="P"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono uppercase bg-white border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  <div className="flex items-end text-[11px] text-cyan-950 pb-1">
+                    {housingSectionsList.length > 0
+                      ? `${housingSectionsList.length} section/housing area(s) mapped`
+                      : 'Add pre-cut plots inside this section (e.g. MC103)'}
+                  </div>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -3061,7 +3544,11 @@ export function WorldMapView({
                           paintOrder="stroke"
                           pointerEvents="none"
                         >
-                          {pl.name}
+                          {pl.apartmentComplexName
+                            ? `${pl.apartmentComplexName}${pl.blockName ? ` · ${pl.blockName}` : ''}`
+                            : pl.plotCode && !pl.name.toUpperCase().includes(pl.plotCode.toUpperCase())
+                            ? `${pl.plotCode} · ${pl.name}`
+                            : pl.name}
                         </text>
                       )}
                     </g>
@@ -3109,6 +3596,7 @@ export function WorldMapView({
                           strokeWidth={(isSel ? 3.5 : 2.2) / zoom}
                           strokeLinecap="round"
                           strokeLinejoin="round"
+                          strokeDasharray={isSemiPublicDecoratedRoad(mf) ? `${6 / zoom} ${3 / zoom}` : undefined}
                         />
                       )
                     ) : (
@@ -3120,7 +3608,11 @@ export function WorldMapView({
                         fill={meta.fill}
                         stroke={isSel ? '#0f172a' : meta.stroke}
                         strokeWidth={(isSel ? 2.8 : 1.5) / zoom}
-                        strokeDasharray={meta.dashed ? `${5 / zoom} ${3 / zoom}` : undefined}
+                        strokeDasharray={
+                          meta.dashed || isSemiPublicDecoratedRoad(mf)
+                            ? `${5 / zoom} ${3 / zoom}`
+                            : undefined
+                        }
                       />
                     )}
 
@@ -3153,7 +3645,7 @@ export function WorldMapView({
                         paintOrder="stroke"
                         pointerEvents="none"
                       >
-                        {mf.name}
+                        {getPublicFeatureDisplayLabel(mf)}
                       </text>
                     )}
                   </g>
@@ -3222,6 +3714,7 @@ export function WorldMapView({
                         </h3>
                         <p className="text-[11px] font-mono text-slate-500">
                           {selected.item.docId}
+                          {selected.item.plotCode ? ` · Plot ${selected.item.plotCode}` : ''}
                           {selected.item.areaCode ? ` · ${selected.item.areaCode}` : ''}
                           {selected.item.status ? ` · ${selected.item.status}` : ''}
                         </p>
@@ -3234,6 +3727,103 @@ export function WorldMapView({
                         <X className="w-4 h-4" />
                       </button>
                     </div>
+
+                    {/* Housing Plot / Claimed / Private House / Semi-Public Road / Apartment Complex Status Badges */}
+                    {(() => {
+                      const item = selected.item;
+                      const isPlotItem = kindToMenuGroup(item.kind) === 'plot';
+                      const claimed = isPlotItem ? isPreCutPlotClaimed(item, plots) : false;
+                      const semiPublicRoad = isSemiPublicDecoratedRoad(item);
+                      const complexName = item.apartmentComplexName || (item.kind === 'apartment' ? item.name : '');
+                      const linkedComplexPlots = complexName
+                        ? mapFeatures.filter(
+                            (mf) =>
+                              mf.id !== item.id &&
+                              kindToMenuGroup(mf.kind) === 'plot' &&
+                              (mf.apartmentComplexName || '').toLowerCase() === complexName.toLowerCase()
+                          )
+                        : [];
+                      const decoratedRoads = complexName
+                        ? mapFeatures.filter(
+                            (mf) =>
+                              mf.kind === 'road' &&
+                              (mf.decoratedByComplex || '').toLowerCase() === complexName.toLowerCase()
+                          )
+                        : [];
+
+                      if (!isPlotItem && !semiPublicRoad && !complexName && !item.housingPrefix) return null;
+                      return (
+                        <div className="space-y-1.5 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isPlotItem && (
+                              <span
+                                className={`px-2 py-0.5 font-semibold rounded border ${
+                                  claimed
+                                    ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                    : 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                                }`}
+                              >
+                                {claimed ? 'Claimed Plot' : 'Unclaimed / Available'}
+                              </span>
+                            )}
+                            {isPlotItem && (
+                              <span
+                                className={`px-2 py-0.5 font-semibold rounded border ${
+                                  item.isPrivateHouse
+                                    ? 'bg-green-50 text-green-900 border-green-300'
+                                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                                }`}
+                              >
+                                {item.isPrivateHouse ? 'Private House' : item.apartmentComplexName ? 'Apartment Complex Plot' : 'Not Private House'}
+                              </span>
+                            )}
+                            {item.housingPrefix && (item.kind === 'housing_area' || item.kind === 'section') && (
+                              <span className="px-2 py-0.5 font-mono font-semibold rounded border bg-cyan-50 text-cyan-900 border-cyan-200">
+                                Prefix: {item.housingPrefix} ({item.housingPrefix}01, {item.housingPrefix}02...)
+                              </span>
+                            )}
+                            {semiPublicRoad && (
+                              <span className="px-2 py-0.5 font-semibold rounded border bg-amber-100 text-amber-950 border-amber-300">
+                                Land Record: Road (Public Access Required) · Decorated by {item.decoratedByComplex || 'Apartment'}
+                              </span>
+                            )}
+                          </div>
+                          {complexName && (
+                            <div className="bg-orange-50/70 border border-orange-200 rounded-lg px-2.5 py-2 text-orange-950 space-y-0.5">
+                              <p className="font-semibold">
+                                {complexName}
+                                {item.blockName ? ` · ${item.blockName}` : ''}
+                              </p>
+                              <p className="text-[10px] text-orange-900">
+                                Public Land: Apartment &amp; Block only · Flat numbers are in ownership records only.
+                              </p>
+                              {(item.floorCount || item.blockHeight) && (
+                                <p className="text-[10px] font-mono text-orange-900">
+                                  {item.blockWidth || Math.abs(item.maxX - item.minX) + 1}×{item.blockLength || Math.abs(item.maxZ - item.minZ) + 1}
+                                  {item.blockHeight ? `×${item.blockHeight}H` : ''} blk
+                                  {item.floorCount ? ` · ${item.floorCount}F` : ''}
+                                  {item.unitsPerFloor ? ` · ${item.unitsPerFloor}/floor` : ''}
+                                  {item.floorGapBlocks !== undefined ? ` · Gap ${item.floorGapBlocks}` : ''}
+                                </p>
+                              )}
+                              {linkedComplexPlots.length > 0 && (
+                                <p className="text-[10px] text-orange-900">
+                                  Linked Plots:{' '}
+                                  <span className="font-mono font-semibold">
+                                    {linkedComplexPlots.map((lp) => lp.plotCode || lp.name).join(', ')}
+                                  </span>
+                                </p>
+                              )}
+                              {decoratedRoads.length > 0 && (
+                                <p className="text-[10px] text-amber-900">
+                                  Decorated Public Roads: {decoratedRoads.map((rd) => rd.name).join(', ')}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1 text-xs font-mono tabular-nums">
                       {(selected.item.districtName ||
@@ -3306,12 +3896,12 @@ export function WorldMapView({
                                   ? Math.max(1, Math.round(item.claimPriceIon / (spanX * spanZ)))
                                   : undefined;
                               onClaimAreaFromMap({
-                                name: item.name,
+                                name: item.plotCode ? `${item.plotCode} — ${item.name}` : item.name,
                                 areaCode: item.areaCode || 'MC-01',
                                 plotType:
-                                  item.kind === 'ready_house_plot'
+                                  item.kind === 'ready_house_plot' || item.isPrivateHouse
                                     ? 'house'
-                                    : item.kind === 'ready_apt_building_plot' || item.kind === 'apartment'
+                                    : item.kind === 'ready_apt_building_plot' || item.kind === 'apartment' || item.apartmentComplexName
                                     ? 'apt_building'
                                     : item.kind === 'ready_office_plot' || item.kind === 'office_building'
                                     ? 'office'
@@ -3333,14 +3923,29 @@ export function WorldMapView({
                                 sectionName: item.sectionName,
                                 roadName: item.roadName,
                                 streetAddress: item.streetAddress,
-                                buildingName: item.buildingOrComplex,
+                                buildingName: item.apartmentComplexName || item.buildingOrComplex,
                                 stackLabel: item.floorOrUnit,
+                                housingPrefix: item.housingPrefix,
+                                plotCode: item.plotCode,
+                                isPrivateHouse: item.isPrivateHouse,
+                                apartmentComplexName: item.apartmentComplexName || (item.kind === 'apartment' ? item.name : undefined),
+                                blockName: item.blockName,
+                                floorCount: item.floorCount,
+                                unitsPerFloor: item.unitsPerFloor,
+                                floorGapBlocks: item.floorGapBlocks,
+                                flatWidth: item.flatWidth,
+                                flatLength: item.flatLength,
+                                flatHeight: item.flatHeight,
                               });
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
-                            <span>Claim Plot Here</span>
+                            <span>
+                              {selected.item.apartmentComplexName
+                                ? 'Claim / Block Ownership'
+                                : 'Claim Plot Here'}
+                            </span>
                           </button>
                         )}
                     </div>
@@ -3392,6 +3997,55 @@ export function WorldMapView({
                       </div>
                     )}
 
+                    {/* Quick pre-cut plot creation inside Housing Areas / Residence Sections */}
+                    {(selected.item.kind === 'housing_area' || selected.item.kind === 'section') && canEdit && (
+                      <div className="border-t border-slate-200 pt-2.5 flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const sec = selected.item as MapFeature;
+                            const pref = (sec.housingPrefix || 'P').toUpperCase();
+                            openNewFeatureForm('ready_house_plot', {
+                              areaCode: sec.areaCode || 'MC-02',
+                            });
+                            setFSectionName(sec.name);
+                            setFDistrictName(sec.districtName || '');
+                            setFHousingPrefix(pref);
+                            setFIsPrivateHouse(true);
+                            setFIsClaimed('unclaimed');
+                            setFMinX(String(sec.minX));
+                            setFMaxX(String(Math.min(sec.maxX, sec.minX + 10)));
+                            setFMinZ(String(sec.minZ));
+                            setFMaxZ(String(Math.min(sec.maxZ, sec.minZ + 10)));
+                          }}
+                          className="px-2 py-1 text-[11px] font-semibold text-green-900 bg-green-50 border border-green-300 rounded hover:bg-green-100 cursor-pointer"
+                        >
+                          + Pre-Cut House Plot ({(selected.item.housingPrefix || 'P').toUpperCase()}01...)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const sec = selected.item as MapFeature;
+                            const pref = (sec.housingPrefix || 'P').toUpperCase();
+                            openNewFeatureForm('ready_apt_building_plot', {
+                              areaCode: sec.areaCode || 'MC-02',
+                            });
+                            setFSectionName(sec.name);
+                            setFDistrictName(sec.districtName || '');
+                            setFHousingPrefix(pref);
+                            setFIsPrivateHouse(false);
+                            setFMinX(String(sec.minX));
+                            setFMaxX(String(Math.min(sec.maxX, sec.minX + 14)));
+                            setFMinZ(String(sec.minZ));
+                            setFMaxZ(String(Math.min(sec.maxZ, sec.minZ + 14)));
+                          }}
+                          className="px-2 py-1 text-[11px] font-semibold text-orange-900 bg-orange-50 border border-orange-300 rounded hover:bg-orange-100 cursor-pointer"
+                        >
+                          + Apt Block Plot
+                        </button>
+                      </div>
+                    )}
+
                     {(canEdit || isOwnedStoreFeature(selected.item)) && (
                       <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
                         <button
@@ -3419,11 +4073,28 @@ export function WorldMapView({
                   <>
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <span className="inline-block px-2 py-0.5 text-[10px] font-semibold rounded border bg-amber-50 text-amber-900 border-amber-300">
-                          Registered Citizen Plot
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-block px-2 py-0.5 text-[10px] font-semibold rounded border bg-amber-50 text-amber-900 border-amber-300">
+                            {selected.item.isClaimed === false ? 'Unclaimed Plot' : 'Claimed Plot'}
+                          </span>
+                          {selected.item.isPrivateHouse !== undefined && (
+                            <span
+                              className={`inline-block px-2 py-0.5 text-[10px] font-semibold rounded border ${
+                                selected.item.isPrivateHouse
+                                  ? 'bg-green-50 text-green-900 border-green-300'
+                                  : 'bg-slate-100 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              {selected.item.isPrivateHouse ? 'Private House' : 'Not Private House'}
+                            </span>
+                          )}
+                        </div>
                         <h3 className="text-sm font-bold text-slate-900 mt-1.5">
-                          {selected.item.name}
+                          {selected.item.apartmentComplexName
+                            ? `${selected.item.apartmentComplexName}${selected.item.blockName ? ` · ${selected.item.blockName}` : ''}`
+                            : selected.item.plotCode
+                            ? `${selected.item.plotCode} — ${selected.item.name}`
+                            : selected.item.name}
                         </h3>
                         <p className="text-[11px] font-mono text-slate-500 tabular-nums">
                           {selected.item.docId} · Owner {selected.item.citizenDocId} · {selected.item.areaCode}
@@ -3437,6 +4108,25 @@ export function WorldMapView({
                         <X className="w-4 h-4" />
                       </button>
                     </div>
+                    {selected.item.apartmentComplexName && (
+                      <div className="bg-orange-50/70 border border-orange-200 rounded-lg px-2.5 py-2 text-[11px] text-orange-950 space-y-0.5">
+                        <p className="font-semibold">
+                          Public Land: {selected.item.apartmentComplexName}
+                          {selected.item.blockName ? ` · ${selected.item.blockName}` : ''}
+                        </p>
+                        <p className="text-[10px] text-orange-900">
+                          Flat numbers are stored in land ownership records only (not public land).
+                        </p>
+                        <p className="text-[10px] font-mono">
+                          Block: {selected.item.blockWidth || Math.abs(selected.item.maxX - selected.item.minX) + 1}×
+                          {selected.item.blockLength || Math.abs(selected.item.maxZ - selected.item.minZ) + 1}
+                          {selected.item.blockHeight ? `×${selected.item.blockHeight}H` : ''} blk
+                          {selected.item.floorCount ? ` · ${selected.item.floorCount}F` : ''}
+                          {selected.item.unitsPerFloor ? ` · ${selected.item.unitsPerFloor}/floor` : ''}
+                          {selected.item.floorGapBlocks !== undefined ? ` · Gap ${selected.item.floorGapBlocks}` : ''}
+                        </p>
+                      </div>
+                    )}
                     <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs font-mono tabular-nums space-y-1">
                       <p>
                         ({selected.item.minX}, {selected.item.minY}, {selected.item.minZ}) → (

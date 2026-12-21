@@ -196,6 +196,25 @@ export interface Plot {
   buildingName?: string; // e.g. 'Emerald Heights Apartments'
   addressLine?: string; // e.g. '104 Oakridge Ave, District MC-01'
   pinCode?: string; // Auto chunk-derived Postal PIN Code (e.g. '500500')
+  // Housing area / pre-cut plot & house status
+  housingPrefix?: string; // e.g. 'P' for Plierno housing area
+  plotCode?: string; // e.g. 'P01', 'P06', 'P07'
+  isPrivateHouse?: boolean; // true = private house plot, false = apartment/other
+  isClaimed?: boolean; // explicit claimed status flag
+  // Apartment complex & block ownership specs (flat no. is ownership-record only, never public land)
+  apartmentComplexName?: string; // e.g. 'Colo Apartments'
+  blockName?: string; // e.g. 'Block A'
+  floorCount?: number;
+  unitsPerFloor?: number;
+  floorGapBlocks?: number; // 0 allowed (e.g. Colo Apartments has 0 block gap)
+  flatWidth?: number;
+  flatLength?: number;
+  flatHeight?: number;
+  blockWidth?: number; // auto from plot maxX - minX + 1
+  blockLength?: number; // auto from plot maxZ - minZ + 1
+  blockHeight?: number; // auto from floorCount * flatHeight + (floorCount - 1) * floorGapBlocks
+  publicLandOnly?: boolean; // true: only apartment & block appear on public land
+  flatNumber?: string; // ownership-record only — not rendered on public land
   minX: number;
   maxX: number;
   minY: number;
@@ -267,6 +286,27 @@ export interface MapFeature {
   status?: string;
   ownerCitizenDocId?: string;
   claimPriceIon?: number;
+  // Housing area / pre-cut plot fields
+  housingPrefix?: string; // e.g. 'P' for Plierno housing area
+  plotCode?: string; // e.g. 'P01', 'P06', 'P07'
+  isPrivateHouse?: boolean; // private house vs apartment/other
+  isClaimed?: boolean; // explicit claimed status flag
+  // Semi-public apartment-decorated road fields (land record remains 'road', publicly accessible)
+  roadAccessType?: 'public' | 'semi_public_decorated';
+  decoratedByComplex?: string; // e.g. 'Colo Apartments'
+  publicAccessRequired?: boolean; // true = road must remain accessible to everyone
+  // Apartment complex & block specs mirrored on pre-cut plot / apartment feature
+  apartmentComplexName?: string; // e.g. 'Colo Apartments'
+  blockName?: string; // e.g. 'Block A'
+  floorCount?: number;
+  unitsPerFloor?: number;
+  floorGapBlocks?: number; // 0 allowed
+  flatWidth?: number;
+  flatLength?: number;
+  flatHeight?: number;
+  blockWidth?: number;
+  blockLength?: number;
+  blockHeight?: number;
   minX: number;
   maxX: number;
   minY: number;

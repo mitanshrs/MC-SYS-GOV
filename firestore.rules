@@ -194,6 +194,10 @@ service cloud.firestore {
           'docId', 'citizenDocId', 'areaCode', 'name',
           'plotType', 'addressCategory', 'districtName', 'sectionName', 'roadName', 'streetAddress',
           'stackLabel', 'buildingName', 'addressLine', 'pinCode',
+          'housingPrefix', 'plotCode', 'isPrivateHouse', 'isClaimed',
+          'apartmentComplexName', 'blockName', 'floorCount', 'unitsPerFloor', 'floorGapBlocks',
+          'flatWidth', 'flatLength', 'flatHeight', 'blockWidth', 'blockLength', 'blockHeight',
+          'publicLandOnly', 'flatNumber',
           'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon',
           'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
         ])
@@ -211,6 +215,23 @@ service cloud.firestore {
         && isValidOptionalString(data, 'buildingName', 100)
         && isValidOptionalString(data, 'addressLine', 140)
         && isValidOptionalString(data, 'pinCode', 24)
+        && isValidOptionalString(data, 'housingPrefix', 16)
+        && isValidOptionalString(data, 'plotCode', 32)
+        && isValidOptionalBool(data, 'isPrivateHouse')
+        && isValidOptionalBool(data, 'isClaimed')
+        && isValidOptionalString(data, 'apartmentComplexName', 100)
+        && isValidOptionalString(data, 'blockName', 40)
+        && isValidOptionalNonNegNumber(data, 'floorCount')
+        && isValidOptionalNonNegNumber(data, 'unitsPerFloor')
+        && isValidOptionalNonNegNumber(data, 'floorGapBlocks')
+        && isValidOptionalNonNegNumber(data, 'flatWidth')
+        && isValidOptionalNonNegNumber(data, 'flatLength')
+        && isValidOptionalNonNegNumber(data, 'flatHeight')
+        && isValidOptionalNonNegNumber(data, 'blockWidth')
+        && isValidOptionalNonNegNumber(data, 'blockLength')
+        && isValidOptionalNonNegNumber(data, 'blockHeight')
+        && isValidOptionalBool(data, 'publicLandOnly')
+        && isValidOptionalString(data, 'flatNumber', 40)
         && data.minX is number && data.maxX is number
         && data.minY is number && data.maxY is number
         && data.minZ is number && data.maxZ is number
@@ -230,6 +251,10 @@ service cloud.firestore {
           'docId', 'kind', 'name', 'areaCode', 'districtName', 'sectionName', 'roadName',
           'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId', 'staffDocId', 'branchCode',
           'status', 'ownerCitizenDocId', 'claimPriceIon',
+          'housingPrefix', 'plotCode', 'isPrivateHouse', 'isClaimed',
+          'roadAccessType', 'decoratedByComplex', 'publicAccessRequired',
+          'apartmentComplexName', 'blockName', 'floorCount', 'unitsPerFloor', 'floorGapBlocks',
+          'flatWidth', 'flatLength', 'flatHeight', 'blockWidth', 'blockLength', 'blockHeight',
           'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
           'points', 'notes', 'colorHint', 'madeByMark', 'approvedByMark',
           'createdAt', 'updatedAt'
@@ -259,6 +284,24 @@ service cloud.firestore {
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'ownerCitizenDocId', 40)
         && isValidOptionalNonNegNumber(data, 'claimPriceIon')
+        && isValidOptionalString(data, 'housingPrefix', 16)
+        && isValidOptionalString(data, 'plotCode', 32)
+        && isValidOptionalBool(data, 'isPrivateHouse')
+        && isValidOptionalBool(data, 'isClaimed')
+        && isValidOptionalEnum(data, 'roadAccessType', ['public', 'semi_public_decorated'])
+        && isValidOptionalString(data, 'decoratedByComplex', 100)
+        && isValidOptionalBool(data, 'publicAccessRequired')
+        && isValidOptionalString(data, 'apartmentComplexName', 100)
+        && isValidOptionalString(data, 'blockName', 40)
+        && isValidOptionalNonNegNumber(data, 'floorCount')
+        && isValidOptionalNonNegNumber(data, 'unitsPerFloor')
+        && isValidOptionalNonNegNumber(data, 'floorGapBlocks')
+        && isValidOptionalNonNegNumber(data, 'flatWidth')
+        && isValidOptionalNonNegNumber(data, 'flatLength')
+        && isValidOptionalNonNegNumber(data, 'flatHeight')
+        && isValidOptionalNonNegNumber(data, 'blockWidth')
+        && isValidOptionalNonNegNumber(data, 'blockLength')
+        && isValidOptionalNonNegNumber(data, 'blockHeight')
         && data.minX is number && data.maxX is number
         && data.minY is number && data.maxY is number
         && data.minZ is number && data.maxZ is number
@@ -1077,6 +1120,10 @@ service cloud.firestore {
             'citizenDocId', 'areaCode', 'name',
             'plotType', 'addressCategory', 'districtName', 'sectionName', 'roadName', 'streetAddress',
             'stackLabel', 'buildingName', 'addressLine', 'pinCode',
+            'housingPrefix', 'plotCode', 'isPrivateHouse', 'isClaimed',
+            'apartmentComplexName', 'blockName', 'floorCount', 'unitsPerFloor', 'floorGapBlocks',
+            'flatWidth', 'flatLength', 'flatHeight', 'blockWidth', 'blockLength', 'blockHeight',
+            'publicLandOnly', 'flatNumber',
             'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon',
             'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
           ])
@@ -1246,6 +1293,10 @@ service cloud.firestore {
             'kind', 'name', 'areaCode', 'districtName', 'sectionName', 'roadName',
             'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId', 'staffDocId', 'branchCode',
             'status', 'ownerCitizenDocId', 'claimPriceIon',
+            'housingPrefix', 'plotCode', 'isPrivateHouse', 'isClaimed',
+            'roadAccessType', 'decoratedByComplex', 'publicAccessRequired',
+            'apartmentComplexName', 'blockName', 'floorCount', 'unitsPerFloor', 'floorGapBlocks',
+            'flatWidth', 'flatLength', 'flatHeight', 'blockWidth', 'blockLength', 'blockHeight',
             'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
             'points', 'notes', 'colorHint', 'approvedByMark', 'createdAt', 'updatedAt'
           ]);
