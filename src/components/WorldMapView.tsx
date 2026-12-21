@@ -66,15 +66,22 @@ import {
   computeApartmentBlockHeight,
   computePlotFootprint,
   formatHousingPlotCode,
+  generateApartmentBlockFlats,
+  getOwnershipDisplayLabel,
   getPublicFeatureDisplayLabel,
+  groupApartmentComplexes,
   isPreCutPlotClaimed,
   isSemiPublicDecoratedRoad,
+  OWNERSHIP_KIND_BADGE_CLASSES,
+  OWNERSHIP_KIND_LABELS,
+  resolvePlotOwnershipKind,
 } from '../lib/housingHelpers';
 import {
   GalleryTerrainItem,
   MapFeature,
   MapFeatureKind,
   MapPoint3D,
+  OwnershipKind,
   Plot,
   PlotAddressCategory,
   PlotType,
@@ -547,6 +554,11 @@ export interface MapClaimSeed {
   flatWidth?: number;
   flatLength?: number;
   flatHeight?: number;
+  flatNumber?: string;
+  ownershipType?: OwnershipKind;
+  ownerBusinessDocId?: string;
+  ownerBusinessName?: string;
+  ownerGroupLabel?: string;
 }
 
 export interface WorldMapViewProps {
@@ -569,6 +581,7 @@ export function WorldMapView({
   const {
     mapFeatures,
     plots,
+    citizens,
     territories,
     highways,
     merchants,
@@ -692,6 +705,11 @@ export function WorldMapView({
   const [fFlatWidth, setFFlatWidth] = useState('');
   const [fFlatLength, setFFlatLength] = useState('');
   const [fFlatHeight, setFFlatHeight] = useState('4');
+  // Ownership classification (Private Person, Private Business, Government, People of the Apartment)
+  const [fOwnershipType, setFOwnershipType] = useState<OwnershipKind>('private_person');
+  const [fOwnerBusinessDocId, setFOwnerBusinessDocId] = useState('');
+  const [fOwnerGroupLabel, setFOwnerGroupLabel] = useState('');
+  const [showInspectorFlats, setShowInspectorFlats] = useState(false);
   const [quickCoordPaste, setQuickCoordPaste] = useState('');
   const [storeRadius, setStoreRadius] = useState('3');
   const [borderOffsetValue, setBorderOffsetValue] = useState('-3');
@@ -703,6 +721,11 @@ export function WorldMapView({
 
   const apartmentComplexList = useMemo(
     () => collectApartmentComplexNames(mapFeatures, plots),
+    [mapFeatures, plots]
+  );
+
+  const apartmentComplexGroups = useMemo(
+    () => groupApartmentComplexes(mapFeatures, plots),
     [mapFeatures, plots]
   );
 
@@ -1131,6 +1154,17 @@ export function WorldMapView({
     setFFlatWidth('');
     setFFlatLength('');
     setFFlatHeight('4');
+    setFOwnershipType(
+      initialKind === 'store'
+        ? 'private_business'
+        : initialKind === 'gov_office' || initialKind === 'gov_land'
+        ? 'government'
+        : initialKind === 'apartment'
+        ? 'apartment_residents'
+        : 'private_person'
+    );
+    setFOwnerBusinessDocId('');
+    setFOwnerGroupLabel('');
     setShowEditor(true);
     setViewMode('studio');
     setIsFullView(false);
@@ -1189,6 +1223,16 @@ export function WorldMapView({
     setFFlatWidth(mf.flatWidth !== undefined ? String(mf.flatWidth) : '');
     setFFlatLength(mf.flatLength !== undefined ? String(mf.flatLength) : '');
     setFFlatHeight(mf.flatHeight !== undefined ? String(mf.flatHeight) : '4');
+    setFOwnershipType(
+      mf.ownershipType ||
+        (mf.kind === 'store' || mf.merchantDocId
+          ? 'private_business'
+          : mf.kind === 'gov_office' || mf.kind === 'gov_land'
+          ? 'government'
+          : 'private_person')
+    );
+    setFOwnerBusinessDocId(mf.ownerBusinessDocId || mf.merchantDocId || '');
+    setFOwnerGroupLabel(mf.ownerGroupLabel || '');
     setShowEditor(true);
     setViewMode('studio');
     setIsFullView(false);
@@ -1408,6 +1452,37 @@ export function WorldMapView({
           ? false
           : undefined;
 
+      const resolvedOwnershipType: OwnershipKind | undefined =
+        resolvedKind === 'store'
+          ? 'private_business'
+          : resolvedKind === 'gov_land' || resolvedKind === 'gov_office'
+          ? 'government'
+          : isPlotKind || resolvedKind === 'apartment'
+          ? fOwnershipType
+          : undefined;
+      const linkedBizDocId =
+        resolvedOwnershipType === 'private_business'
+          ? (resolvedMerchantDocId || fOwnerBusinessDocId.trim()).slice(0, 40) || undefined
+          : undefined;
+      const linkedBizRec = linkedBizDocId
+        ? merchants.find((m) => m.docId === linkedBizDocId)
+        : undefined;
+      const linkedBizName =
+        resolvedOwnershipType === 'private_business'
+          ? (linkedBizRec?.businessName || (resolvedKind === 'store' ? fName.trim() : '')).slice(0, 100) || undefined
+          : undefined;
+      const linkedGroupLabel =
+        resolvedOwnershipType === 'government'
+          ? (fOwnerGroupLabel.trim() || 'Government').slice(0, 100)
+          : resolvedOwnershipType === 'apartment_residents'
+          ? (
+              fOwnerGroupLabel.trim() ||
+              (fAptComplexName.trim()
+                ? `People of ${fAptComplexName.trim()}`
+                : 'People of the Apartment')
+            ).slice(0, 100)
+          : undefined;
+
       const payload: Record<string, unknown> = {
         docId,
         kind: resolvedKind,
@@ -1432,7 +1507,7 @@ export function WorldMapView({
               ? 'Claimed'
               : 'Unclaimed'
             : fStatus.trim().slice(0, 40) || undefined,
-        ownerCitizenDocId: resolvedOwnerCz,
+        ownerCitizenDocId: linkedBizRec?.citizenDocId || resolvedOwnerCz,
         claimPriceIon: canEdit ? priceVal : existing?.claimPriceIon,
         housingPrefix:
           canEdit && (isHousingOrSection || isPlotKind)
@@ -1465,6 +1540,10 @@ export function WorldMapView({
         blockWidth: canEdit && hasAptBlockSpecs ? footprint.width : undefined,
         blockLength: canEdit && hasAptBlockSpecs ? footprint.length : undefined,
         blockHeight: canEdit && hasAptBlockSpecs && calcBlockHeight !== undefined ? calcBlockHeight : undefined,
+        ownershipType: resolvedOwnershipType,
+        ownerBusinessDocId: linkedBizDocId,
+        ownerBusinessName: linkedBizName,
+        ownerGroupLabel: linkedGroupLabel,
         minX,
         maxX,
         minY,
@@ -2392,6 +2471,62 @@ export function WorldMapView({
                         </div>
                       )}
                     </div>
+
+                    {/* Ownership Classification (Private Person / Private Business / Government / People of the Apartment) */}
+                    <div className="pt-2 border-t border-emerald-200/80 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">Ownership Type</label>
+                        <select
+                          value={fOwnershipType}
+                          onChange={(e) => setFOwnershipType(e.target.value as OwnershipKind)}
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                        >
+                          <option value="private_person">Private (Person)</option>
+                          <option value="private_business">Private (Business Asset)</option>
+                          <option value="government">Government</option>
+                          <option value="apartment_residents">People of the Apartment</option>
+                        </select>
+                      </div>
+                      {fOwnershipType === 'private_business' && (
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                            Linked Business (Ownership stays under Business Name &amp; transfers with it)
+                          </label>
+                          <select
+                            value={fOwnerBusinessDocId}
+                            onChange={(e) => setFOwnerBusinessDocId(e.target.value)}
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                          >
+                            <option value="">— Select Registered Business —</option>
+                            {merchants.map((mr) => (
+                              <option key={mr.id} value={mr.docId}>
+                                {mr.businessName || mr.docId} ({mr.docId})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      {(fOwnershipType === 'government' || fOwnershipType === 'apartment_residents') && (
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                            {fOwnershipType === 'government' ? 'Government Body / Label' : 'Residents Group Label'}
+                          </label>
+                          <input
+                            type="text"
+                            value={fOwnerGroupLabel}
+                            onChange={(e) => setFOwnerGroupLabel(e.target.value)}
+                            placeholder={
+                              fOwnershipType === 'government'
+                                ? 'e.g. Federal Government'
+                                : fAptComplexName
+                                ? `People of ${fAptComplexName}`
+                                : 'People of the Apartment'
+                            }
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                          />
+                        </div>
+                      )}
+                    </div>
                   </div>
                 );
               })()}
@@ -2842,6 +2977,51 @@ export function WorldMapView({
                   </div>
                 )}
               </div>
+              {fKind === 'apartment' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs bg-orange-50/70 border border-orange-200 rounded-lg p-2.5">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">Complex Ownership Type</label>
+                    <select
+                      value={fOwnershipType}
+                      onChange={(e) => setFOwnershipType(e.target.value as OwnershipKind)}
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                    >
+                      <option value="apartment_residents">People of the Apartment</option>
+                      <option value="private_person">Private (Person)</option>
+                      <option value="private_business">Private (Business Asset)</option>
+                      <option value="government">Government</option>
+                    </select>
+                  </div>
+                  {fOwnershipType === 'private_business' ? (
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">Owning Business</label>
+                      <select
+                        value={fOwnerBusinessDocId}
+                        onChange={(e) => setFOwnerBusinessDocId(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                      >
+                        <option value="">— Select Business —</option>
+                        {merchants.map((mr) => (
+                          <option key={mr.id} value={mr.docId}>
+                            {mr.businessName || mr.docId} ({mr.docId})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : fOwnershipType === 'government' || fOwnershipType === 'apartment_residents' ? (
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">Owner Group Label</label>
+                      <input
+                        type="text"
+                        value={fOwnerGroupLabel}
+                        onChange={(e) => setFOwnerGroupLabel(e.target.value)}
+                        placeholder={fOwnershipType === 'government' ? 'Federal Government' : `People of ${fName || 'Apartment'}`}
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              )}
               <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5">
                 <CascadingLocationFields
                   compact
@@ -3487,6 +3667,45 @@ export function WorldMapView({
                 </g>
               )}
 
+              {/* Grouped Apartment Complex Hulls (adds together all blocks in the same complex) */}
+              {apartmentComplexGroups.map((grp) => {
+                const pad = 2;
+                const gx = grp.minX - pad;
+                const gz = grp.minZ - pad;
+                const gw = Math.max(4, grp.maxX - grp.minX + 1 + pad * 2);
+                const gh = Math.max(4, grp.maxZ - grp.minZ + 1 + pad * 2);
+                const showHull = grp.totalBlocks > 0 && (kindFilter === 'ALL' || kindFilter === 'apartment' || kindFilter === 'housing_area');
+                if (!showHull) return null;
+                return (
+                  <g key={`aptgrp_${grp.complexName}`} pointerEvents="none">
+                    <rect
+                      x={gx}
+                      y={gz}
+                      width={gw}
+                      height={gh}
+                      rx={1.5}
+                      fill="rgba(234, 88, 12, 0.08)"
+                      stroke="#ea580c"
+                      strokeWidth={2 / zoom}
+                      strokeDasharray={`${6 / zoom} ${3 / zoom}`}
+                    />
+                    <text
+                      x={gx + gw / 2}
+                      y={gz - 2.5 / zoom}
+                      textAnchor="middle"
+                      fontSize={10.5 / zoom}
+                      fontWeight={800}
+                      fill="#9a3412"
+                      stroke="#ffffff"
+                      strokeWidth={2.8 / zoom}
+                      paintOrder="stroke"
+                    >
+                      {grp.complexName} ({grp.totalBlocks} {grp.totalBlocks === 1 ? 'Block' : 'Blocks'})
+                    </text>
+                  </g>
+                );
+              })}
+
               {/* Claimed Citizen Plots Layer */}
               {showPlotsLayer &&
                 filteredPlots.map((pl) => {
@@ -3728,30 +3947,60 @@ export function WorldMapView({
                       </button>
                     </div>
 
-                    {/* Housing Plot / Claimed / Private House / Semi-Public Road / Apartment Complex Status Badges */}
+                    {/* Housing Plot / Claimed / Private House / Semi-Public Road / Grouped Apartment Complex Status Badges */}
                     {(() => {
                       const item = selected.item;
                       const isPlotItem = kindToMenuGroup(item.kind) === 'plot';
                       const claimed = isPlotItem ? isPreCutPlotClaimed(item, plots) : false;
                       const semiPublicRoad = isSemiPublicDecoratedRoad(item);
                       const complexName = item.apartmentComplexName || (item.kind === 'apartment' ? item.name : '');
-                      const linkedComplexPlots = complexName
-                        ? mapFeatures.filter(
-                            (mf) =>
-                              mf.id !== item.id &&
-                              kindToMenuGroup(mf.kind) === 'plot' &&
-                              (mf.apartmentComplexName || '').toLowerCase() === complexName.toLowerCase()
+                      const complexGroup = complexName
+                        ? apartmentComplexGroups.find(
+                            (g) => g.complexName.toLowerCase() === complexName.toLowerCase()
+                          ) || null
+                        : null;
+                      const ownKind =
+                        item.ownershipType ||
+                        (item.kind === 'store' || item.merchantDocId || item.ownerBusinessDocId
+                          ? 'private_business'
+                          : item.kind === 'gov_land' || item.kind === 'gov_office'
+                          ? 'government'
+                          : undefined);
+                      const ownerLabel = ownKind
+                        ? getOwnershipDisplayLabel(
+                            {
+                              ownershipType: ownKind,
+                              plotType: item.kind === 'store' ? 'shop' : undefined,
+                              ownerCitizenDocId: item.ownerCitizenDocId,
+                              ownerBusinessDocId: item.ownerBusinessDocId || item.merchantDocId,
+                              ownerBusinessName:
+                                item.ownerBusinessName ||
+                                (item.kind === 'store' ? item.name : undefined),
+                              ownerGroupLabel: item.ownerGroupLabel,
+                              apartmentComplexName: item.apartmentComplexName,
+                            },
+                            citizens
                           )
-                        : [];
-                      const decoratedRoads = complexName
-                        ? mapFeatures.filter(
-                            (mf) =>
-                              mf.kind === 'road' &&
-                              (mf.decoratedByComplex || '').toLowerCase() === complexName.toLowerCase()
-                          )
-                        : [];
+                        : '';
+                      const generatedFlats =
+                        complexName && (item.floorCount || 0) > 0 && (item.unitsPerFloor || 0) > 0
+                          ? generateApartmentBlockFlats(
+                              {
+                                apartmentComplexName: complexName,
+                                blockName: item.blockName,
+                                minY: Math.min(item.minY, item.maxY),
+                                floorCount: item.floorCount || 0,
+                                unitsPerFloor: item.unitsPerFloor || 0,
+                                floorGapBlocks: item.floorGapBlocks ?? 0,
+                                flatWidth: item.flatWidth || 6,
+                                flatLength: item.flatLength || 6,
+                                flatHeight: item.flatHeight || 4,
+                              },
+                              plots
+                            )
+                          : [];
 
-                      if (!isPlotItem && !semiPublicRoad && !complexName && !item.housingPrefix) return null;
+                      if (!isPlotItem && !semiPublicRoad && !complexName && !item.housingPrefix && !ownKind) return null;
                       return (
                         <div className="space-y-1.5 text-[11px]">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -3777,6 +4026,13 @@ export function WorldMapView({
                                 {item.isPrivateHouse ? 'Private House' : item.apartmentComplexName ? 'Apartment Complex Plot' : 'Not Private House'}
                               </span>
                             )}
+                            {ownKind && (
+                              <span
+                                className={`px-2 py-0.5 font-semibold rounded border ${OWNERSHIP_KIND_BADGE_CLASSES[ownKind]}`}
+                              >
+                                {OWNERSHIP_KIND_LABELS[ownKind]}: {ownerLabel}
+                              </span>
+                            )}
                             {item.housingPrefix && (item.kind === 'housing_area' || item.kind === 'section') && (
                               <span className="px-2 py-0.5 font-mono font-semibold rounded border bg-cyan-50 text-cyan-900 border-cyan-200">
                                 Prefix: {item.housingPrefix} ({item.housingPrefix}01, {item.housingPrefix}02...)
@@ -3789,35 +4045,127 @@ export function WorldMapView({
                             )}
                           </div>
                           {complexName && (
-                            <div className="bg-orange-50/70 border border-orange-200 rounded-lg px-2.5 py-2 text-orange-950 space-y-0.5">
-                              <p className="font-semibold">
-                                {complexName}
-                                {item.blockName ? ` · ${item.blockName}` : ''}
-                              </p>
+                            <div className="bg-orange-50/70 border border-orange-200 rounded-lg px-2.5 py-2 text-orange-950 space-y-1.5">
+                              <div className="flex flex-wrap items-center justify-between gap-1">
+                                <p className="font-semibold">
+                                  {complexName}
+                                  {item.blockName ? ` · ${item.blockName}` : ''}
+                                </p>
+                                {complexGroup && (
+                                  <span className="text-[10px] font-mono font-semibold bg-white border border-orange-200 rounded px-1.5 py-0.5">
+                                    {complexGroup.totalBlocks} Blocks · {complexGroup.totalFloors}F · {complexGroup.totalFlats} Flats
+                                  </span>
+                                )}
+                              </div>
                               <p className="text-[10px] text-orange-900">
-                                Public Land: Apartment &amp; Block only · Flat numbers are in ownership records only.
+                                Public Map: Complex &amp; Blocks only · Internal floors/flats below are for buying &amp; ownership records.
                               </p>
                               {(item.floorCount || item.blockHeight) && (
                                 <p className="text-[10px] font-mono text-orange-900">
-                                  {item.blockWidth || Math.abs(item.maxX - item.minX) + 1}×{item.blockLength || Math.abs(item.maxZ - item.minZ) + 1}
+                                  This Block: {item.blockWidth || Math.abs(item.maxX - item.minX) + 1}×{item.blockLength || Math.abs(item.maxZ - item.minZ) + 1}
                                   {item.blockHeight ? `×${item.blockHeight}H` : ''} blk
                                   {item.floorCount ? ` · ${item.floorCount}F` : ''}
                                   {item.unitsPerFloor ? ` · ${item.unitsPerFloor}/floor` : ''}
                                   {item.floorGapBlocks !== undefined ? ` · Gap ${item.floorGapBlocks}` : ''}
                                 </p>
                               )}
-                              {linkedComplexPlots.length > 0 && (
-                                <p className="text-[10px] text-orange-900">
-                                  Linked Plots:{' '}
-                                  <span className="font-mono font-semibold">
-                                    {linkedComplexPlots.map((lp) => lp.plotCode || lp.name).join(', ')}
-                                  </span>
+                              {complexGroup && complexGroup.blocks.length > 0 && (
+                                <div className="space-y-1 pt-1 border-t border-orange-200/80">
+                                  <p className="text-[10px] font-semibold text-orange-950">
+                                    Combined Complex Blocks ({complexGroup.totalBlocks}) · Area {complexGroup.totalFootprintArea} blk²
+                                  </p>
+                                  <div className="flex flex-wrap gap-1">
+                                    {complexGroup.blocks.map((blk) => (
+                                      <button
+                                        key={blk.key}
+                                        type="button"
+                                        onClick={() => focusBox(blk.minX, blk.maxX, blk.minZ, blk.maxZ)}
+                                        className="px-1.5 py-0.5 text-[10px] font-mono bg-white border border-orange-300 rounded hover:bg-orange-100 cursor-pointer"
+                                      >
+                                        {blk.plotCode ? `${blk.plotCode} · ` : ''}{blk.blockName} ({blk.floorCount}F/{blk.totalFlats}u)
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                              {complexGroup && complexGroup.decoratedRoads.length > 0 && (
+                                <p className="text-[10px] text-amber-900">
+                                  Semi-Public Decorated Roads (Public Access): {complexGroup.decoratedRoads.map((rd) => rd.name).join(', ')}
                                 </p>
                               )}
-                              {decoratedRoads.length > 0 && (
-                                <p className="text-[10px] text-amber-900">
-                                  Decorated Public Roads: {decoratedRoads.map((rd) => rd.name).join(', ')}
-                                </p>
+                              {generatedFlats.length > 0 && (
+                                <div className="pt-1 border-t border-orange-200/80 space-y-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowInspectorFlats((v) => !v)}
+                                    className="w-full flex items-center justify-between text-[10px] font-semibold text-orange-950 bg-white border border-orange-200 rounded px-2 py-1 hover:bg-orange-100/70 cursor-pointer"
+                                  >
+                                    <span>
+                                      Auto-Generated Floors &amp; Flats ({generatedFlats.filter((f) => f.ownedPlot).length}/{generatedFlats.length} Owned)
+                                    </span>
+                                    <span>{showInspectorFlats ? 'Hide' : 'View / Buy'}</span>
+                                  </button>
+                                  {showInspectorFlats && (
+                                    <div className="max-h-44 overflow-y-auto bg-white border border-orange-200 rounded divide-y divide-slate-100">
+                                      {generatedFlats.map((u) => (
+                                        <div
+                                          key={u.flatNumber}
+                                          className="flex items-center justify-between gap-2 px-2 py-1 text-[10px] font-mono"
+                                        >
+                                          <div className="min-w-0">
+                                            <span className="font-bold text-slate-900">Flat {u.flatNumber}</span>{' '}
+                                            <span className="text-slate-500">F{u.floorNumber} · Y[{u.minY}..{u.maxY}]</span>
+                                          </div>
+                                          {u.ownedPlot ? (
+                                            <span className="text-amber-800 font-semibold truncate">
+                                              Owned: {getOwnershipDisplayLabel(u.ownedPlot, citizens)}
+                                            </span>
+                                          ) : onClaimAreaFromMap ? (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onClaimAreaFromMap({
+                                                  name: `${complexName} ${item.blockName || ''} Flat ${u.flatNumber}`.trim(),
+                                                  areaCode: item.areaCode || 'MC-02',
+                                                  plotType: 'apt_building',
+                                                  minX: item.minX,
+                                                  maxX: Math.min(item.maxX, item.minX + u.flatWidth - 1),
+                                                  yLevel: u.minY,
+                                                  maxYLevel: u.maxY,
+                                                  minZ: item.minZ,
+                                                  maxZ: Math.min(item.maxZ, item.minZ + u.flatLength - 1),
+                                                  buildingName: complexName,
+                                                  stackLabel: `Floor ${u.floorNumber} · Flat ${u.flatNumber}`,
+                                                  housingPrefix: item.housingPrefix,
+                                                  plotCode: item.plotCode,
+                                                  isPrivateHouse: false,
+                                                  apartmentComplexName: complexName,
+                                                  blockName: item.blockName,
+                                                  floorCount: item.floorCount,
+                                                  unitsPerFloor: item.unitsPerFloor,
+                                                  floorGapBlocks: item.floorGapBlocks,
+                                                  flatWidth: u.flatWidth,
+                                                  flatLength: u.flatLength,
+                                                  flatHeight: u.flatHeight,
+                                                  flatNumber: u.flatNumber,
+                                                  ownershipType: item.ownershipType || 'private_person',
+                                                  ownerBusinessDocId: item.ownerBusinessDocId,
+                                                  ownerBusinessName: item.ownerBusinessName,
+                                                  ownerGroupLabel: item.ownerGroupLabel,
+                                                })
+                                              }
+                                              className="px-1.5 py-0.5 text-[9px] font-sans font-semibold bg-emerald-700 text-white rounded hover:bg-emerald-800 cursor-pointer shrink-0"
+                                            >
+                                              Buy / Claim
+                                            </button>
+                                          ) : (
+                                            <span className="text-emerald-700 font-semibold">Available</span>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
                               )}
                             </div>
                           )}
@@ -3936,6 +4284,10 @@ export function WorldMapView({
                                 flatWidth: item.flatWidth,
                                 flatLength: item.flatLength,
                                 flatHeight: item.flatHeight,
+                                ownershipType: item.ownershipType,
+                                ownerBusinessDocId: item.ownerBusinessDocId || item.merchantDocId,
+                                ownerBusinessName: item.ownerBusinessName,
+                                ownerGroupLabel: item.ownerGroupLabel,
                               });
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer"
@@ -4088,6 +4440,13 @@ export function WorldMapView({
                               {selected.item.isPrivateHouse ? 'Private House' : 'Not Private House'}
                             </span>
                           )}
+                          <span
+                            className={`inline-block px-2 py-0.5 text-[10px] font-semibold rounded border ${
+                              OWNERSHIP_KIND_BADGE_CLASSES[resolvePlotOwnershipKind(selected.item)]
+                            }`}
+                          >
+                            {OWNERSHIP_KIND_LABELS[resolvePlotOwnershipKind(selected.item)]}
+                          </span>
                         </div>
                         <h3 className="text-sm font-bold text-slate-900 mt-1.5">
                           {selected.item.apartmentComplexName
@@ -4097,7 +4456,7 @@ export function WorldMapView({
                             : selected.item.name}
                         </h3>
                         <p className="text-[11px] font-mono text-slate-500 tabular-nums">
-                          {selected.item.docId} · Owner {selected.item.citizenDocId} · {selected.item.areaCode}
+                          {selected.item.docId} · Owner {getOwnershipDisplayLabel(selected.item, citizens)} · {selected.item.areaCode}
                         </p>
                       </div>
                       <button

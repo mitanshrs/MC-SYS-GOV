@@ -93,6 +93,8 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
     bankAccounts,
     bankCards,
     merchants,
+    plots,
+    mapFeatures,
     quickPayCodes,
     paymentRequests,
     taxBills,
@@ -223,6 +225,30 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
     () => merchantBusinessTaxes.filter((t) => t.status !== 'Paid'),
     [merchantBusinessTaxes]
   );
+
+  // Shop / Business Plot Assets legally owned under this Business Name (transfer automatically with business)
+  const linkedBusinessPlots = useMemo(() => {
+    if (!activeMerchant) return [];
+    const bizId = activeMerchant.docId.toLowerCase();
+    const bizName = (activeMerchant.businessName || '').trim().toLowerCase();
+    return plots.filter(
+      (pl) =>
+        (pl.ownerBusinessDocId && pl.ownerBusinessDocId.toLowerCase() === bizId) ||
+        (pl.ownershipType === 'private_business' &&
+          bizName &&
+          (pl.ownerBusinessName || '').trim().toLowerCase() === bizName)
+    );
+  }, [activeMerchant, plots]);
+
+  const linkedBusinessFeatures = useMemo(() => {
+    if (!activeMerchant) return [];
+    const bizId = activeMerchant.docId.toLowerCase();
+    return mapFeatures.filter(
+      (mf) =>
+        (mf.merchantDocId && mf.merchantDocId.toLowerCase() === bizId) ||
+        (mf.ownerBusinessDocId && mf.ownerBusinessDocId.toLowerCase() === bizId)
+    );
+  }, [activeMerchant, mapFeatures]);
 
   // Live Quick Pay Code Resolution (Visa & Mastercard Q Pay Enabled Only)
   const matchedQuickPay = useMemo(() => {
@@ -803,7 +829,26 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
         });
       }
 
-      // 5. Notify new owner
+      // 5. Transfer all Business-owned Shop / Commercial Plots & Map Parcels (ownership stays under Business Name!)
+      const safeBizName = (activeMerchant.businessName || activeMerchant.docId).slice(0, 100);
+      for (const pl of linkedBusinessPlots) {
+        await upsertDoc('plots', pl.id, {
+          citizenDocId: newOwner.docId.slice(0, 40),
+          ownershipType: 'private_business',
+          ownerBusinessDocId: activeMerchant.docId.slice(0, 40),
+          ownerBusinessName: safeBizName,
+        });
+      }
+      for (const mf of linkedBusinessFeatures) {
+        await upsertDoc('mapFeatures', mf.id, {
+          ownerCitizenDocId: newOwner.docId.slice(0, 40),
+          ownershipType: 'private_business',
+          ownerBusinessDocId: activeMerchant.docId.slice(0, 40),
+          ownerBusinessName: safeBizName,
+        });
+      }
+
+      // 6. Notify new owner
       if (merchantPrimaryBank) {
         await upsertDoc(
           'finance',
@@ -818,7 +863,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
             alertType: 'BranchChange',
             severity: 'info',
             title: `Business Transferred to You: ${activeMerchant.businessName}`.slice(0, 120),
-            message: `${activeMerchant.businessName} (${activeMerchant.docId}) and ${targetBizBanks.length} Business Bank Account(s) were transferred to ${newOwner.username}.`.slice(
+            message: `${activeMerchant.businessName} (${activeMerchant.docId}), ${targetBizBanks.length} Business account(s), and ${linkedBusinessPlots.length} shop/business plot asset(s) were transferred to ${newOwner.username}.`.slice(
               0,
               320
             ),
@@ -833,7 +878,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       setShowTransferBiz(false);
       setTransferNewOwnerCzId('');
       notify(
-        `Transferred "${activeMerchant.businessName}" (${activeMerchant.docId}) & ${targetBizBanks.length} Business account(s) to ${newOwner.username} (${newOwner.docId}).`,
+        `Transferred "${activeMerchant.businessName}" (${activeMerchant.docId}), ${targetBizBanks.length} Business account(s), and ${linkedBusinessPlots.length} business plot asset(s) to ${newOwner.username} (${newOwner.docId}).`,
         'success'
       );
     } catch (err) {
@@ -2021,8 +2066,21 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                     Transfer Business Ownership ({activeMerchant.docId})
                   </p>
                   <p className="text-[11px] text-indigo-900/80 mt-0.5">
-                    Transfers this business, its Business Bank Account(s), linked debit/credit cards, and unpaid business tax bills to another citizen CZ ID.
+                    Transfers this business, its Business Bank Account(s), linked debit/credit cards, unpaid business tax bills, and{' '}
+                    <strong>{linkedBusinessPlots.length} linked shop/business plot asset(s)</strong> (plus {linkedBusinessFeatures.length} map parcel(s)) to another citizen CZ ID. Plot deeds remain registered under <strong>{activeMerchant.businessName || activeMerchant.docId}</strong>.
                   </p>
+                  {linkedBusinessPlots.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {linkedBusinessPlots.map((pl) => (
+                        <span
+                          key={pl.id}
+                          className="px-2 py-0.5 text-[10px] font-mono font-semibold bg-white border border-indigo-200 text-indigo-900 rounded"
+                        >
+                          {pl.plotCode ? `${pl.plotCode} · ` : ''}{pl.docId} ({pl.name})
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
                   <div className="sm:col-span-8">

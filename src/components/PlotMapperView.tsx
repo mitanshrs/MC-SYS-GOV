@@ -13,6 +13,11 @@ import {
   computeApartmentFloorBands,
   computePlotFootprint,
   formatHousingPlotCode,
+  generateApartmentBlockFlats,
+  getOwnershipDisplayLabel,
+  OWNERSHIP_KIND_BADGE_CLASSES,
+  OWNERSHIP_KIND_LABELS,
+  resolvePlotOwnershipKind,
 } from '../lib/housingHelpers';
 import {
   executeFlexibleDebit,
@@ -23,7 +28,7 @@ import {
   verifyFlexiblePlanInline,
 } from '../lib/flexiblePayment';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
-import { MapFeature, Plot, PlotAddressCategory, PlotBlock, PlotType } from '../types/civic';
+import { MapFeature, OwnershipKind, Plot, PlotAddressCategory, PlotBlock, PlotType } from '../types/civic';
 import { CascadingLocationFields, QuickAddSubParcelHint } from './CascadingLocationFields';
 import { CitizenCodeInput } from './CitizenCodeInput';
 import { FindBar } from './FindBar';
@@ -82,6 +87,11 @@ export interface PlotPrefillClaim {
   flatWidth?: number;
   flatLength?: number;
   flatHeight?: number;
+  flatNumber?: string;
+  ownershipType?: OwnershipKind;
+  ownerBusinessDocId?: string;
+  ownerBusinessName?: string;
+  ownerGroupLabel?: string;
 }
 
 interface PlotMapperViewProps {
@@ -109,6 +119,7 @@ export function PlotMapperView({
     mapFeatures,
     bankAccounts,
     bankCards,
+    merchants,
     quickPayCodes,
     paymentRequests,
     bankRequests,
@@ -169,6 +180,10 @@ export function PlotMapperView({
         p.areaCode,
         p.citizenDocId,
         owner?.username || '',
+        p.ownerBusinessName || '',
+        p.ownerBusinessDocId || '',
+        p.ownerGroupLabel || '',
+        p.ownershipType || '',
         `${p.minX} ${p.maxX} ${p.minY} ${p.maxY} ${p.minZ} ${p.maxZ}`,
         p.madeByMark,
         p.approvedByMark,
@@ -223,6 +238,10 @@ export function PlotMapperView({
   const [newFlatLength, setNewFlatLength] = useState('6');
   const [newFlatHeight, setNewFlatHeight] = useState('4');
   const [newFlatNumber, setNewFlatNumber] = useState('');
+  // Ownership classification (Private Person, Private Business, Government, People of the Apartment)
+  const [newOwnershipType, setNewOwnershipType] = useState<OwnershipKind>('private_person');
+  const [newOwnerBusinessDocId, setNewOwnerBusinessDocId] = useState('');
+  const [newOwnerGroupLabel, setNewOwnerGroupLabel] = useState('');
   const [newCitizenDocId, setNewCitizenDocId] = useState(scopedCitizenDocId || '');
   const [newAgentAuthorized, setNewAgentAuthorized] = useState(true);
   const [newAreaCode, setNewAreaCode] = useState(areas[0]?.fullCode || 'MC-02');
@@ -307,7 +326,17 @@ export function PlotMapperView({
     if (prefillClaim.flatWidth !== undefined) setNewFlatWidth(String(prefillClaim.flatWidth));
     if (prefillClaim.flatLength !== undefined) setNewFlatLength(String(prefillClaim.flatLength));
     if (prefillClaim.flatHeight !== undefined) setNewFlatHeight(String(prefillClaim.flatHeight));
-    setNewFlatNumber('');
+    setNewFlatNumber(prefillClaim.flatNumber || '');
+    setNewOwnershipType(
+      prefillClaim.ownershipType ||
+        (pt === 'shop'
+          ? 'private_business'
+          : pt === 'apt_building'
+          ? 'private_person'
+          : 'private_person')
+    );
+    setNewOwnerBusinessDocId(prefillClaim.ownerBusinessDocId || '');
+    setNewOwnerGroupLabel(prefillClaim.ownerGroupLabel || '');
     if (prefillClaim.areaCode) setNewAreaCode(prefillClaim.areaCode);
     setMinX(prefillClaim.minX);
     setMaxX(prefillClaim.maxX);
@@ -504,13 +533,44 @@ export function PlotMapperView({
       notify('Maximum 800 individual 3D blocks per plot deed (reduce X/Y/Z span).', 'error');
       return;
     }
-    const targetCzId = scopedCitizenDocId || newCitizenDocId;
-    const cz = citizens.find((c) => c.docId === targetCzId);
-    if (!newName.trim() || !targetCzId || !cz) {
-      notify('Enter plot name and a valid Citizen CZ ID.', 'error');
+    const isShopPlot = newPlotType === 'shop';
+    const effectiveOwnershipType: OwnershipKind = isShopPlot ? 'private_business' : newOwnershipType;
+    const selectedBusiness =
+      effectiveOwnershipType === 'private_business'
+        ? merchants.find((m) => m.docId === newOwnerBusinessDocId) || null
+        : null;
+
+    if (effectiveOwnershipType === 'private_business' && !selectedBusiness) {
+      notify('Select the Business that owns this shop/business plot (ownership belongs to the Business Name).', 'error');
       return;
     }
-    if (!scopedCitizenDocId && operatorSession?.type === 'agent' && !newAgentAuthorized) {
+
+    const rawCzId =
+      effectiveOwnershipType === 'private_business' && selectedBusiness
+        ? selectedBusiness.citizenDocId || ''
+        : scopedCitizenDocId || newCitizenDocId;
+    const targetCzId =
+      effectiveOwnershipType === 'government'
+        ? rawCzId || 'GOV-LAND'
+        : effectiveOwnershipType === 'apartment_residents'
+        ? rawCzId || 'APT-RESIDENTS'
+        : rawCzId;
+    const cz = citizens.find((c) => c.docId === targetCzId) || null;
+
+    if (!newName.trim()) {
+      notify('Enter a plot / unit name.', 'error');
+      return;
+    }
+    if (effectiveOwnershipType === 'private_person' && (!targetCzId || !cz)) {
+      notify('Enter a valid Citizen CZ ID for Private (Person) ownership.', 'error');
+      return;
+    }
+    if (
+      effectiveOwnershipType === 'private_person' &&
+      !scopedCitizenDocId &&
+      operatorSession?.type === 'agent' &&
+      !newAgentAuthorized
+    ) {
       notify('Enter the citizen’s Fixed Agent Access Code before claiming a plot under their name.', 'error');
       return;
     }
@@ -535,10 +595,10 @@ export function PlotMapperView({
       plotSelection.mode === 'quick_pay' ||
       plotSelection.mode === 'charge_card' ||
       plotSelection.mode === 'payment_number';
-    const shouldProcessPayment = totalChargeIon > 0 && (!isInstant || isPosMode);
+    const shouldProcessPayment = Boolean(cz) && totalChargeIon > 0 && (!isInstant || isPosMode);
 
     let planResult: ReturnType<typeof validateFlexiblePaymentPlan> | null = null;
-    if (shouldProcessPayment) {
+    if (shouldProcessPayment && cz) {
       planResult = validateFlexiblePaymentPlan({
         selection: plotSelection,
         subjectCitizen: cz,
@@ -648,6 +708,26 @@ export function PlotMapperView({
           blockHeight: calcBlockHeight,
           publicLandOnly: isAptPlot ? true : undefined,
           flatNumber: isAptPlot ? (newFlatNumber.trim().slice(0, 40) || undefined) : undefined,
+          ownershipType: effectiveOwnershipType,
+          ownerBusinessDocId:
+            effectiveOwnershipType === 'private_business' && selectedBusiness
+              ? selectedBusiness.docId.slice(0, 40)
+              : undefined,
+          ownerBusinessName:
+            effectiveOwnershipType === 'private_business' && selectedBusiness
+              ? (selectedBusiness.businessName || selectedBusiness.docId).slice(0, 100)
+              : undefined,
+          ownerGroupLabel:
+            effectiveOwnershipType === 'government'
+              ? (newOwnerGroupLabel.trim() || 'Federal Government').slice(0, 100)
+              : effectiveOwnershipType === 'apartment_residents'
+              ? (
+                  newOwnerGroupLabel.trim() ||
+                  (newAptComplexName.trim()
+                    ? `People of ${newAptComplexName.trim()}`
+                    : 'People of the Apartment')
+                ).slice(0, 100)
+              : undefined,
           minX: x1,
           maxX: x2,
           minY: y1,
@@ -684,7 +764,11 @@ export function PlotMapperView({
             paymentMethod: usedCash ? 'Cash' : 'Online',
             paymentChoice: planResult?.paymentChoice || (usedCash ? 'Cash' : 'BankAccount'),
             payerCitizenDocId: planResult?.payerCitizen?.docId || targetCzId,
-            payerLabel: planResult?.payerLabel || cz.username,
+            payerLabel:
+              planResult?.payerLabel ||
+              (effectiveOwnershipType === 'private_business' && selectedBusiness
+                ? selectedBusiness.businessName || selectedBusiness.docId
+                : cz?.username || targetCzId),
             payerBankAccountId: isOnlineOrder ? planResult?.payerBank?.id : undefined,
             payerCardId: isOnlineOrder ? planResult?.payerCard?.id : undefined,
             payerCardLast4: isOnlineOrder ? planResult?.payerCard?.cardLast4 : undefined,
@@ -730,6 +814,8 @@ export function PlotMapperView({
       setNewAptComplexName('');
       setNewBlockName('');
       setNewFlatNumber('');
+      setNewOwnerBusinessDocId('');
+      setNewOwnerGroupLabel('');
       notify(
         isInstant
           ? `Plot ${docId} registered (${blocks.length} blocks · Y[${y1}..${y2}]) — Instant Approval`
@@ -867,7 +953,10 @@ export function PlotMapperView({
                   setNewPlotType(pt);
                   if (pt === 'house') setNewAddressCategory('house');
                   else if (pt === 'apt_building') setNewAddressCategory('apartment');
-                  else if (pt === 'shop' || pt === 'agent') setNewAddressCategory('shop');
+                  else if (pt === 'shop' || pt === 'agent') {
+                    setNewAddressCategory('shop');
+                    if (pt === 'shop') setNewOwnershipType('private_business');
+                  }
                   else if (pt === 'bank') setNewAddressCategory('bank');
                   else if (pt === 'office') setNewAddressCategory('office');
                   else if (pt === 'commercial') setNewAddressCategory('commercial');
@@ -1239,17 +1328,86 @@ export function PlotMapperView({
             )}
           </div>
 
-          {!scopedCitizenDocId && (
-            <CitizenCodeInput
-              label="Owner Citizen CZ ID or Exact MC Username"
-              value={newCitizenDocId}
-              onChange={(czId, _cz, auth) => {
-                setNewCitizenDocId(czId);
-                setNewAgentAuthorized(auth);
-              }}
-              required
-            />
-          )}
+          {/* Plot / Shop / Apartment Ownership Classification */}
+          <div className="border border-violet-200 rounded-lg p-3.5 bg-violet-50/50 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold text-violet-950">Legal Ownership Type</span>
+              {newPlotType === 'shop' && (
+                <span className="px-2 py-0.5 text-[10px] font-semibold rounded bg-violet-100 text-violet-900 border border-violet-300">
+                  Shop plots belong to the Business Name &amp; transfer with the business
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">Owner Kind</label>
+                <select
+                  value={newPlotType === 'shop' ? 'private_business' : newOwnershipType}
+                  disabled={newPlotType === 'shop'}
+                  onChange={(e) => setNewOwnershipType(e.target.value as OwnershipKind)}
+                  className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg disabled:bg-slate-100"
+                >
+                  <option value="private_person">Private (Person)</option>
+                  <option value="private_business">Private (Business Asset)</option>
+                  <option value="government">Government</option>
+                  <option value="apartment_residents">People of the Apartment</option>
+                </select>
+              </div>
+              {(newPlotType === 'shop' || newOwnershipType === 'private_business') && (
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Owning Business Name (linked asset — transfers automatically with business)
+                  </label>
+                  <select
+                    required
+                    value={newOwnerBusinessDocId}
+                    onChange={(e) => setNewOwnerBusinessDocId(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value="">— Select Registered Business —</option>
+                    {merchants
+                      .filter((m) => !scopedCitizenDocId || m.citizenDocId === scopedCitizenDocId)
+                      .map((mr) => (
+                        <option key={mr.id} value={mr.docId}>
+                          {mr.businessName || mr.docId} ({mr.docId})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+              {newPlotType !== 'shop' && (newOwnershipType === 'government' || newOwnershipType === 'apartment_residents') && (
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    {newOwnershipType === 'government' ? 'Government Department / Label' : 'Residents Ownership Group'}
+                  </label>
+                  <input
+                    type="text"
+                    value={newOwnerGroupLabel}
+                    onChange={(e) => setNewOwnerGroupLabel(e.target.value)}
+                    placeholder={
+                      newOwnershipType === 'government'
+                        ? 'Federal Government'
+                        : newAptComplexName.trim()
+                        ? `People of ${newAptComplexName.trim()}`
+                        : 'People of the Apartment'
+                    }
+                    className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+              )}
+            </div>
+            {!scopedCitizenDocId && newPlotType !== 'shop' && newOwnershipType === 'private_person' && (
+              <CitizenCodeInput
+                label="Owner Citizen CZ ID or Exact MC Username"
+                value={newCitizenDocId}
+                onChange={(czId, _cz, auth) => {
+                  setNewCitizenDocId(czId);
+                  setNewAgentAuthorized(auth);
+                }}
+                required
+              />
+            )}
+          </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 bg-blue-50/70 border border-blue-200 rounded-lg px-3 py-2 text-xs">
             <span className="font-medium text-blue-950">
@@ -1567,6 +1725,13 @@ export function PlotMapperView({
                             Private House
                           </span>
                         )}
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] font-semibold rounded border shrink-0 ${
+                            OWNERSHIP_KIND_BADGE_CLASSES[resolvePlotOwnershipKind(p)]
+                          }`}
+                        >
+                          {OWNERSHIP_KIND_LABELS[resolvePlotOwnershipKind(p)]}
+                        </span>
                       </div>
                       {(p.streetAddress || p.addressLine || p.roadName || p.districtName || p.buildingName || p.stackLabel) && (
                         <p className="text-[11px] text-indigo-800 font-medium truncate mt-0.5">
@@ -1583,7 +1748,8 @@ export function PlotMapperView({
                         </p>
                       )}
                       <p className="text-xs text-slate-500 font-mono mt-0.5 tabular-nums">
-                        {p.areaCode} · PIN {p.pinCode || deriveBoxPinInfo(p.minX, p.maxX, p.minZ, p.maxZ).primaryPin} · Owner {p.citizenDocId} · {p.blocks.length} blocks
+                        {p.areaCode} · PIN {p.pinCode || deriveBoxPinInfo(p.minX, p.maxX, p.minZ, p.maxZ).primaryPin} · Owner{' '}
+                        <strong className="text-slate-700">{getOwnershipDisplayLabel(p, citizens)}</strong> · {p.blocks.length} blocks
                       </p>
                     </div>
                     <DualCurrencyDisplay ion={p.totalIon} emrPerIon={emrPerIon} />
@@ -1775,8 +1941,102 @@ export function PlotMapperView({
                       </span>
                     </div>
                   )}
+                  {selectedPlot.apartmentComplexName && (selectedPlot.floorCount || 0) > 0 && (selectedPlot.unitsPerFloor || 0) > 0 && (() => {
+                    const flats = generateApartmentBlockFlats(
+                      {
+                        apartmentComplexName: selectedPlot.apartmentComplexName,
+                        blockName: selectedPlot.blockName,
+                        minY: Math.min(selectedPlot.minY, selectedPlot.maxY),
+                        floorCount: selectedPlot.floorCount || 0,
+                        unitsPerFloor: selectedPlot.unitsPerFloor || 0,
+                        floorGapBlocks: selectedPlot.floorGapBlocks ?? 0,
+                        flatWidth: selectedPlot.flatWidth || 6,
+                        flatLength: selectedPlot.flatLength || 6,
+                        flatHeight: selectedPlot.flatHeight || 4,
+                      },
+                      plots
+                    );
+                    if (flats.length === 0) return null;
+                    return (
+                      <div className="bg-white border border-orange-200 rounded-md overflow-hidden">
+                        <div className="px-2.5 py-1.5 bg-orange-50/80 border-b border-orange-200 flex items-center justify-between text-[10px] font-semibold text-orange-950">
+                          <span>Auto-Generated Flats / Rooms (Buying &amp; Ownership Records)</span>
+                          <span className="font-mono">{flats.filter((f) => f.ownedPlot).length}/{flats.length} Owned</span>
+                        </div>
+                        <div className="max-h-40 overflow-y-auto divide-y divide-slate-100">
+                          {flats.map((u) => (
+                            <div key={u.flatNumber} className="px-2.5 py-1 flex items-center justify-between gap-2 text-[10px] font-mono">
+                              <span>
+                                <strong>Flat {u.flatNumber}</strong> · F{u.floorNumber} · Y[{u.minY}..{u.maxY}] · {u.flatWidth}×{u.flatLength}×{u.flatHeight}
+                              </span>
+                              {u.ownedPlot ? (
+                                <span className="text-amber-800 font-semibold truncate">
+                                  Owned: {getOwnershipDisplayLabel(u.ownedPlot, citizens)}
+                                </span>
+                              ) : !effectiveReadOnly ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setNewPlotType('apt_building');
+                                    setNewName(`${selectedPlot.apartmentComplexName} ${selectedPlot.blockName || ''} Flat ${u.flatNumber}`.trim());
+                                    setNewAreaCode(selectedPlot.areaCode);
+                                    setNewAptComplexName(selectedPlot.apartmentComplexName || '');
+                                    setNewBlockName(selectedPlot.blockName || '');
+                                    setNewFlatNumber(u.flatNumber);
+                                    setNewFloorCount(String(selectedPlot.floorCount ?? 1));
+                                    setNewUnitsPerFloor(String(selectedPlot.unitsPerFloor ?? 1));
+                                    setNewFloorGapBlocks(String(selectedPlot.floorGapBlocks ?? 0));
+                                    setNewFlatWidth(String(u.flatWidth));
+                                    setNewFlatLength(String(u.flatLength));
+                                    setNewFlatHeight(String(u.flatHeight));
+                                    setNewOwnershipType(selectedPlot.ownershipType || 'private_person');
+                                    setNewOwnerBusinessDocId(selectedPlot.ownerBusinessDocId || '');
+                                    setNewOwnerGroupLabel(selectedPlot.ownerGroupLabel || '');
+                                    setMinX(selectedPlot.minX);
+                                    setMaxX(Math.min(selectedPlot.maxX, selectedPlot.minX + u.flatWidth - 1));
+                                    setMinYLevel(u.minY);
+                                    setMaxYLevel(u.maxY);
+                                    setMinZ(selectedPlot.minZ);
+                                    setMaxZ(Math.min(selectedPlot.maxZ, selectedPlot.minZ + u.flatLength - 1));
+                                    setShowNew(true);
+                                    setTimeout(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+                                  }}
+                                  className="px-1.5 py-0.5 text-[9px] font-sans font-semibold bg-emerald-700 text-white rounded hover:bg-emerald-800 cursor-pointer shrink-0"
+                                >
+                                  Buy / Claim
+                                </button>
+                              ) : (
+                                <span className="text-emerald-700 font-semibold">Available</span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
+
+              {/* Legal Ownership Summary Banner (Shows Business Name for Shop Plots — NEVER owner's personal name) */}
+              <div className="border border-slate-200 rounded-lg px-3.5 py-2.5 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                      OWNERSHIP_KIND_BADGE_CLASSES[resolvePlotOwnershipKind(selectedPlot)]
+                    }`}
+                  >
+                    {OWNERSHIP_KIND_LABELS[resolvePlotOwnershipKind(selectedPlot)]}
+                  </span>
+                  <span className="font-semibold text-slate-900">
+                    Registered Owner: {getOwnershipDisplayLabel(selectedPlot, citizens)}
+                  </span>
+                </div>
+                {resolvePlotOwnershipKind(selectedPlot) === 'private_business' && (
+                  <span className="text-[11px] text-violet-900 font-medium">
+                    Asset of Business — transfers automatically if business is transferred
+                  </span>
+                )}
+              </div>
 
               {/* Stacked Vertical Ownership Cross-Section at Footprint */}
               <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/70 space-y-2.5">

@@ -180,6 +180,12 @@ export type PlotAddressCategory =
   | 'commercial'
   | 'land';
 
+export type OwnershipKind =
+  | 'private_person'
+  | 'private_business'
+  | 'government'
+  | 'apartment_residents';
+
 export interface Plot {
   id: string;
   docId: string; // PL-xxxx
@@ -215,6 +221,11 @@ export interface Plot {
   blockHeight?: number; // auto from floorCount * flatHeight + (floorCount - 1) * floorGapBlocks
   publicLandOnly?: boolean; // true: only apartment & block appear on public land
   flatNumber?: string; // ownership-record only — not rendered on public land
+  // Ownership classification (shop plots belong to business name & transfer with the business)
+  ownershipType?: OwnershipKind;
+  ownerBusinessDocId?: string; // e.g. MR-MC01-1234
+  ownerBusinessName?: string; // displayed as primary owner for business/shop plots
+  ownerGroupLabel?: string; // e.g. 'People of Colo Apartments' or 'Federal Government'
   minX: number;
   maxX: number;
   minY: number;
@@ -307,6 +318,11 @@ export interface MapFeature {
   blockWidth?: number;
   blockLength?: number;
   blockHeight?: number;
+  // Ownership classification (shop plots belong to business name & transfer with the business)
+  ownershipType?: OwnershipKind;
+  ownerBusinessDocId?: string;
+  ownerBusinessName?: string;
+  ownerGroupLabel?: string;
   minX: number;
   maxX: number;
   minY: number;
