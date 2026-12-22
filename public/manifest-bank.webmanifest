@@ -9,6 +9,18 @@
   "orientation": "any",
   "theme_color": "#047857",
   "background_color": "#f8fafc",
+  "related_applications": [
+    {
+      "platform": "webapp",
+      "url": "/manifest-cz.webmanifest",
+      "id": "/?app=cz"
+    },
+    {
+      "platform": "webapp",
+      "url": "/manifest-worker.webmanifest",
+      "id": "/?app=worker"
+    }
+  ],
   "icons": [
     {
       "src": "/icons/bank-192.png",

@@ -10,18 +10,110 @@ import {
   Building2,
   CheckCircle2,
   Compass,
+  ExternalLink,
   Landmark,
+  Loader2,
   ShieldCheck,
   UserCheck,
   X,
 } from 'lucide-react';
 import { CivicProvider, useCivic } from './context/CivicContext';
+import { INSTALLABLE_APPS } from './hooks/usePWAInstall';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PortalEntry } from './components/PortalEntry';
 import { CitizenPortal } from './components/CitizenPortal';
 import { GovToolsPortal } from './components/GovToolsPortal';
 import { CivicBankApp } from './components/CivicBankApp';
 import { OfflineIndicator } from './components/InstallAppsHub';
+
+function AppSwitchOverlay() {
+  const { appSwitchPrompt, dismissAppSwitchPrompt } = useCivic();
+  if (!appSwitchPrompt) return null;
+
+  const targetCfg = INSTALLABLE_APPS[appSwitchPrompt.targetApp];
+  const sourceCfg = INSTALLABLE_APPS[appSwitchPrompt.sourceApp];
+  const isChecking = appSwitchPrompt.phase === 'checking';
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl p-6 shadow-xl space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src={targetCfg.icon192}
+              alt={targetCfg.shortName}
+              className="w-11 h-11 rounded-xl border border-slate-200 shrink-0"
+            />
+            <div className="min-w-0">
+              <h2 className="font-display text-base font-bold text-slate-900 truncate">
+                {isChecking
+                  ? `Opening ${targetCfg.shortName}...`
+                  : `${targetCfg.shortName} App Not Detected`}
+              </h2>
+              <p className="text-[11px] font-mono text-slate-500 truncate">
+                Stay isolated in {sourceCfg.shortName}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={dismissAppSwitchPrompt}
+            className="p-1 text-slate-400 hover:text-slate-800 cursor-pointer shrink-0"
+            aria-label={`Stay in ${sourceCfg.shortName}`}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {isChecking ? (
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+              <Loader2 className="w-4 h-4 animate-spin text-blue-700 shrink-0" />
+              <span>Trying to open the installed {targetCfg.shortName} app</span>
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              {appSwitchPrompt.installedHint
+                ? `Detected ${targetCfg.shortName} on this device — switching now. `
+                : ''}
+              If you switch away, {sourceCfg.shortName} stays ready here. If you stay, we&apos;ll open {targetCfg.shortName} in your web browser.
+            </p>
+          </div>
+        ) : (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 space-y-1.5">
+            <p className="text-xs font-semibold text-amber-950">
+              Open {targetCfg.shortName} in your web browser instead
+            </p>
+            <p className="text-[11px] text-amber-900 leading-relaxed">
+              Installed standalone apps stay separate and can&apos;t switch inside this window. Launch {targetCfg.shortName} in the browser, or return to {sourceCfg.shortName}.
+            </p>
+          </div>
+        )}
+
+        <div className="flex flex-col gap-2">
+          {!isChecking && (
+            <a
+              href={appSwitchPrompt.webUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={dismissAppSwitchPrompt}
+              className={`w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-xl transition-colors ${targetCfg.accentBg}`}
+            >
+              <ExternalLink className="w-4 h-4" />
+              <span>Open {targetCfg.shortName} in Web</span>
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={dismissAppSwitchPrompt}
+            className="w-full py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl cursor-pointer transition-colors"
+          >
+            {isChecking ? `Stay in ${sourceCfg.shortName}` : `Back to ${sourceCfg.shortName}`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function PostSignInOverlay() {
   const {
@@ -33,6 +125,7 @@ function PostSignInOverlay() {
     setDontAskQuickResignGlobal,
     signInWithGoogle,
     switchWorkspace,
+    lockedAppMode,
     notify,
   } = useCivic();
   const [selectedHubApp, setSelectedHubApp] = useState<'cz' | 'bank' | 'worker' | null>(null);
@@ -178,44 +271,52 @@ function PostSignInOverlay() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {!isOperator ? (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedHubApp('cz');
-                      finishAndOpen('cz');
-                    }}
-                    className="flex items-center justify-between gap-2 p-3 rounded-xl border border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-left cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <UserCheck className="w-5 h-5 text-blue-700 shrink-0" />
-                      <div>
-                        <p className="text-xs font-bold text-slate-900">CZ Citizen Portal</p>
-                        <p className="text-[11px] text-slate-600">
-                          ID, World Map, Plots &amp; Passes
-                        </p>
+                  {(!lockedAppMode || lockedAppMode === 'cz') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedHubApp('cz');
+                        finishAndOpen('cz');
+                      }}
+                      className={`${
+                        lockedAppMode === 'cz' ? 'sm:col-span-2' : ''
+                      } flex items-center justify-between gap-2 p-3 rounded-xl border border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-left cursor-pointer`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <UserCheck className="w-5 h-5 text-blue-700 shrink-0" />
+                        <div>
+                          <p className="text-xs font-bold text-slate-900">CZ Citizen Portal</p>
+                          <p className="text-[11px] text-slate-600">
+                            ID, World Map, Plots &amp; Passes
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                    <ArrowRight className="w-4 h-4 text-blue-700 shrink-0" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedHubApp('bank');
-                      finishAndOpen('bank');
-                    }}
-                    className="flex items-center justify-between gap-2 p-3 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-left cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <Landmark className="w-5 h-5 text-emerald-700 shrink-0" />
-                      <div>
-                        <p className="text-xs font-bold text-slate-900">Civic Bank &amp; UPI</p>
-                        <p className="text-[11px] text-slate-600">
-                          Pay, Quick Pay, Cards &amp; Item Calc
-                        </p>
+                      <ArrowRight className="w-4 h-4 text-blue-700 shrink-0" />
+                    </button>
+                  )}
+                  {(!lockedAppMode || lockedAppMode === 'bank') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedHubApp('bank');
+                        finishAndOpen('bank');
+                      }}
+                      className={`${
+                        lockedAppMode === 'bank' ? 'sm:col-span-2' : ''
+                      } flex items-center justify-between gap-2 p-3 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-left cursor-pointer`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <Landmark className="w-5 h-5 text-emerald-700 shrink-0" />
+                        <div>
+                          <p className="text-xs font-bold text-slate-900">Civic Bank &amp; UPI</p>
+                          <p className="text-[11px] text-slate-600">
+                            Pay, Quick Pay, Cards &amp; Item Calc
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                    <ArrowRight className="w-4 h-4 text-emerald-700 shrink-0" />
-                  </button>
+                      <ArrowRight className="w-4 h-4 text-emerald-700 shrink-0" />
+                    </button>
+                  )}
                 </>
               ) : (
                 <button
@@ -262,12 +363,23 @@ function RegistryShell() {
     activeCitizen,
     operatorSession,
     activeWorkspace,
+    lockedAppMode,
     toast,
   } = useCivic();
   const cloudReady = Boolean(authReady && user && registryReady);
 
   const renderWorkspace = () => {
     if (!cloudReady) return <PortalEntry />;
+    // Strict standalone PWA isolation: each installed app can only render its own workspace.
+    if (lockedAppMode === 'bank') {
+      return activeCitizen ? <CivicBankApp /> : <PortalEntry />;
+    }
+    if (lockedAppMode === 'cz') {
+      return activeCitizen ? <CitizenPortal /> : <PortalEntry />;
+    }
+    if (lockedAppMode === 'worker') {
+      return operatorSession ? <GovToolsPortal /> : <PortalEntry />;
+    }
     if (activeWorkspace === 'worker') {
       return operatorSession ? <GovToolsPortal /> : <PortalEntry />;
     }
@@ -287,6 +399,8 @@ function RegistryShell() {
       {renderWorkspace()}
 
       {cloudReady && (activeCitizen || operatorSession) && <PostSignInOverlay />}
+
+      <AppSwitchOverlay />
 
       {toast && (
         <div

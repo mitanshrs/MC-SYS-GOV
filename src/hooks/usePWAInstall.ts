@@ -75,6 +75,81 @@ export function getCurrentAppMode(): AppMode {
   return 'hub';
 }
 
+export function isStandaloneApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: window-controls-overlay)').matches ||
+    (window.navigator as unknown as { standalone?: boolean }).standalone === true
+  );
+}
+
+// Capture boot app identity before any SPA history updates so an installed app never drifts
+export const BOOT_APP_MODE: AppMode = getCurrentAppMode();
+
+/**
+ * Returns the locked app identity when running inside an installed standalone PWA
+ * (`bank`, `cz`, or `worker`). Returns `null` on a normal web browser tab where
+ * switching between apps in-place is allowed.
+ */
+export function getLockedStandaloneApp(): InstallableAppMode | null {
+  if (!isStandaloneApp()) return null;
+  if (BOOT_APP_MODE === 'bank' || BOOT_APP_MODE === 'cz' || BOOT_APP_MODE === 'worker') {
+    return BOOT_APP_MODE;
+  }
+  return null;
+}
+
+export function buildAppWebUrl(mode: InstallableAppMode, openWeb = true): string {
+  if (typeof window === 'undefined') return `/?app=${mode}`;
+  return `${window.location.origin}/?app=${mode}${openWeb ? '&openWeb=1' : ''}`;
+}
+
+/**
+ * Uses Chromium's getInstalledRelatedApps() when available to check whether a
+ * sibling Civic PWA is installed. Returns null if the browser does not support it.
+ */
+export async function checkRelatedInstalledApp(
+  target: InstallableAppMode
+): Promise<boolean | null> {
+  if (typeof navigator === 'undefined') return null;
+  const nav = navigator as Navigator & {
+    getInstalledRelatedApps?: () => Promise<Array<{ id?: string; url?: string; platform?: string }>>;
+  };
+  if (typeof nav.getInstalledRelatedApps !== 'function') return null;
+  try {
+    const result = await Promise.race([
+      nav.getInstalledRelatedApps(),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 500)),
+    ]);
+    if (!result) return null;
+    const cfg = INSTALLABLE_APPS[target];
+    return result.some(
+      (app) =>
+        (app.id && app.id.includes(`app=${target}`)) ||
+        (app.url && app.url.includes(cfg.manifestUrl))
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Opens an external URL in a separate window/app context using a standard anchor click
+ * (avoids window.open while letting OS link capturing launch installed apps).
+ */
+export function openExternalAnchor(url: string): void {
+  if (typeof document === 'undefined') return;
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+}
+
 export function navigateToAppMode(mode: InstallableAppMode | 'hub'): void {
   if (typeof window === 'undefined') return;
   const target = mode === 'hub' ? '/' : `/?app=${mode}`;

@@ -7,6 +7,7 @@ import {
   Compass,
   Copy,
   CreditCard,
+  ExternalLink,
   Fingerprint,
   KeyRound,
   Landmark,
@@ -81,6 +82,7 @@ export function CitizenPortal() {
     revokePermanentAgentAccess,
     notify,
     operatorSession,
+    lockedAppMode,
     switchWorkspace,
     signOutCitizen,
   } = useCivic();
@@ -396,10 +398,13 @@ export function CitizenPortal() {
             switchWorkspace('bank', 'citizen');
             setMobileOpen(false);
           }}
-          className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
         >
-          <Landmark className="w-4 h-4 text-emerald-700" />
-          <span>Open Civic Bank App</span>
+          <span className="flex items-center gap-2">
+            <Landmark className="w-4 h-4 text-emerald-700" />
+            <span>{lockedAppMode ? 'Open Bank App' : 'Open Civic Bank App'}</span>
+          </span>
+          {lockedAppMode && <ExternalLink className="w-3.5 h-3.5 text-emerald-700 shrink-0" />}
         </button>
         <button
           type="button"
@@ -411,10 +416,20 @@ export function CitizenPortal() {
         >
           <span className="flex items-center gap-2">
             <Building2 className="w-4 h-4 text-slate-500" />
-            <span>{operatorSession ? 'Switch to Work' : 'Open Gov Worker'}</span>
+            <span>
+              {lockedAppMode
+                ? 'Open Work App'
+                : operatorSession
+                ? 'Switch to Work'
+                : 'Open Gov Worker'}
+            </span>
           </span>
-          {operatorSession && (
-            <span className="text-[10px] font-mono text-emerald-700 font-semibold">Live</span>
+          {lockedAppMode ? (
+            <ExternalLink className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+          ) : (
+            operatorSession && (
+              <span className="text-[10px] font-mono text-emerald-700 font-semibold">Live</span>
+            )
           )}
         </button>
         <button

@@ -58,7 +58,15 @@ import {
   saveQuickResignPrefs,
   shouldPromptToSaveAccount,
 } from '../lib/quickResign';
-import { getCurrentAppMode } from '../hooks/usePWAInstall';
+import {
+  buildAppWebUrl,
+  checkRelatedInstalledApp,
+  getCurrentAppMode,
+  getLockedStandaloneApp,
+  INSTALLABLE_APPS,
+  InstallableAppMode,
+  openExternalAnchor,
+} from '../hooks/usePWAInstall';
 import {
   buildStarterSeed,
   DEFAULT_DISCOUNT_CONFIG,
@@ -263,6 +271,15 @@ export interface AgentCzAccessResult {
   reason?: string;
 }
 
+export interface AppSwitchPromptState {
+  targetApp: InstallableAppMode;
+  sourceApp: InstallableAppMode;
+  phase: 'checking' | 'fallback_web';
+  webUrl: string;
+  launchUrl: string;
+  installedHint: boolean | null;
+}
+
 export interface CivicContextValue {
   // Firebase Auth & Bootstrap
   user: User | null;
@@ -288,6 +305,10 @@ export interface CivicContextValue {
   signInWithQuickResign: (account: SavedQuickAccount) => Promise<{ ok: boolean; error?: string }>;
 
   // Portal Sessions (Citizen CZ/Bank & Gov Worker/Agent co-exist independently)
+  lockedAppMode: InstallableAppMode | null;
+  appSwitchPrompt: AppSwitchPromptState | null;
+  dismissAppSwitchPrompt: () => void;
+  requestOpenTargetApp: (target: InstallableAppMode) => void;
   activeWorkspace: 'entry' | 'cz' | 'bank' | 'worker';
   entryTab: 'citizen' | 'gov';
   switchWorkspace: (
@@ -492,7 +513,15 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     }
   });
 
+  const [lockedAppMode] = useState<InstallableAppMode | null>(() =>
+    getLockedStandaloneApp()
+  );
+  const [appSwitchPrompt, setAppSwitchPrompt] = useState<AppSwitchPromptState | null>(null);
+  const appSwitchCleanupRef = useRef<(() => void) | null>(null);
+
   const [activeWorkspace, setActiveWorkspace] = useState<'entry' | 'cz' | 'bank' | 'worker'>(() => {
+    const locked = getLockedStandaloneApp();
+    if (locked) return locked;
     const mode = getCurrentAppMode();
     if (mode === 'bank') return 'bank';
     if (mode === 'cz') return 'cz';
@@ -508,12 +537,148 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     return 'entry';
   });
 
-  const [entryTab, setEntryTab] = useState<'citizen' | 'gov'>(() =>
-    getCurrentAppMode() === 'worker' ? 'gov' : 'citizen'
+  const [entryTab, setEntryTab] = useState<'citizen' | 'gov'>(() => {
+    const locked = getLockedStandaloneApp();
+    if (locked) return locked === 'worker' ? 'gov' : 'citizen';
+    return getCurrentAppMode() === 'worker' ? 'gov' : 'citizen';
+  });
+
+  const notify = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
+    setToast({ message, tone });
+  }, []);
+
+  const dismissAppSwitchPrompt = useCallback(() => {
+    if (appSwitchCleanupRef.current) {
+      appSwitchCleanupRef.current();
+      appSwitchCleanupRef.current = null;
+    }
+    setAppSwitchPrompt(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (appSwitchCleanupRef.current) {
+        appSwitchCleanupRef.current();
+        appSwitchCleanupRef.current = null;
+      }
+    };
+  }, []);
+
+  /**
+   * Called inside an installed standalone PWA when the user tries to open another app.
+   * Keeps the current app locked in-place, attempts to launch the target installed app,
+   * detects whether the user left (visibilitychange / blur / pagehide) or stayed:
+   * - If the user leaves → cancels fallback and returns cleanly to the current app.
+   * - If the user stays → opens the web fallback and shows a 1-tap web link sheet.
+   */
+  const requestOpenTargetApp = useCallback(
+    (target: InstallableAppMode) => {
+      const source: InstallableAppMode = lockedAppMode || 'bank';
+      if (target === source) return;
+
+      if (appSwitchCleanupRef.current) {
+        appSwitchCleanupRef.current();
+        appSwitchCleanupRef.current = null;
+      }
+
+      const launchUrl = buildAppWebUrl(target, false);
+      const webUrl = buildAppWebUrl(target, true);
+      const targetName = INSTALLABLE_APPS[target].shortName;
+      const sourceName = INSTALLABLE_APPS[source].shortName;
+
+      let settled = false;
+      let timerId: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanup = () => {
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+        document.removeEventListener('visibilitychange', onLeave);
+        window.removeEventListener('blur', onLeave);
+        window.removeEventListener('pagehide', onLeave);
+      };
+
+      const onLeave = () => {
+        if (settled) return;
+        // Wait a tiny beat on blur to confirm user actually left rather than spurious event
+        if (document.visibilityState === 'hidden' || !document.hasFocus()) {
+          settled = true;
+          cleanup();
+          appSwitchCleanupRef.current = null;
+          setAppSwitchPrompt(null);
+          notify(`Opened ${targetName}. You're back in ${sourceName}.`, 'info');
+        }
+      };
+
+      document.addEventListener('visibilitychange', onLeave);
+      window.addEventListener('blur', onLeave);
+      window.addEventListener('pagehide', onLeave);
+      appSwitchCleanupRef.current = cleanup;
+
+      setAppSwitchPrompt({
+        targetApp: target,
+        sourceApp: source,
+        phase: 'checking',
+        webUrl,
+        launchUrl,
+        installedHint: null,
+      });
+
+      // Attempt to launch the installed target app inside the user click gesture
+      openExternalAnchor(launchUrl);
+
+      // Check Chromium's related apps API in parallel for accurate messaging
+      void checkRelatedInstalledApp(target).then((installed) => {
+        if (settled || installed === null) return;
+        setAppSwitchPrompt((prev) =>
+          prev && prev.targetApp === target ? { ...prev, installedHint: installed } : prev
+        );
+      });
+
+      // If the user is still inside this app after 1.8s, the target app didn't launch → open web fallback
+      timerId = setTimeout(() => {
+        if (settled) return;
+        if (document.visibilityState === 'hidden' || !document.hasFocus()) {
+          onLeave();
+          return;
+        }
+        settled = true;
+        cleanup();
+        appSwitchCleanupRef.current = null;
+        setAppSwitchPrompt({
+          targetApp: target,
+          sourceApp: source,
+          phase: 'fallback_web',
+          webUrl,
+          launchUrl,
+          installedHint: false,
+        });
+        openExternalAnchor(webUrl);
+      }, 1800);
+    },
+    [lockedAppMode, notify]
   );
 
   const switchWorkspace = useCallback(
     (target: 'entry' | 'cz' | 'bank' | 'worker', tab?: 'citizen' | 'gov') => {
+      // Standalone installed apps are strictly isolated: cannot switch into another app in-place
+      if (lockedAppMode) {
+        if (target === 'entry') {
+          setActiveWorkspace('entry');
+          setEntryTab(lockedAppMode === 'worker' ? 'gov' : 'citizen');
+          return;
+        }
+        if (target !== lockedAppMode) {
+          requestOpenTargetApp(target);
+          return;
+        }
+        setActiveWorkspace(lockedAppMode);
+        setEntryTab(lockedAppMode === 'worker' ? 'gov' : 'citizen');
+        return;
+      }
+
+      // Regular web browser: allow seamless in-tab switching across all apps
       setActiveWorkspace(target);
       if (tab) {
         setEntryTab(tab);
@@ -538,12 +703,8 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    []
+    [lockedAppMode, requestOpenTargetApp]
   );
-
-  const notify = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
-    setToast({ message, tone });
-  }, []);
 
   useEffect(() => {
     if (!toast) return;
@@ -1467,8 +1628,16 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       // ignore
     }
     setActiveWorkspace((prev) => (prev === 'cz' || prev === 'bank' ? 'entry' : prev));
-    setEntryTab((prev) => (rawOperatorSession ? prev : 'citizen'));
-  }, [rawOperatorSession]);
+    setEntryTab((prev) =>
+      lockedAppMode
+        ? lockedAppMode === 'worker'
+          ? 'gov'
+          : 'citizen'
+        : rawOperatorSession
+        ? prev
+        : 'citizen'
+    );
+  }, [rawOperatorSession, lockedAppMode]);
 
   const buildWorkerSession = useCallback(
     (worker: StaffRecord): OperatorSession => {
@@ -2318,8 +2487,8 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       // ignore
     }
     setActiveWorkspace((prev) => (prev === 'worker' ? 'entry' : prev));
-    setEntryTab('gov');
-  }, []);
+    setEntryTab(lockedAppMode ? (lockedAppMode === 'worker' ? 'gov' : 'citizen') : 'gov');
+  }, [lockedAppMode]);
 
   // Hydrate operator session live against Firestore staff + roles so role changes apply immediately
   const operatorSession = useMemo<OperatorSession | null>(() => {
@@ -3126,6 +3295,10 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         setDontAskQuickResignAccount,
         setDontAskQuickResignGlobal,
         signInWithQuickResign,
+        lockedAppMode,
+        appSwitchPrompt,
+        dismissAppSwitchPrompt,
+        requestOpenTargetApp,
         activeWorkspace,
         entryTab,
         switchWorkspace,

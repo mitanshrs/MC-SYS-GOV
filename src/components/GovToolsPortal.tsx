@@ -5,6 +5,7 @@ import {
   ClipboardCheck,
   Compass,
   CreditCard,
+  ExternalLink,
   FileSearch,
   Fingerprint,
   KeyRound,
@@ -80,6 +81,7 @@ export function GovToolsPortal() {
     taxBills,
     staff,
     activeCitizen,
+    lockedAppMode,
     switchWorkspace,
     registerCurrentWorkerPasskey,
     removeCurrentWorkerPasskey,
@@ -439,10 +441,20 @@ export function GovToolsPortal() {
         >
           <span className="flex items-center gap-2">
             <UserCheck className="w-4 h-4 text-blue-700" />
-            <span>{activeCitizen ? 'Switch to CZ' : 'Open CZ Portal'}</span>
+            <span>
+              {lockedAppMode
+                ? 'Open CZ App'
+                : activeCitizen
+                ? 'Switch to CZ'
+                : 'Open CZ Portal'}
+            </span>
           </span>
-          {activeCitizen && (
-            <span className="text-[10px] font-mono text-blue-700 font-semibold">Live</span>
+          {lockedAppMode ? (
+            <ExternalLink className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+          ) : (
+            activeCitizen && (
+              <span className="text-[10px] font-mono text-blue-700 font-semibold">Live</span>
+            )
           )}
         </button>
         <button
@@ -455,10 +467,20 @@ export function GovToolsPortal() {
         >
           <span className="flex items-center gap-2">
             <Landmark className="w-4 h-4 text-emerald-700" />
-            <span>{activeCitizen ? 'Switch to Bank' : 'Open Civic Bank'}</span>
+            <span>
+              {lockedAppMode
+                ? 'Open Bank App'
+                : activeCitizen
+                ? 'Switch to Bank'
+                : 'Open Civic Bank'}
+            </span>
           </span>
-          {activeCitizen && (
-            <span className="text-[10px] font-mono text-emerald-700 font-semibold">Live</span>
+          {lockedAppMode ? (
+            <ExternalLink className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+          ) : (
+            activeCitizen && (
+              <span className="text-[10px] font-mono text-emerald-700 font-semibold">Live</span>
+            )
           )}
         </button>
         {currentWorkerRecord && (

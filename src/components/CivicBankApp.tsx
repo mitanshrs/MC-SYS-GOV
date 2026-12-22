@@ -41,6 +41,7 @@ export function CivicBankApp() {
     bankRequests,
     bankAlerts,
     operatorSession,
+    lockedAppMode,
     switchWorkspace,
     signOutCitizen,
     notify,
@@ -395,10 +396,12 @@ export function CivicBankApp() {
           <button
             type="button"
             onClick={() => switchWorkspace('cz', 'citizen')}
-            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer whitespace-nowrap"
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer whitespace-nowrap"
           >
-            <ExternalLink className="w-4 h-4" />
-            <span>Open Full CZ Portal</span>
+            <span className="flex items-center gap-2">
+              <ExternalLink className="w-4 h-4" />
+              <span>{lockedAppMode ? 'Open CZ App' : 'Open Full CZ Portal'}</span>
+            </span>
           </button>
           <button
             type="button"
@@ -407,10 +410,20 @@ export function CivicBankApp() {
           >
             <span className="flex items-center gap-2">
               <Building2 className="w-4 h-4 text-slate-500" />
-              <span>{operatorSession ? 'Switch to Work' : 'Open Gov Worker'}</span>
+              <span>
+                {lockedAppMode
+                  ? 'Open Work App'
+                  : operatorSession
+                  ? 'Switch to Work'
+                  : 'Open Gov Worker'}
+              </span>
             </span>
-            {operatorSession && (
-              <span className="text-[10px] font-mono text-emerald-700 font-semibold">Live</span>
+            {lockedAppMode ? (
+              <ExternalLink className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            ) : (
+              operatorSession && (
+                <span className="text-[10px] font-mono text-emerald-700 font-semibold">Live</span>
+              )
             )}
           </button>
           <button

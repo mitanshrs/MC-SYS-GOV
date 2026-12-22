@@ -18,6 +18,7 @@ import {
   useOnlineStatus,
   usePWAInstall,
 } from '../hooks/usePWAInstall';
+import { useCivic } from '../context/CivicContext';
 
 export function OfflineIndicator() {
   const isOnline = useOnlineStatus();
@@ -41,6 +42,7 @@ export function InstallAppsModal({
   open: boolean;
   onClose: () => void;
 }) {
+  const { lockedAppMode, switchWorkspace } = useCivic();
   const { appMode, canInstallNatively, isInstalled, isIOS, isMobile, install } =
     usePWAInstall();
   const [statusNote, setStatusNote] = useState<string>('');
@@ -52,12 +54,21 @@ export function InstallAppsModal({
 
   const appOrder: InstallableAppMode[] = ['bank', 'cz', 'worker'];
 
+  const handleOpenOtherApp = (target: InstallableAppMode) => {
+    if (lockedAppMode) {
+      onClose();
+      switchWorkspace(target, target === 'worker' ? 'gov' : 'citizen');
+      return;
+    }
+    navigateToAppMode(target);
+  };
+
   const handleInstallAction = async (target: InstallableAppMode) => {
     setStatusNote('');
     // To install a specific app manifest on PC/Mobile, the browser must be on that app's URL (?app=...)
     const activeManifestMode = appMode === 'hub' ? 'cz' : appMode;
     if (activeManifestMode !== target) {
-      navigateToAppMode(target);
+      handleOpenOtherApp(target);
       return;
     }
 
@@ -114,6 +125,7 @@ export function InstallAppsModal({
               <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
               <span>
                 You are currently running <strong>{INSTALLABLE_APPS[appMode].name}</strong> in standalone app mode.
+                {lockedAppMode ? ' Switching apps tries the installed app first, then opens web if needed.' : ''}
               </span>
             </div>
           )}
@@ -188,16 +200,20 @@ export function InstallAppsModal({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => navigateToAppMode(key)}
+                        onClick={() => handleOpenOtherApp(key)}
                         className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer transition-colors"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
-                        <span>Open {cfg.shortName} Mode</span>
+                        <span>
+                          {lockedAppMode ? `Open ${cfg.shortName} App` : `Open ${cfg.shortName} Mode`}
+                        </span>
                       </button>
                     )}
                     {!isCurrentMode && (
                       <p className="text-[10px] text-slate-400 text-center">
-                        Switches manifest so you can install {cfg.shortName}
+                        {lockedAppMode
+                          ? `Launches ${cfg.shortName} app, or opens web`
+                          : `Switches manifest so you can install ${cfg.shortName}`}
                       </p>
                     )}
                   </div>

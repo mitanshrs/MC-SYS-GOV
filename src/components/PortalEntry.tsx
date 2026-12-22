@@ -6,6 +6,7 @@ import {
   Compass,
   Database,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   Fingerprint,
@@ -138,6 +139,7 @@ export function PortalEntry() {
     operatorSession,
     linkedWorkersForActiveCitizen,
     entryTab,
+    lockedAppMode,
     switchWorkspace,
     isRegistryOwner,
     adminLockConfigured,
@@ -162,13 +164,21 @@ export function PortalEntry() {
     seedStarterWorld,
   } = useCivic();
 
-  const appMode = getCurrentAppMode();
+  const appMode = lockedAppMode || getCurrentAppMode();
   const [mode, setMode] = useState<'citizen' | 'gov'>(() =>
-    entryTab || (appMode === 'worker' ? 'gov' : 'citizen')
+    lockedAppMode
+      ? lockedAppMode === 'worker'
+        ? 'gov'
+        : 'citizen'
+      : entryTab || (appMode === 'worker' ? 'gov' : 'citizen')
   );
   useEffect(() => {
+    if (lockedAppMode) {
+      setMode(lockedAppMode === 'worker' ? 'gov' : 'citizen');
+      return;
+    }
     setMode(entryTab);
-  }, [entryTab]);
+  }, [entryTab, lockedAppMode]);
   const [showInstallHub, setShowInstallHub] = useState(false);
   const [showSavedPrefs, setShowSavedPrefs] = useState(false);
   const [quickBusyId, setQuickBusyId] = useState<string | null>(null);
@@ -501,16 +511,18 @@ export function PortalEntry() {
                     <button
                       type="button"
                       onClick={() => switchWorkspace('cz', 'citizen')}
-                      className="px-2.5 py-1 text-[11px] font-semibold text-blue-800 bg-white border border-blue-200 hover:bg-blue-50 rounded-md cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-800 bg-white border border-blue-200 hover:bg-blue-50 rounded-md cursor-pointer"
                     >
-                      Open CZ
+                      <span>{lockedAppMode && lockedAppMode !== 'cz' ? 'Open CZ App' : 'Open CZ'}</span>
+                      {lockedAppMode && lockedAppMode !== 'cz' && <ExternalLink className="w-3 h-3" />}
                     </button>
                     <button
                       type="button"
                       onClick={() => switchWorkspace('bank', 'citizen')}
-                      className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-white border border-emerald-200 hover:bg-emerald-100 rounded-md cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-white border border-emerald-200 hover:bg-emerald-100 rounded-md cursor-pointer"
                     >
-                      Open Bank
+                      <span>{lockedAppMode && lockedAppMode !== 'bank' ? 'Open Bank App' : 'Open Bank'}</span>
+                      {lockedAppMode && lockedAppMode !== 'bank' && <ExternalLink className="w-3 h-3" />}
                     </button>
                   </>
                 )}
@@ -518,9 +530,10 @@ export function PortalEntry() {
                   <button
                     type="button"
                     onClick={() => switchWorkspace('worker', 'gov')}
-                    className="px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md cursor-pointer"
                   >
-                    Open Work
+                    <span>{lockedAppMode && lockedAppMode !== 'worker' ? 'Open Work App' : 'Open Work'}</span>
+                    {lockedAppMode && lockedAppMode !== 'worker' && <ExternalLink className="w-3 h-3" />}
                   </button>
                 )}
               </div>
@@ -685,48 +698,50 @@ export function PortalEntry() {
             </div>
           )}
 
-          {/* Universal Portal Mode Switcher */}
-          <div className="grid grid-cols-2 gap-2 p-1 bg-white border border-slate-200 rounded-xl">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('citizen');
-                switchWorkspace('entry', 'citizen');
-                setCzError('');
-              }}
-              className={`flex items-center justify-center gap-2 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                mode === 'citizen'
-                  ? appMode === 'bank'
-                    ? 'bg-emerald-700 text-white'
-                    : 'bg-blue-700 text-white'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-              }`}
-            >
-              {appMode === 'bank' ? (
-                <Landmark className="w-4 h-4" />
-              ) : (
-                <UserCheck className="w-4 h-4" />
-              )}
-              <span>{appMode === 'bank' ? 'Civic Bank Sign-In' : 'Universal CZ Sign-In'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('gov');
-                switchWorkspace('entry', 'gov');
-                setStaffError('');
-                setAdminError('');
-              }}
-              className={`flex items-center justify-center gap-2 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                mode === 'gov'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-              }`}
-            >
-              <Building2 className="w-4 h-4" />
-              <span>Gov Workers &amp; Agents</span>
-            </button>
-          </div>
+          {/* Universal Portal Mode Switcher (web browser only — installed standalone apps stay locked) */}
+          {!lockedAppMode && (
+            <div className="grid grid-cols-2 gap-2 p-1 bg-white border border-slate-200 rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('citizen');
+                  switchWorkspace('entry', 'citizen');
+                  setCzError('');
+                }}
+                className={`flex items-center justify-center gap-2 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  mode === 'citizen'
+                    ? appMode === 'bank'
+                      ? 'bg-emerald-700 text-white'
+                      : 'bg-blue-700 text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                }`}
+              >
+                {appMode === 'bank' ? (
+                  <Landmark className="w-4 h-4" />
+                ) : (
+                  <UserCheck className="w-4 h-4" />
+                )}
+                <span>{appMode === 'bank' ? 'Civic Bank Sign-In' : 'Universal CZ Sign-In'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('gov');
+                  switchWorkspace('entry', 'gov');
+                  setStaffError('');
+                  setAdminError('');
+                }}
+                className={`flex items-center justify-center gap-2 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  mode === 'gov'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                }`}
+              >
+                <Building2 className="w-4 h-4" />
+                <span>Gov Workers &amp; Agents</span>
+              </button>
+            </div>
+          )}
 
           {mode === 'citizen' ? (
             <>
@@ -1162,7 +1177,9 @@ export function PortalEntry() {
                   Dedicated Civic Apps (PC &amp; Mobile)
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  Open directly into Civic Bank, CZ Portal, or Gov Worker Terminal — or install individually.
+                  {lockedAppMode
+                    ? 'Apps run separately — tapping another app tries to launch it, or opens it in web.'
+                    : 'Open directly into Civic Bank, CZ Portal, or Gov Worker Terminal — or install individually.'}
                 </p>
               </div>
               <button
@@ -1178,6 +1195,7 @@ export function PortalEntry() {
               {(['bank', 'cz', 'worker'] as const).map((key) => {
                 const cfg = INSTALLABLE_APPS[key];
                 const active = appMode === key;
+                const isExternalSwitch = Boolean(lockedAppMode && lockedAppMode !== key);
                 return (
                   <button
                     key={key}
@@ -1196,8 +1214,9 @@ export function PortalEntry() {
                       alt={cfg.shortName}
                       className="w-8 h-8 rounded-lg"
                     />
-                    <span className="text-[11px] font-semibold leading-tight">
-                      {cfg.shortName}
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold leading-tight">
+                      <span>{cfg.shortName}</span>
+                      {isExternalSwitch && <ExternalLink className="w-2.5 h-2.5 opacity-70" />}
                     </span>
                   </button>
                 );
