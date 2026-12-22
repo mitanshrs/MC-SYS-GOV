@@ -67,6 +67,8 @@ import {
   collectHousingSections,
   computeApartmentBlockHeight,
   computeBlockDefHeight,
+  computeBoxBlockCount,
+  computeFlatVolumeBlocks,
   computePlotFootprint,
   formatAutoFlatNumber,
   formatHousingPlotCode,
@@ -80,7 +82,9 @@ import {
   isSemiPublicDecoratedRoad,
   OWNERSHIP_KIND_BADGE_CLASSES,
   OWNERSHIP_KIND_LABELS,
+  resolveBidirectionalPrice,
   resolvePlotOwnershipKind,
+  roundIonPrice,
 } from '../lib/housingHelpers';
 import {
   ApartmentBlockDef,
@@ -93,6 +97,7 @@ import {
   Plot,
   PlotAddressCategory,
   PlotType,
+  PriceCalcMode,
 } from '../types/civic';
 import { CascadingLocationFields, QuickAddSubParcelHint } from './CascadingLocationFields';
 import { TerrainUploadStudio } from './TerrainUploadStudio';
@@ -542,6 +547,8 @@ export interface MapClaimSeed {
   minZ: number;
   maxZ: number;
   defaultRateIon?: number;
+  totalPriceIon?: number;
+  priceMode?: PriceCalcMode;
   plotType?: PlotType;
   addressCategory?: PlotAddressCategory;
   districtName?: string;
@@ -689,6 +696,8 @@ export function WorldMapView({
   const [fStatus, setFStatus] = useState('Claimable');
   const [fOwnerCz, setFOwnerCz] = useState('');
   const [fPriceIon, setFPriceIon] = useState('');
+  const [fPricePerBlockIon, setFPricePerBlockIon] = useState('');
+  const [fPriceMode, setFPriceMode] = useState<PriceCalcMode>('total');
   const [fMinX, setFMinX] = useState('0');
   const [fMaxX, setFMaxX] = useState('15');
   const [fMinY, setFMinY] = useState('64');
@@ -1159,6 +1168,8 @@ export function WorldMapView({
     );
     setFOwnerCz(preset?.ownerCz || '');
     setFPriceIon('');
+    setFPricePerBlockIon('');
+    setFPriceMode('per_block');
     const cx = Math.round(centerWorld.x);
     const cz = Math.round(centerWorld.z);
     const r =
@@ -1238,7 +1249,23 @@ export function WorldMapView({
     );
     setFStatus(mf.status || 'Mapped');
     setFOwnerCz(mf.ownerCitizenDocId || '');
-    setFPriceIon(mf.claimPriceIon !== undefined ? String(mf.claimPriceIon) : '');
+    const editBlockCount = computeBoxBlockCount(mf.minX, mf.maxX, mf.minY, mf.maxY, mf.minZ, mf.maxZ);
+    const editMode: PriceCalcMode =
+      mf.priceMode || (mf.pricePerBlockIon !== undefined ? 'per_block' : 'total');
+    setFPriceMode(editMode);
+    if (mf.claimPriceIon !== undefined || mf.pricePerBlockIon !== undefined) {
+      const resolved = resolveBidirectionalPrice({
+        mode: editMode,
+        perBlock: mf.pricePerBlockIon,
+        total: mf.claimPriceIon,
+        blockCount: editBlockCount,
+      });
+      setFPricePerBlockIon(resolved.perBlock !== undefined ? String(resolved.perBlock) : '');
+      setFPriceIon(resolved.total !== undefined ? String(resolved.total) : '');
+    } else {
+      setFPricePerBlockIon('');
+      setFPriceIon('');
+    }
     setFMinX(String(mf.minX));
     setFMaxX(String(mf.maxX));
     setFMinY(String(mf.minY));
@@ -1391,7 +1418,34 @@ export function WorldMapView({
   };
 
   const updateApartmentBlock = (id: string, patch: Partial<ApartmentBlockDef>) => {
-    setFAptBlocks((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
+    setFAptBlocks((prev) =>
+      prev.map((b) => {
+        if (b.id !== id) return b;
+        const next: ApartmentBlockDef = { ...b, ...patch };
+        const dimsChanged =
+          patch.flatWidth !== undefined ||
+          patch.flatLength !== undefined ||
+          patch.flatHeight !== undefined;
+        const priceChanged =
+          patch.priceMode !== undefined ||
+          patch.flatPricePerBlockIon !== undefined ||
+          patch.flatTotalPriceIon !== undefined;
+        if (dimsChanged || priceChanged) {
+          const vol = computeFlatVolumeBlocks(next.flatWidth, next.flatLength, next.flatHeight);
+          const mode: PriceCalcMode = next.priceMode || 'per_block';
+          const resolved = resolveBidirectionalPrice({
+            mode,
+            perBlock: next.flatPricePerBlockIon,
+            total: next.flatTotalPriceIon,
+            blockCount: vol,
+          });
+          next.priceMode = mode;
+          next.flatPricePerBlockIon = resolved.perBlock;
+          next.flatTotalPriceIon = resolved.total;
+        }
+        return next;
+      })
+    );
   };
 
   const removeApartmentBlock = (id: string) => {
@@ -1573,7 +1627,19 @@ export function WorldMapView({
       const pts = parsePointsText3D(fPointsText).slice(0, 60);
       const docId = existing?.docId || generateDocId('MAP', 'GEO');
       const recId = existing?.id || `map_${Date.now()}`;
-      const priceVal = fPriceIon.trim() ? Math.max(0, Number(fPriceIon) || 0) : undefined;
+      const plotBlockCount = computeBoxBlockCount(minX, maxX, minY, maxY, minZ, maxZ);
+      const parsedPerBlock =
+        fPricePerBlockIon.trim() !== '' ? Math.max(0, Number(fPricePerBlockIon) || 0) : undefined;
+      const parsedTotal =
+        fPriceIon.trim() !== '' ? Math.max(0, Number(fPriceIon) || 0) : undefined;
+      const resolvedPlotPrice = resolveBidirectionalPrice({
+        mode: fPriceMode,
+        perBlock: parsedPerBlock,
+        total: parsedTotal,
+        blockCount: plotBlockCount,
+      });
+      const priceVal = resolvedPlotPrice.total;
+      const pricePerBlockVal = resolvedPlotPrice.perBlock;
 
       const resolvedKind: MapFeatureKind = !canEdit ? 'store' : fKind;
       const resolvedOwnerCz = !canEdit
@@ -1689,6 +1755,27 @@ export function WorldMapView({
                 flatWidth: Math.max(1, Math.floor(Number(b.flatWidth) || 6)),
                 flatLength: Math.max(1, Math.floor(Number(b.flatLength) || 6)),
                 flatHeight: Math.max(1, Math.floor(Number(b.flatHeight) || 4)),
+                ...(() => {
+                  const fw = Math.max(1, Math.floor(Number(b.flatWidth) || 6));
+                  const fl = Math.max(1, Math.floor(Number(b.flatLength) || 6));
+                  const fh = Math.max(1, Math.floor(Number(b.flatHeight) || 4));
+                  const vol = computeFlatVolumeBlocks(fw, fl, fh);
+                  const pm: PriceCalcMode = b.priceMode === 'total' ? 'total' : 'per_block';
+                  const hasPrice =
+                    b.flatPricePerBlockIon !== undefined || b.flatTotalPriceIon !== undefined;
+                  if (!hasPrice) return {};
+                  const rp = resolveBidirectionalPrice({
+                    mode: pm,
+                    perBlock: b.flatPricePerBlockIon,
+                    total: b.flatTotalPriceIon,
+                    blockCount: vol,
+                  });
+                  return {
+                    priceMode: pm,
+                    flatPricePerBlockIon: rp.perBlock,
+                    flatTotalPriceIon: rp.total,
+                  };
+                })(),
               };
             })
           : undefined;
@@ -1728,8 +1815,13 @@ export function WorldMapView({
               ? 'Claimed'
               : 'Unclaimed'
             : fStatus.trim().slice(0, 40) || undefined,
-        ownerCitizenDocId: linkedBizRec?.citizenDocId || resolvedOwnerCz,
+        ownerCitizenDocId: (linkedBizRec?.citizenDocId || resolvedOwnerCz)?.slice(0, 40) || undefined,
         claimPriceIon: canEdit ? priceVal : existing?.claimPriceIon,
+        priceMode:
+          canEdit && (priceVal !== undefined || pricePerBlockVal !== undefined)
+            ? fPriceMode
+            : existing?.priceMode,
+        pricePerBlockIon: canEdit ? pricePerBlockVal : existing?.pricePerBlockIon,
         housingPrefix:
           canEdit && (isHousingOrSection || isPlotKind)
             ? fHousingPrefix.trim().toUpperCase().slice(0, 16) || undefined
@@ -2451,17 +2543,6 @@ export function WorldMapView({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Claim / Lease Price (ION)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={fPriceIon}
-                    onChange={(e) => setFPriceIon(e.target.value)}
-                    placeholder="Optional"
-                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md tabular-nums"
-                  />
-                </div>
-                <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">Owner CZ ID (if taken/private)</label>
                   <input
                     type="text"
@@ -2472,6 +2553,154 @@ export function WorldMapView({
                   />
                 </div>
               </div>
+
+              {/* Bidirectional Plot Pricing Calculator (Price per Block <-> Total Price) */}
+              {(() => {
+                const liveBlockCount = computeBoxBlockCount(
+                  Number(fMinX) || 0,
+                  Number(fMaxX) || 0,
+                  Number(fMinY) || 0,
+                  Number(fMaxY) || 0,
+                  Number(fMinZ) || 0,
+                  Number(fMaxZ) || 0
+                );
+                const livePerBlock =
+                  fPricePerBlockIon.trim() !== '' ? Number(fPricePerBlockIon) : undefined;
+                const liveTotal = fPriceIon.trim() !== '' ? Number(fPriceIon) : undefined;
+                const displayPair = resolveBidirectionalPrice({
+                  mode: fPriceMode,
+                  perBlock: livePerBlock,
+                  total: liveTotal,
+                  blockCount: liveBlockCount,
+                });
+                const perBlockInputVal =
+                  fPriceMode === 'per_block'
+                    ? fPricePerBlockIon
+                    : displayPair.perBlock !== undefined
+                    ? String(displayPair.perBlock)
+                    : '';
+                const totalInputVal =
+                  fPriceMode === 'total'
+                    ? fPriceIon
+                    : displayPair.total !== undefined
+                    ? String(displayPair.total)
+                    : '';
+                const dx = Math.abs(Math.round(Number(fMaxX) || 0) - Math.round(Number(fMinX) || 0)) + 1;
+                const dy = Math.abs(Math.round(Number(fMaxY) || 0) - Math.round(Number(fMinY) || 0)) + 1;
+                const dz = Math.abs(Math.round(Number(fMaxZ) || 0) - Math.round(Number(fMinZ) || 0)) + 1;
+                return (
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-slate-900">Plot Pricing (ION)</span>
+                        <span className="text-[10px] font-mono text-slate-500">
+                          {dx}×{dy}×{dz} = {liveBlockCount.toLocaleString()} blocks
+                        </span>
+                      </div>
+                      <div className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-[10px] font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFPriceMode('per_block');
+                            if (displayPair.perBlock !== undefined) {
+                              setFPricePerBlockIon(String(displayPair.perBlock));
+                              setFPriceIon(String(displayPair.total ?? ''));
+                            }
+                          }}
+                          className={`px-2 py-0.5 rounded cursor-pointer ${
+                            fPriceMode === 'per_block'
+                              ? 'bg-emerald-700 text-white'
+                              : 'text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          Per Block
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFPriceMode('total');
+                            if (displayPair.total !== undefined) {
+                              setFPriceIon(String(displayPair.total));
+                              setFPricePerBlockIon(String(displayPair.perBlock ?? ''));
+                            }
+                          }}
+                          className={`px-2 py-0.5 rounded cursor-pointer ${
+                            fPriceMode === 'total'
+                              ? 'bg-emerald-700 text-white'
+                              : 'text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          Total Price
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Price / Block (ION){' '}
+                          <span className="text-[10px] text-slate-400">
+                            {fPriceMode === 'per_block' ? '(editing)' : '(auto)'}
+                          </span>
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={perBlockInputVal}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setFPriceMode('per_block');
+                            setFPricePerBlockIon(raw);
+                            if (raw.trim() === '') {
+                              setFPriceIon('');
+                            } else {
+                              const rate = Math.max(0, Number(raw) || 0);
+                              setFPriceIon(String(roundIonPrice(rate * liveBlockCount)));
+                            }
+                          }}
+                          placeholder="e.g. 25"
+                          className={`w-full px-2.5 py-1.5 text-xs font-mono border rounded-md tabular-nums ${
+                            fPriceMode === 'per_block'
+                              ? 'bg-white border-emerald-500 ring-1 ring-emerald-500/20'
+                              : 'bg-slate-100 border-slate-300 text-slate-700'
+                          }`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Total Claim Price (ION){' '}
+                          <span className="text-[10px] text-slate-400">
+                            {fPriceMode === 'total' ? '(editing)' : '(auto)'}
+                          </span>
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={totalInputVal}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setFPriceMode('total');
+                            setFPriceIon(raw);
+                            if (raw.trim() === '') {
+                              setFPricePerBlockIon('');
+                            } else {
+                              const tot = Math.max(0, Number(raw) || 0);
+                              setFPricePerBlockIon(String(roundIonPrice(tot / liveBlockCount)));
+                            }
+                          }}
+                          placeholder="e.g. 5000"
+                          className={`w-full px-2.5 py-1.5 text-xs font-mono border rounded-md tabular-nums ${
+                            fPriceMode === 'total'
+                              ? 'bg-white border-emerald-500 ring-1 ring-emerald-500/20'
+                              : 'bg-slate-100 border-slate-300 text-slate-700'
+                          }`}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Housing Pre-Cut Plot & Apartment Complex / Block Assignment */}
               {(() => {
@@ -3513,6 +3742,119 @@ export function WorldMapView({
                                 />
                               </div>
                             </div>
+
+                            {(() => {
+                              const roomVol = computeFlatVolumeBlocks(blk.flatWidth, blk.flatLength, blk.flatHeight);
+                              const pm: PriceCalcMode = blk.priceMode === 'total' ? 'total' : 'per_block';
+                              const rp = resolveBidirectionalPrice({
+                                mode: pm,
+                                perBlock: blk.flatPricePerBlockIon,
+                                total: blk.flatTotalPriceIon,
+                                blockCount: roomVol,
+                              });
+                              return (
+                                <div className="bg-emerald-50/50 border border-emerald-200 rounded-md p-2 space-y-1.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    <span className="text-[10px] font-semibold text-emerald-950">
+                                      Room / Flat Price (ION){' '}
+                                      <span className="font-mono font-normal text-emerald-800">
+                                        ({roomVol.toLocaleString()} blk/room)
+                                      </span>
+                                    </span>
+                                    <div className="inline-flex rounded border border-emerald-300 bg-white p-0.5 text-[9px] font-semibold">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateApartmentBlock(blk.id, {
+                                            priceMode: 'per_block',
+                                            flatPricePerBlockIon: rp.perBlock,
+                                            flatTotalPriceIon: rp.total,
+                                          })
+                                        }
+                                        className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                                          pm === 'per_block'
+                                            ? 'bg-emerald-700 text-white'
+                                            : 'text-emerald-900 hover:bg-emerald-50'
+                                        }`}
+                                      >
+                                        Per Block
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateApartmentBlock(blk.id, {
+                                            priceMode: 'total',
+                                            flatPricePerBlockIon: rp.perBlock,
+                                            flatTotalPriceIon: rp.total,
+                                          })
+                                        }
+                                        className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                                          pm === 'total'
+                                            ? 'bg-emerald-700 text-white'
+                                            : 'text-emerald-900 hover:bg-emerald-50'
+                                        }`}
+                                      >
+                                        Total / Room
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <div>
+                                      <label className="block text-[10px] text-slate-600">
+                                        Price / Block {pm === 'per_block' ? '(editing)' : '(auto)'}
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="any"
+                                        value={rp.perBlock ?? ''}
+                                        onChange={(e) => {
+                                          const raw = e.target.value;
+                                          updateApartmentBlock(blk.id, {
+                                            priceMode: 'per_block',
+                                            flatPricePerBlockIon:
+                                              raw.trim() === '' ? undefined : Math.max(0, Number(raw) || 0),
+                                            flatTotalPriceIon: raw.trim() === '' ? undefined : blk.flatTotalPriceIon,
+                                          });
+                                        }}
+                                        placeholder="e.g. 20"
+                                        className={`w-full px-2 py-1 text-xs font-mono border rounded tabular-nums ${
+                                          pm === 'per_block'
+                                            ? 'bg-white border-emerald-500'
+                                            : 'bg-slate-100 border-slate-300 text-slate-700'
+                                        }`}
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[10px] text-slate-600">
+                                        Total Price / Room {pm === 'total' ? '(editing)' : '(auto)'}
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="any"
+                                        value={rp.total ?? ''}
+                                        onChange={(e) => {
+                                          const raw = e.target.value;
+                                          updateApartmentBlock(blk.id, {
+                                            priceMode: 'total',
+                                            flatTotalPriceIon:
+                                              raw.trim() === '' ? undefined : Math.max(0, Number(raw) || 0),
+                                            flatPricePerBlockIon: raw.trim() === '' ? undefined : blk.flatPricePerBlockIon,
+                                          });
+                                        }}
+                                        placeholder="e.g. 2880"
+                                        className={`w-full px-2 py-1 text-xs font-mono border rounded tabular-nums ${
+                                          pm === 'total'
+                                            ? 'bg-white border-emerald-500'
+                                            : 'bg-slate-100 border-slate-300 text-slate-700'
+                                        }`}
+                                      />
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })()}
 
                             <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono bg-orange-50/70 border border-orange-200 rounded px-2 py-1 text-orange-950">
                               <span>
@@ -4589,7 +4931,17 @@ export function WorldMapView({
                                               No flats configured (0 rooms/floor).
                                             </p>
                                           ) : (
-                                            flatUnits.map((u) => (
+                                            flatUnits.map((u) => {
+                                              const uVol = computeFlatVolumeBlocks(u.flatWidth, u.flatLength, u.flatHeight);
+                                              const uPrice = resolveBidirectionalPrice({
+                                                mode:
+                                                  blk.priceMode ||
+                                                  (blk.flatPricePerBlockIon !== undefined ? 'per_block' : 'total'),
+                                                perBlock: blk.flatPricePerBlockIon,
+                                                total: blk.flatTotalPriceIon,
+                                                blockCount: uVol,
+                                              });
+                                              return (
                                               <div
                                                 key={u.flatNumber}
                                                 className="flex items-center justify-between gap-2 px-2.5 py-1 text-[10px] font-mono"
@@ -4599,6 +4951,11 @@ export function WorldMapView({
                                                   <span className="text-slate-500">
                                                     {u.floorNumber === 0 ? 'GF' : `F${u.floorNumber}`} · Y[{u.minY}..{u.maxY}] · {u.flatWidth}×{u.flatLength}×{u.flatHeight}
                                                   </span>
+                                                  {uPrice.total !== undefined && (
+                                                    <span className="ml-1 text-emerald-700 font-semibold">
+                                                      · {uPrice.total.toLocaleString()} ION ({uPrice.perBlock ?? 0}/blk)
+                                                    </span>
+                                                  )}
                                                 </div>
                                                 {u.ownedPlot ? (
                                                   <span className="text-amber-800 font-semibold truncate">
@@ -4620,6 +4977,9 @@ export function WorldMapView({
                                                           maxYLevel: u.maxY,
                                                           minZ: blk.minZ,
                                                           maxZ: Math.min(blk.maxZ, blk.minZ + u.flatLength - 1),
+                                                          defaultRateIon: uPrice.perBlock,
+                                                          totalPriceIon: uPrice.total,
+                                                          priceMode: blk.priceMode,
                                                           buildingName: complexName,
                                                           stackLabel: `${u.floorNumber === 0 ? 'GF' : `Floor ${u.floorNumber}`} · Flat ${u.flatNumber}`,
                                                           housingPrefix: item.housingPrefix,
@@ -4651,7 +5011,8 @@ export function WorldMapView({
                                                   </span>
                                                 )}
                                               </div>
-                                            ))
+                                              );
+                                            })
                                           )}
                                         </div>
                                       </div>
@@ -4710,7 +5071,17 @@ export function WorldMapView({
                                                   No flats configured for this block (0 rooms/floor).
                                                 </p>
                                               ) : (
-                                                flatUnits.map((u) => (
+                                                flatUnits.map((u) => {
+                                                  const uVol = computeFlatVolumeBlocks(u.flatWidth, u.flatLength, u.flatHeight);
+                                                  const uPrice = resolveBidirectionalPrice({
+                                                    mode:
+                                                      blk.priceMode ||
+                                                      (blk.flatPricePerBlockIon !== undefined ? 'per_block' : 'total'),
+                                                    perBlock: blk.flatPricePerBlockIon,
+                                                    total: blk.flatTotalPriceIon,
+                                                    blockCount: uVol,
+                                                  });
+                                                  return (
                                                   <div
                                                     key={u.flatNumber}
                                                     className="flex items-center justify-between gap-2 px-2.5 py-1 text-[10px] font-mono"
@@ -4720,6 +5091,11 @@ export function WorldMapView({
                                                       <span className="text-slate-500">
                                                         {u.floorNumber === 0 ? 'GF' : `F${u.floorNumber}`} · Y[{u.minY}..{u.maxY}] · {u.flatWidth}×{u.flatLength}×{u.flatHeight}
                                                       </span>
+                                                      {uPrice.total !== undefined && (
+                                                        <span className="ml-1 text-emerald-700 font-semibold">
+                                                          · {uPrice.total.toLocaleString()} ION ({uPrice.perBlock ?? 0}/blk)
+                                                        </span>
+                                                      )}
                                                     </div>
                                                     {u.ownedPlot ? (
                                                       <span className="text-amber-800 font-semibold truncate">
@@ -4741,6 +5117,9 @@ export function WorldMapView({
                                                               maxYLevel: u.maxY,
                                                               minZ: blk.minZ,
                                                               maxZ: Math.min(blk.maxZ, blk.minZ + u.flatLength - 1),
+                                                              defaultRateIon: uPrice.perBlock,
+                                                              totalPriceIon: uPrice.total,
+                                                              priceMode: blk.priceMode,
                                                               buildingName: complexName,
                                                               stackLabel: `${u.floorNumber === 0 ? 'GF' : `Floor ${u.floorNumber}`} · Flat ${u.flatNumber}`,
                                                               housingPrefix: item.housingPrefix,
@@ -4772,7 +5151,8 @@ export function WorldMapView({
                                                       </span>
                                                     )}
                                                   </div>
-                                                ))
+                                                  );
+                                                })
                                               )}
                                             </div>
                                           )}
@@ -4824,7 +5204,30 @@ export function WorldMapView({
                                         </button>
                                         {showInspectorFlats && (
                                           <div className="max-h-44 overflow-y-auto bg-white border border-orange-200 rounded divide-y divide-slate-100">
-                                            {generatedFlats.map((u) => (
+                                            {generatedFlats.map((u) => {
+                                              const uVol = computeFlatVolumeBlocks(u.flatWidth, u.flatLength, u.flatHeight);
+                                              const itemVol = computeBoxBlockCount(
+                                                item.minX,
+                                                item.maxX,
+                                                item.minY,
+                                                item.maxY,
+                                                item.minZ,
+                                                item.maxZ
+                                              );
+                                              const itemPrice = resolveBidirectionalPrice({
+                                                mode:
+                                                  item.priceMode ||
+                                                  (item.pricePerBlockIon !== undefined ? 'per_block' : 'total'),
+                                                perBlock: item.pricePerBlockIon,
+                                                total: item.claimPriceIon,
+                                                blockCount: itemVol,
+                                              });
+                                              const unitPerBlock = itemPrice.perBlock;
+                                              const unitTotal =
+                                                unitPerBlock !== undefined
+                                                  ? roundIonPrice(unitPerBlock * uVol)
+                                                  : undefined;
+                                              return (
                                               <div
                                                 key={u.flatNumber}
                                                 className="flex items-center justify-between gap-2 px-2 py-1 text-[10px] font-mono"
@@ -4832,6 +5235,11 @@ export function WorldMapView({
                                                 <div className="min-w-0">
                                                   <span className="font-bold text-slate-900">Flat {u.flatNumber}</span>{' '}
                                                   <span className="text-slate-500">F{u.floorNumber} · Y[{u.minY}..{u.maxY}]</span>
+                                                  {unitTotal !== undefined && (
+                                                    <span className="ml-1 text-emerald-700 font-semibold">
+                                                      · {unitTotal.toLocaleString()} ION ({unitPerBlock ?? 0}/blk)
+                                                    </span>
+                                                  )}
                                                 </div>
                                                 {u.ownedPlot ? (
                                                   <span className="text-amber-800 font-semibold truncate">
@@ -4851,6 +5259,9 @@ export function WorldMapView({
                                                         maxYLevel: u.maxY,
                                                         minZ: item.minZ,
                                                         maxZ: Math.min(item.maxZ, item.minZ + u.flatLength - 1),
+                                                        defaultRateIon: unitPerBlock,
+                                                        totalPriceIon: unitTotal,
+                                                        priceMode: item.priceMode || (unitPerBlock !== undefined ? 'per_block' : undefined),
                                                         buildingName: complexName,
                                                         stackLabel: `Floor ${u.floorNumber} · Flat ${u.flatNumber}`,
                                                         housingPrefix: item.housingPrefix,
@@ -4879,7 +5290,8 @@ export function WorldMapView({
                                                   <span className="text-emerald-700 font-semibold">Available</span>
                                                 )}
                                               </div>
-                                            ))}
+                                              );
+                                            })}
                                           </div>
                                         )}
                                       </div>
@@ -4928,11 +5340,36 @@ export function WorldMapView({
                         From ({selected.item.minX}, {selected.item.minY}, {selected.item.minZ}) → To (
                         {selected.item.maxX}, {selected.item.maxY}, {selected.item.maxZ})
                       </p>
-                      {selected.item.claimPriceIon !== undefined && (
-                        <p className="text-emerald-700 font-semibold">
-                          Claim Price: {selected.item.claimPriceIon.toLocaleString()} ION
-                        </p>
-                      )}
+                      {(selected.item.claimPriceIon !== undefined ||
+                        selected.item.pricePerBlockIon !== undefined) &&
+                        (() => {
+                          const sBlocks = computeBoxBlockCount(
+                            selected.item.minX,
+                            selected.item.maxX,
+                            selected.item.minY,
+                            selected.item.maxY,
+                            selected.item.minZ,
+                            selected.item.maxZ
+                          );
+                          const sp = resolveBidirectionalPrice({
+                            mode:
+                              selected.item.priceMode ||
+                              (selected.item.pricePerBlockIon !== undefined
+                                ? 'per_block'
+                                : 'total'),
+                            perBlock: selected.item.pricePerBlockIon,
+                            total: selected.item.claimPriceIon,
+                            blockCount: sBlocks,
+                          });
+                          return (
+                            <p className="text-emerald-700 font-semibold">
+                              Claim Price: {(sp.total ?? 0).toLocaleString()} ION{' '}
+                              <span className="font-normal text-emerald-800">
+                                ({sp.perBlock ?? 0} ION/blk · {sBlocks.toLocaleString()} blk)
+                              </span>
+                            </p>
+                          );
+                        })()}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -4962,12 +5399,22 @@ export function WorldMapView({
                             type="button"
                             onClick={() => {
                               const item = selected.item;
-                              const spanX = Math.max(1, Math.abs(item.maxX - item.minX) + 1);
-                              const spanZ = Math.max(1, Math.abs(item.maxZ - item.minZ) + 1);
-                              const estRate =
-                                item.claimPriceIon !== undefined
-                                  ? Math.max(1, Math.round(item.claimPriceIon / (spanX * spanZ)))
-                                  : undefined;
+                              const vol = computeBoxBlockCount(
+                                item.minX,
+                                item.maxX,
+                                item.minY,
+                                item.maxY,
+                                item.minZ,
+                                item.maxZ
+                              );
+                              const resolvedItemPrice = resolveBidirectionalPrice({
+                                mode:
+                                  item.priceMode ||
+                                  (item.pricePerBlockIon !== undefined ? 'per_block' : 'total'),
+                                perBlock: item.pricePerBlockIon,
+                                total: item.claimPriceIon,
+                                blockCount: vol,
+                              });
                               onClaimAreaFromMap({
                                 name: item.plotCode ? `${item.plotCode} — ${item.name}` : item.name,
                                 areaCode: item.areaCode || 'MC-01',
@@ -4991,7 +5438,9 @@ export function WorldMapView({
                                 maxYLevel: item.maxY,
                                 minZ: item.minZ,
                                 maxZ: item.maxZ,
-                                defaultRateIon: estRate,
+                                defaultRateIon: resolvedItemPrice.perBlock,
+                                totalPriceIon: resolvedItemPrice.total,
+                                priceMode: item.priceMode,
                                 districtName: item.districtName,
                                 sectionName: item.sectionName,
                                 roadName: item.roadName,

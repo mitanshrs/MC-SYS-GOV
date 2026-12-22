@@ -717,3 +717,54 @@ export function generateApartmentBlockFlats(
   }
   return out;
 }
+
+export function roundIonPrice(value: number): number {
+  if (!Number.isFinite(value) || value < 0) return 0;
+  return Math.round(value * 100) / 100;
+}
+
+export function computeBoxBlockCount(
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  minZ: number,
+  maxZ: number
+): number {
+  const dx = Math.abs(Math.round(Number(maxX) || 0) - Math.round(Number(minX) || 0)) + 1;
+  const dy = Math.abs(Math.round(Number(maxY) || 0) - Math.round(Number(minY) || 0)) + 1;
+  const dz = Math.abs(Math.round(Number(maxZ) || 0) - Math.round(Number(minZ) || 0)) + 1;
+  return Math.max(1, dx * dy * dz);
+}
+
+export function computeFlatVolumeBlocks(
+  flatWidth: number,
+  flatLength: number,
+  flatHeight: number
+): number {
+  const w = Math.max(1, Math.round(Number(flatWidth) || 1));
+  const l = Math.max(1, Math.round(Number(flatLength) || 1));
+  const h = Math.max(1, Math.round(Number(flatHeight) || 1));
+  return Math.max(1, w * l * h);
+}
+
+export function resolveBidirectionalPrice(params: {
+  mode: 'per_block' | 'total';
+  perBlock?: number;
+  total?: number;
+  blockCount: number;
+}): { perBlock?: number; total?: number } {
+  const blocks = Math.max(1, Math.round(Number(params.blockCount) || 1));
+  if (params.mode === 'per_block') {
+    if (params.perBlock === undefined || !Number.isFinite(params.perBlock) || params.perBlock < 0) {
+      return { perBlock: undefined, total: undefined };
+    }
+    const perBlock = roundIonPrice(params.perBlock);
+    return { perBlock, total: roundIonPrice(perBlock * blocks) };
+  }
+  if (params.total === undefined || !Number.isFinite(params.total) || params.total < 0) {
+    return { perBlock: undefined, total: undefined };
+  }
+  const total = roundIonPrice(params.total);
+  return { perBlock: roundIonPrice(total / blocks), total };
+}

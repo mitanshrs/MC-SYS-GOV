@@ -11,6 +11,8 @@ import {
   collectApartmentComplexNames,
   computeApartmentBlockHeight,
   computeApartmentFloorBands,
+  computeBoxBlockCount,
+  computeFlatVolumeBlocks,
   computePlotFootprint,
   formatHousingPlotCode,
   generateApartmentBlockFlats,
@@ -18,6 +20,7 @@ import {
   OWNERSHIP_KIND_BADGE_CLASSES,
   OWNERSHIP_KIND_LABELS,
   resolvePlotOwnershipKind,
+  roundIonPrice,
 } from '../lib/housingHelpers';
 import {
   executeFlexibleDebit,
@@ -28,7 +31,7 @@ import {
   verifyFlexiblePlanInline,
 } from '../lib/flexiblePayment';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
-import { MapFeature, OwnershipKind, Plot, PlotAddressCategory, PlotBlock, PlotType } from '../types/civic';
+import { MapFeature, OwnershipKind, Plot, PlotAddressCategory, PlotBlock, PlotType, PriceCalcMode } from '../types/civic';
 import { CascadingLocationFields, QuickAddSubParcelHint } from './CascadingLocationFields';
 import { CitizenCodeInput } from './CitizenCodeInput';
 import { FindBar } from './FindBar';
@@ -67,6 +70,8 @@ export interface PlotPrefillClaim {
   minZ: number;
   maxZ: number;
   defaultRateIon?: number;
+  totalPriceIon?: number;
+  priceMode?: PriceCalcMode;
   plotType?: PlotType;
   addressCategory?: PlotAddressCategory;
   districtName?: string;
@@ -253,6 +258,8 @@ export function PlotMapperView({
   const [minZ, setMinZ] = useState(20);
   const [maxZ, setMaxZ] = useState(22);
   const [defaultRateIon, setDefaultRateIon] = useState(25);
+  const [priceMode, setPriceMode] = useState<PriceCalcMode>('per_block');
+  const [totalPriceInput, setTotalPriceInput] = useState(String(25 * 27));
   const [plotSelection, setPlotSelection] = useState<FlexibleChargeSelection>({
     mode: operatorSession?.type === 'agent' ? 'cash' : 'own_bank',
   });
@@ -344,8 +351,32 @@ export function PlotMapperView({
     setMaxYLevel(prefillClaim.maxYLevel ?? prefillClaim.yLevel);
     setMinZ(prefillClaim.minZ);
     setMaxZ(prefillClaim.maxZ);
-    if (prefillClaim.defaultRateIon !== undefined) {
-      setDefaultRateIon(prefillClaim.defaultRateIon);
+    const seedBlocks = computeBoxBlockCount(
+      prefillClaim.minX,
+      prefillClaim.maxX,
+      prefillClaim.yLevel,
+      prefillClaim.maxYLevel ?? prefillClaim.yLevel,
+      prefillClaim.minZ,
+      prefillClaim.maxZ
+    );
+    if (prefillClaim.priceMode === 'total' && prefillClaim.totalPriceIon !== undefined) {
+      const clampedTotal = Math.max(0, roundIonPrice(prefillClaim.totalPriceIon));
+      setPriceMode('total');
+      setTotalPriceInput(String(clampedTotal));
+      setDefaultRateIon(roundIonPrice(clampedTotal / seedBlocks));
+    } else if (prefillClaim.defaultRateIon !== undefined) {
+      const clampedRate = Math.max(0, roundIonPrice(prefillClaim.defaultRateIon));
+      setPriceMode('per_block');
+      setDefaultRateIon(clampedRate);
+      setTotalPriceInput(String(roundIonPrice(clampedRate * seedBlocks)));
+    } else if (prefillClaim.totalPriceIon !== undefined) {
+      const clampedTotal = Math.max(0, roundIonPrice(prefillClaim.totalPriceIon));
+      setPriceMode('total');
+      setTotalPriceInput(String(clampedTotal));
+      setDefaultRateIon(roundIonPrice(clampedTotal / seedBlocks));
+    } else {
+      setPriceMode('per_block');
+      setTotalPriceInput(String(roundIonPrice(Math.max(0, defaultRateIon) * seedBlocks)));
     }
     setShowNew(true);
   }, [prefillClaim, effectiveReadOnly]);
@@ -481,7 +512,14 @@ export function PlotMapperView({
     (Math.abs(maxX - minX) + 1) *
     (Math.abs(maxYLevel - minYLevel) + 1) *
     (Math.abs(maxZ - minZ) + 1);
-  const estPlotTotalIon = estBlockCount * Math.max(0, defaultRateIon);
+  const effectiveRateIon =
+    priceMode === 'total'
+      ? roundIonPrice(Math.max(0, Number(totalPriceInput) || 0) / Math.max(1, estBlockCount))
+      : roundIonPrice(Math.max(0, Number(defaultRateIon) || 0));
+  const estPlotTotalIon =
+    priceMode === 'total'
+      ? roundIonPrice(Math.max(0, Number(totalPriceInput) || 0))
+      : roundIonPrice(estBlockCount * effectiveRateIon);
   const effectivePlotPriorityIon =
     plotPriorityTier === 'Custom'
       ? Math.max(10, Math.round(Number(plotCustomPriorityIon) || 0))
@@ -513,6 +551,16 @@ export function PlotMapperView({
     setMinZ(basePlot.minZ);
     setMaxZ(basePlot.maxZ);
     setDefaultRateIon(basePlot.defaultRateIon);
+    const stackedBlocks = computeBoxBlockCount(
+      basePlot.minX,
+      basePlot.maxX,
+      nextMinY,
+      nextMaxY,
+      basePlot.minZ,
+      basePlot.maxZ
+    );
+    setPriceMode('per_block');
+    setTotalPriceInput(String(roundIonPrice(Math.max(0, basePlot.defaultRateIon) * stackedBlocks)));
     setShowNew(true);
     setTimeout(() => {
       formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -575,15 +623,22 @@ export function PlotMapperView({
       return;
     }
 
+    const submitRateIon =
+      priceMode === 'total'
+        ? roundIonPrice(Math.max(0, Number(totalPriceInput) || 0) / Math.max(1, count))
+        : roundIonPrice(Math.max(0, Number(defaultRateIon) || 0));
     const blocks: PlotBlock[] = [];
     for (let x = x1; x <= x2; x++) {
       for (let y = y1; y <= y2; y++) {
         for (let z = z1; z <= z2; z++) {
-          blocks.push({ x, y, z, rateIon: Math.max(0, defaultRateIon) });
+          blocks.push({ x, y, z, rateIon: submitRateIon });
         }
       }
     }
-    const totalIon = blocks.reduce((s, b) => s + b.rateIon, 0);
+    const totalIon =
+      priceMode === 'total'
+        ? roundIonPrice(Math.max(0, Number(totalPriceInput) || 0))
+        : roundIonPrice(blocks.reduce((s, b) => s + b.rateIon, 0));
     const docId = generateDocId('PL', newAreaCode);
     const id = `pl_${Date.now()}`;
 
@@ -734,7 +789,7 @@ export function PlotMapperView({
           maxY: y2,
           minZ: z1,
           maxZ: z2,
-          defaultRateIon: Math.max(0, defaultRateIon),
+          defaultRateIon: submitRateIon,
           blocks,
           totalIon,
           madeByMark,
@@ -1443,9 +1498,100 @@ export function PlotMapperView({
               <label className="block text-xs text-slate-600 mb-1">Max Z</label>
               <input type="number" value={maxZ} onChange={(e) => setMaxZ(Number(e.target.value))} className="w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
             </div>
-            <div>
-              <label className="block text-xs text-slate-600 mb-1">Rate / Block (ION)</label>
-              <input type="number" min={0} value={defaultRateIon} onChange={(e) => setDefaultRateIon(Number(e.target.value))} className="w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+            <div className="col-span-2 sm:col-span-3 md:col-span-7 bg-emerald-50/60 border border-emerald-200 rounded-lg p-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-emerald-950">
+                  Plot Pricing (ION) · {estBlockCount.toLocaleString()} blocks
+                </span>
+                <div className="inline-flex rounded-md border border-emerald-300 bg-white overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextRate =
+                        priceMode === 'total'
+                          ? roundIonPrice(Math.max(0, Number(totalPriceInput) || 0) / Math.max(1, estBlockCount))
+                          : roundIonPrice(Math.max(0, Number(defaultRateIon) || 0));
+                      setPriceMode('per_block');
+                      setDefaultRateIon(nextRate);
+                      setTotalPriceInput(String(roundIonPrice(nextRate * Math.max(1, estBlockCount))));
+                    }}
+                    className={`px-2 py-0.5 text-[10px] font-medium cursor-pointer transition-colors ${
+                      priceMode === 'per_block'
+                        ? 'bg-emerald-700 text-white'
+                        : 'text-emerald-800 hover:bg-emerald-50'
+                    }`}
+                  >
+                    Per Block
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextTotal =
+                        priceMode === 'per_block'
+                          ? roundIonPrice(Math.max(0, Number(defaultRateIon) || 0) * Math.max(1, estBlockCount))
+                          : roundIonPrice(Math.max(0, Number(totalPriceInput) || 0));
+                      setPriceMode('total');
+                      setTotalPriceInput(String(nextTotal));
+                      setDefaultRateIon(roundIonPrice(nextTotal / Math.max(1, estBlockCount)));
+                    }}
+                    className={`px-2 py-0.5 text-[10px] font-medium cursor-pointer transition-colors ${
+                      priceMode === 'total'
+                        ? 'bg-emerald-700 text-white'
+                        : 'text-emerald-800 hover:bg-emerald-50'
+                    }`}
+                  >
+                    Total Price
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] text-emerald-900 mb-0.5">
+                    Rate / Block (ION) {priceMode === 'total' && <span className="text-emerald-700">(auto)</span>}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={priceMode === 'per_block' ? defaultRateIon : effectiveRateIon}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      const num = Math.max(0, Number(raw) || 0);
+                      setPriceMode('per_block');
+                      setDefaultRateIon(num);
+                      setTotalPriceInput(String(roundIonPrice(num * Math.max(1, estBlockCount))));
+                    }}
+                    className={`w-full px-2.5 py-1.5 text-sm font-mono border rounded-lg ${
+                      priceMode === 'per_block'
+                        ? 'bg-white border-emerald-400 text-slate-900'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-emerald-900 mb-0.5">
+                    Total Plot Price (ION) {priceMode === 'per_block' && <span className="text-emerald-700">(auto)</span>}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={priceMode === 'total' ? totalPriceInput : estPlotTotalIon}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      const num = Math.max(0, Number(raw) || 0);
+                      setPriceMode('total');
+                      setTotalPriceInput(raw);
+                      setDefaultRateIon(roundIonPrice(num / Math.max(1, estBlockCount)));
+                    }}
+                    className={`w-full px-2.5 py-1.5 text-sm font-mono border rounded-lg ${
+                      priceMode === 'total'
+                        ? 'bg-white border-emerald-400 text-slate-900'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    }`}
+                  />
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1964,10 +2110,17 @@ export function PlotMapperView({
                           <span className="font-mono">{flats.filter((f) => f.ownedPlot).length}/{flats.length} Owned</span>
                         </div>
                         <div className="max-h-40 overflow-y-auto divide-y divide-slate-100">
-                          {flats.map((u) => (
+                          {flats.map((u) => {
+                            const flatVol = computeFlatVolumeBlocks(u.flatWidth, u.flatLength, u.flatHeight);
+                            const flatRate = roundIonPrice(Math.max(0, selectedPlot.defaultRateIon));
+                            const flatTotal = roundIonPrice(flatRate * flatVol);
+                            return (
                             <div key={u.flatNumber} className="px-2.5 py-1 flex items-center justify-between gap-2 text-[10px] font-mono">
                               <span>
                                 <strong>Flat {u.flatNumber}</strong> · F{u.floorNumber} · Y[{u.minY}..{u.maxY}] · {u.flatWidth}×{u.flatLength}×{u.flatHeight}
+                                <span className="ml-1 text-emerald-700 font-semibold">
+                                  · {flatTotal.toLocaleString()} ION ({flatRate}/blk)
+                                </span>
                               </span>
                               {u.ownedPlot ? (
                                 <span className="text-amber-800 font-semibold truncate">
@@ -1998,6 +2151,17 @@ export function PlotMapperView({
                                     setMaxYLevel(u.maxY);
                                     setMinZ(selectedPlot.minZ);
                                     setMaxZ(Math.min(selectedPlot.maxZ, selectedPlot.minZ + u.flatLength - 1));
+                                    const boxBlocks = computeBoxBlockCount(
+                                      selectedPlot.minX,
+                                      Math.min(selectedPlot.maxX, selectedPlot.minX + u.flatWidth - 1),
+                                      u.minY,
+                                      u.maxY,
+                                      selectedPlot.minZ,
+                                      Math.min(selectedPlot.maxZ, selectedPlot.minZ + u.flatLength - 1)
+                                    );
+                                    setPriceMode('per_block');
+                                    setDefaultRateIon(flatRate);
+                                    setTotalPriceInput(String(roundIonPrice(flatRate * boxBlocks)));
                                     setShowNew(true);
                                     setTimeout(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
                                   }}
@@ -2009,7 +2173,8 @@ export function PlotMapperView({
                                 <span className="text-emerald-700 font-semibold">Available</span>
                               )}
                             </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
                     );

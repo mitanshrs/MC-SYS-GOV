@@ -273,6 +273,8 @@ export type MapFeatureKind =
 
 export type GroundFloorMode = 'lobby' | 'flat' | 'commercial' | 'parking' | 'amenities';
 
+export type PriceCalcMode = 'per_block' | 'total';
+
 export interface ApartmentBlockDef {
   id: string;
   blockCode: string; // e.g. 'A', 'B', 'C'
@@ -290,6 +292,9 @@ export interface ApartmentBlockDef {
   flatWidth: number; // unique flat/room width for this block
   flatLength: number; // unique flat/room length for this block
   flatHeight: number; // unique flat/room height for this block
+  priceMode?: PriceCalcMode; // edit price per block or total price per room (opposite auto-calculates)
+  flatPricePerBlockIon?: number;
+  flatTotalPriceIon?: number;
 }
 
 export interface MapPoint3D {
@@ -317,7 +322,9 @@ export interface MapFeature {
   branchCode?: string; // Linked Bank Branch docId/branchCode (e.g., BR-xxxx or BR-MC01-MAIN)
   status?: string;
   ownerCitizenDocId?: string;
-  claimPriceIon?: number;
+  claimPriceIon?: number; // Total claim/lease price (ION)
+  priceMode?: PriceCalcMode; // 'per_block' or 'total'
+  pricePerBlockIon?: number; // Rate per 3D block (ION)
   // Housing area / pre-cut plot fields
   housingPrefix?: string; // e.g. 'P' for Plierno housing area
   plotCode?: string; // e.g. 'P01', 'P06', 'P07'

@@ -510,6 +510,8 @@
         "status": { "type": "string", "maxLength": 40 },
         "ownerCitizenDocId": { "type": "string", "maxLength": 40 },
         "claimPriceIon": { "type": "number" },
+        "priceMode": { "type": "string", "enum": ["per_block", "total"] },
+        "pricePerBlockIon": { "type": "number" },
         "housingPrefix": { "type": "string", "maxLength": 16 },
         "plotCode": { "type": "string", "maxLength": 32 },
         "isPrivateHouse": { "type": "boolean" },
