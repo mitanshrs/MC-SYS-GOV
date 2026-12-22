@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  Building2,
   Calculator,
   Download,
   ExternalLink,
@@ -20,7 +21,7 @@ import {
   isAutoDeviceAuthEnabled,
   verifyDeviceAuth,
 } from '../lib/deviceAuth';
-import { navigateToAppMode, usePWAInstall } from '../hooks/usePWAInstall';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { CivicBankView } from './CivicBankView';
 import { BankPayView } from './BankPayView';
 import { MerchantHubView } from './MerchantHubView';
@@ -39,6 +40,8 @@ export function CivicBankApp() {
     bankCards,
     bankRequests,
     bankAlerts,
+    operatorSession,
+    switchWorkspace,
     signOutCitizen,
     notify,
   } = useCivic();
@@ -274,7 +277,7 @@ export function CivicBankApp() {
           <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
             <button
               type="button"
-              onClick={() => navigateToAppMode('cz')}
+              onClick={() => switchWorkspace('cz', 'citizen')}
               className="hover:text-blue-700 cursor-pointer"
             >
               Open CZ Portal
@@ -391,7 +394,7 @@ export function CivicBankApp() {
           </button>
           <button
             type="button"
-            onClick={() => navigateToAppMode('cz')}
+            onClick={() => switchWorkspace('cz', 'citizen')}
             className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer whitespace-nowrap"
           >
             <ExternalLink className="w-4 h-4" />
@@ -399,11 +402,24 @@ export function CivicBankApp() {
           </button>
           <button
             type="button"
+            onClick={() => switchWorkspace('worker', 'gov')}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer whitespace-nowrap"
+          >
+            <span className="flex items-center gap-2">
+              <Building2 className="w-4 h-4 text-slate-500" />
+              <span>{operatorSession ? 'Switch to Work' : 'Open Gov Worker'}</span>
+            </span>
+            {operatorSession && (
+              <span className="text-[10px] font-mono text-emerald-700 font-semibold">Live</span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={signOutCitizen}
             className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-lg cursor-pointer whitespace-nowrap"
           >
             <LogOut className="w-4 h-4" />
-            <span>Sign Out</span>
+            <span>Sign Out CZ</span>
           </button>
         </div>
       </aside>

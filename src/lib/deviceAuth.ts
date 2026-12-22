@@ -5,7 +5,7 @@
  * and numeric PIN validation utilities.
  */
 
-import { Citizen, CitizenPasskey } from '../types/civic';
+import { Citizen, CitizenPasskey, StaffRecord } from '../types/civic';
 
 const STORAGE_PREFIX = 'civic_webauthn_cred_v1_';
 const AUTO_DEVICE_AUTH_KEY = 'civic_auto_device_auth_v1';
@@ -763,6 +763,291 @@ export async function authenticateCitizenPasskey(
         cancelled: true,
         error:
           'Passkey prompt was cancelled or no matching Passkey was found on this device.',
+      };
+    }
+    return { ok: false, error: msg };
+  }
+}
+
+/**
+ * Register a WebAuthn Passkey dedicated to a Gov Worker account.
+ * Uses the `WORKER:<DOC_ID>` userHandle prefix so worker passkeys stay
+ * cleanly separated from Citizen (CZ) passkeys on the same device.
+ */
+export async function registerWorkerPasskey(
+  workerDocId: string,
+  displayName: string,
+  customLabel?: string,
+  existingPasskeys: CitizenPasskey[] = []
+): Promise<{ ok: boolean; passkey?: CitizenPasskey; error?: string }> {
+  if (!isPasskeySupported()) {
+    return {
+      ok: false,
+      error:
+        'Passkeys (WebAuthn) are not supported in this browser or frame. Open or install the standalone Gov Worker app to register a Passkey.',
+    };
+  }
+
+  const cleanDocId = workerDocId.trim().toUpperCase();
+  const userIdBytes = new TextEncoder().encode(`WORKER:${cleanDocId}`);
+  const userIdBuf = new Uint8Array(new ArrayBuffer(userIdBytes.length));
+  userIdBuf.set(userIdBytes);
+
+  const excludeCredentials: PublicKeyCredentialDescriptor[] = existingPasskeys
+    .filter((pk) => Boolean(pk.id))
+    .map((pk) => {
+      const transports = normalizeTransports(pk.transports);
+      return {
+        id: fromBase64Url(pk.id),
+        type: 'public-key' as const,
+        ...(transports ? { transports } : {}),
+      };
+    });
+
+  const createWithResidentMode = async (
+    residentKey: ResidentKeyRequirement
+  ): Promise<PublicKeyCredential | null> => {
+    return (await navigator.credentials.create({
+      publicKey: {
+        challenge: randomChallenge(),
+        rp: {
+          name: 'Gov Worker Terminal',
+        },
+        user: {
+          id: userIdBuf,
+          name: `WORK:${displayName} (${cleanDocId})`,
+          displayName: `${displayName} · Gov Worker (${cleanDocId})`,
+        },
+        pubKeyCredParams: [
+          { type: 'public-key', alg: -7 }, // ES256
+          { type: 'public-key', alg: -257 }, // RS256
+        ],
+        excludeCredentials,
+        authenticatorSelection: {
+          residentKey,
+          requireResidentKey: residentKey === 'required',
+          userVerification: 'required',
+        },
+        timeout: 60000,
+        attestation: 'none',
+      },
+    })) as PublicKeyCredential | null;
+  };
+
+  let cred: PublicKeyCredential | null = null;
+  try {
+    try {
+      cred = await createWithResidentMode('required');
+    } catch (firstErr) {
+      const name = firstErr instanceof DOMException ? firstErr.name : '';
+      if (name === 'NotSupportedError' || name === 'ConstraintError') {
+        cred = await createWithResidentMode('preferred');
+      } else {
+        throw firstErr;
+      }
+    }
+  } catch (err) {
+    const name = err instanceof DOMException ? err.name : '';
+    const msg = err instanceof Error ? err.message : 'Gov Worker Passkey registration failed.';
+    if (name === 'InvalidStateError') {
+      return {
+        ok: false,
+        error: 'A Passkey from this authenticator is already registered for this Gov Worker account.',
+      };
+    }
+    if (
+      name === 'NotAllowedError' ||
+      msg.toLowerCase().includes('notallowed') ||
+      msg.toLowerCase().includes('cancel')
+    ) {
+      return {
+        ok: false,
+        error:
+          'Passkey creation was cancelled or blocked by this preview frame. Open or install the standalone Gov Worker app directly to save a Passkey.',
+      };
+    }
+    return { ok: false, error: msg };
+  }
+
+  if (!cred || !cred.rawId) {
+    return { ok: false, error: 'Passkey creation was cancelled.' };
+  }
+
+  const encodedId = toBase64Url(new Uint8Array(cred.rawId));
+  const attResp = cred.response as AuthenticatorAttestationResponse & {
+    getPublicKey?: () => ArrayBuffer | null;
+    getPublicKeyAlgorithm?: () => number;
+    getTransports?: () => string[];
+  };
+
+  let publicKeySpki: string | undefined;
+  try {
+    const spki = typeof attResp.getPublicKey === 'function' ? attResp.getPublicKey() : null;
+    if (spki && spki.byteLength > 0) {
+      publicKeySpki = toBase64Url(new Uint8Array(spki));
+    }
+  } catch {
+    publicKeySpki = undefined;
+  }
+
+  let algorithm: number | undefined;
+  try {
+    if (typeof attResp.getPublicKeyAlgorithm === 'function') {
+      algorithm = attResp.getPublicKeyAlgorithm();
+    }
+  } catch {
+    algorithm = undefined;
+  }
+
+  let transports: string[] | undefined;
+  try {
+    if (typeof attResp.getTransports === 'function') {
+      const rawTransports = attResp.getTransports();
+      if (Array.isArray(rawTransports) && rawTransports.length > 0) {
+        transports = rawTransports.slice(0, 6);
+      }
+    }
+  } catch {
+    transports = undefined;
+  }
+
+  const finalLabel =
+    (customLabel || `${detectDefaultPasskeyLabel()} (Work)`).trim().slice(0, 60) ||
+    'Gov Worker Passkey';
+  const passkey: CitizenPasskey = {
+    id: encodedId,
+    label: finalLabel,
+    ...(publicKeySpki ? { publicKeySpki } : {}),
+    ...(typeof algorithm === 'number' ? { algorithm } : {}),
+    ...(transports ? { transports } : {}),
+    createdAt: new Date().toISOString(),
+  };
+
+  return { ok: true, passkey };
+}
+
+/**
+ * Authenticate a Gov Worker using a registered Gov Worker WebAuthn Passkey.
+ * Matches strictly against active `kind === 'worker'` StaffRecords and validates
+ * `WORKER:<DOC_ID>` userHandle, challenge, origin, UP flag, and signature.
+ */
+export async function authenticateWorkerPasskey(
+  workers: StaffRecord[],
+  options?: {
+    targetWorker?: StaffRecord;
+  }
+): Promise<{
+  ok: boolean;
+  worker?: StaffRecord;
+  passkey?: CitizenPasskey;
+  error?: string;
+  cancelled?: boolean;
+}> {
+  if (!isPasskeySupported()) {
+    return {
+      ok: false,
+      error: 'Passkeys are not supported in this browser. Sign in with your PIN or linked CZ instead.',
+    };
+  }
+
+  const activeWorkers = workers.filter((w) => w.kind === 'worker' && w.active);
+  const target = options?.targetWorker;
+  let allowCredentials: PublicKeyCredentialDescriptor[] | undefined;
+
+  if (target) {
+    const pks = target.passkeys || [];
+    if (pks.length === 0) {
+      return {
+        ok: false,
+        error: `No Gov Worker Passkey is registered for ${target.officialMark} yet. Sign in first and add a Worker Passkey.`,
+      };
+    }
+    allowCredentials = pks.map((pk) => {
+      const transports = normalizeTransports(pk.transports);
+      return {
+        id: fromBase64Url(pk.id),
+        type: 'public-key' as const,
+        ...(transports ? { transports } : {}),
+      };
+    });
+  }
+
+  const challenge = randomChallenge();
+  const expectedChallengeB64 = toBase64Url(challenge);
+
+  try {
+    const assertion = (await navigator.credentials.get({
+      publicKey: {
+        challenge,
+        ...(allowCredentials ? { allowCredentials } : {}),
+        userVerification: 'required',
+        timeout: 60000,
+      },
+    })) as PublicKeyCredential | null;
+
+    if (!assertion || !assertion.rawId) {
+      return { ok: false, cancelled: true, error: 'Worker Passkey sign-in was cancelled.' };
+    }
+
+    const assertionId = toBase64Url(new Uint8Array(assertion.rawId));
+    const resp = assertion.response as AuthenticatorAssertionResponse;
+    let userHandle = '';
+    if (resp.userHandle && resp.userHandle.byteLength > 0) {
+      try {
+        userHandle = new TextDecoder().decode(resp.userHandle).trim().toUpperCase();
+      } catch {
+        userHandle = '';
+      }
+    }
+
+    let matchedWorker: StaffRecord | undefined;
+    let matchedPasskey: CitizenPasskey | undefined;
+
+    const searchPool = target ? [target] : activeWorkers;
+    for (const w of searchPool) {
+      const found = (w.passkeys || []).find((pk) => pk.id === assertionId);
+      if (found) {
+        const expectedHandle = `WORKER:${w.docId.toUpperCase()}`;
+        if (userHandle && userHandle !== expectedHandle && userHandle !== w.docId.toUpperCase()) {
+          continue;
+        }
+        matchedWorker = w;
+        matchedPasskey = found;
+        break;
+      }
+    }
+
+    if (!matchedWorker || !matchedPasskey) {
+      return {
+        ok: false,
+        error:
+          'This Passkey is not registered to an active Gov Worker account. Use "Sign in with CZ Passkey" if this is a Citizen passkey.',
+      };
+    }
+
+    if (!matchedWorker.active) {
+      return { ok: false, error: 'This Gov Worker account is currently inactive.' };
+    }
+
+    const verified = await verifyWebAuthnAssertion(assertion, expectedChallengeB64, matchedPasskey);
+    if (!verified.ok) {
+      return { ok: false, error: verified.error || 'Worker Passkey verification failed.' };
+    }
+
+    return { ok: true, worker: matchedWorker, passkey: matchedPasskey };
+  } catch (err) {
+    const name = err instanceof DOMException ? err.name : '';
+    const msg = err instanceof Error ? err.message : 'Worker Passkey authentication failed.';
+    const lower = `${name} ${msg}`.toLowerCase();
+    if (
+      lower.includes('notallowed') ||
+      lower.includes('abort') ||
+      lower.includes('cancel')
+    ) {
+      return {
+        ok: false,
+        cancelled: true,
+        error: 'Passkey prompt was cancelled or no matching Gov Worker Passkey was found on this device.',
       };
     }
     return { ok: false, error: msg };

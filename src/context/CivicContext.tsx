@@ -76,7 +76,9 @@ import {
 import { hashSecret, verifySecret } from '../lib/security';
 import {
   authenticateCitizenPasskey,
+  authenticateWorkerPasskey,
   registerCitizenPasskey,
+  registerWorkerPasskey,
 } from '../lib/deviceAuth';
 
 const REGISTRY_ID = 'main';
@@ -285,12 +287,19 @@ export interface CivicContextValue {
   setDontAskQuickResignGlobal: (dontAskGlobal: boolean) => void;
   signInWithQuickResign: (account: SavedQuickAccount) => Promise<{ ok: boolean; error?: string }>;
 
-  // Portal Sessions (Citizen CZ vs. Government Tools Operator)
+  // Portal Sessions (Citizen CZ/Bank & Gov Worker/Agent co-exist independently)
+  activeWorkspace: 'entry' | 'cz' | 'bank' | 'worker';
+  entryTab: 'citizen' | 'gov';
+  switchWorkspace: (
+    target: 'entry' | 'cz' | 'bank' | 'worker',
+    tab?: 'citizen' | 'gov'
+  ) => void;
   isRegistryOwner: boolean;
   adminLockConfigured: boolean;
   activeCitizenId: string | null;
   activeCitizen: Citizen | null;
   operatorSession: OperatorSession | null;
+  linkedWorkersForActiveCitizen: StaffRecord[];
   hasTool: (tool: ToolPermission) => boolean;
   checkAgentCzAccess: (citizen: Citizen | null, enteredAccessCode?: string) => AgentCzAccessResult;
   sendAgentAppCode: (
@@ -331,6 +340,24 @@ export interface CivicContextValue {
   ) => Promise<{ ok: boolean; error?: string }>;
   signOutCitizen: () => void;
   signInOperator: (markOrUsername: string, pin: string) => Promise<{ ok: boolean; error?: string }>;
+  signInWorkerViaLinkedCitizen: (workerId: string) => { ok: boolean; error?: string };
+  signInWorkerWithCitizenPasskey: (preferredWorkerQuery?: string) => Promise<{
+    ok: boolean;
+    error?: string;
+    cancelled?: boolean;
+    needsWorkerChoice?: boolean;
+    matchedWorkers?: StaffRecord[];
+    citizen?: Citizen;
+  }>;
+  signInWorkerWithPasskey: (
+    identifier?: string
+  ) => Promise<{ ok: boolean; error?: string; cancelled?: boolean }>;
+  completeWorkerPasskeySignIn: (
+    worker: StaffRecord,
+    passkeyId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  registerCurrentWorkerPasskey: (label?: string) => Promise<{ ok: boolean; error?: string }>;
+  removeCurrentWorkerPasskey: (passkeyId: string) => Promise<{ ok: boolean; error?: string }>;
   setupAdminLockPasscode: (
     newPasscode: string,
     currentPasscode?: string
@@ -464,6 +491,55 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       return null;
     }
   });
+
+  const [activeWorkspace, setActiveWorkspace] = useState<'entry' | 'cz' | 'bank' | 'worker'>(() => {
+    const mode = getCurrentAppMode();
+    if (mode === 'bank') return 'bank';
+    if (mode === 'cz') return 'cz';
+    if (mode === 'worker') return 'worker';
+    try {
+      const hasCz = Boolean(localStorage.getItem('civic_active_cz_id'));
+      const hasWorker = Boolean(localStorage.getItem('civic_operator_session'));
+      if (hasCz) return 'cz';
+      if (hasWorker) return 'worker';
+    } catch {
+      // ignore
+    }
+    return 'entry';
+  });
+
+  const [entryTab, setEntryTab] = useState<'citizen' | 'gov'>(() =>
+    getCurrentAppMode() === 'worker' ? 'gov' : 'citizen'
+  );
+
+  const switchWorkspace = useCallback(
+    (target: 'entry' | 'cz' | 'bank' | 'worker', tab?: 'citizen' | 'gov') => {
+      setActiveWorkspace(target);
+      if (tab) {
+        setEntryTab(tab);
+      } else if (target === 'worker') {
+        setEntryTab('gov');
+      } else if (target === 'cz' || target === 'bank') {
+        setEntryTab('citizen');
+      }
+      if (typeof window !== 'undefined') {
+        const nextUrl =
+          target === 'bank'
+            ? '/?app=bank'
+            : target === 'cz'
+            ? '/?app=cz'
+            : target === 'worker'
+            ? '/?app=worker'
+            : '/';
+        try {
+          window.history.replaceState(null, '', nextUrl);
+        } catch {
+          // ignore
+        }
+      }
+    },
+    []
+  );
 
   const notify = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
     setToast({ message, tone });
@@ -1169,12 +1245,16 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       }
 
       setActiveCitizenId(match.id);
-      setRawOperatorSession(null);
       try {
         localStorage.setItem('civic_active_cz_id', match.id);
-        localStorage.removeItem('civic_operator_session');
       } catch {
         // ignore
+      }
+      const modeNow = getCurrentAppMode();
+      if (modeNow === 'bank') {
+        switchWorkspace('bank', 'citizen');
+      } else {
+        switchWorkspace('cz', 'citizen');
       }
       maybePromptAfterSignIn(
         {
@@ -1188,7 +1268,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           googleEmail:
             user && !user.isAnonymous && user.emailVerified ? user.email || undefined : undefined,
         },
-        'cz'
+        modeNow === 'bank' ? 'bank' : 'cz'
       );
       notify(
         hasPassword
@@ -1198,7 +1278,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       );
       return { ok: true, needsPasswordSetup: !hasPassword };
     },
-    [citizens, upsertDoc, notify, maybePromptAfterSignIn, user]
+    [citizens, upsertDoc, notify, maybePromptAfterSignIn, switchWorkspace, user]
   );
 
   const completeCitizenPasskeySignIn = useCallback(
@@ -1227,12 +1307,16 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       }
 
       setActiveCitizenId(match.id);
-      setRawOperatorSession(null);
       try {
         localStorage.setItem('civic_active_cz_id', match.id);
-        localStorage.removeItem('civic_operator_session');
       } catch {
         // ignore
+      }
+      const modeNow = getCurrentAppMode();
+      if (modeNow === 'bank') {
+        switchWorkspace('bank', 'citizen');
+      } else {
+        switchWorkspace('cz', 'citizen');
       }
       maybePromptAfterSignIn(
         {
@@ -1246,12 +1330,12 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           googleEmail:
             user && !user.isAnonymous && user.emailVerified ? user.email || undefined : undefined,
         },
-        'cz'
+        modeNow === 'bank' ? 'bank' : 'cz'
       );
       notify(`Signed in with Passkey as ${match.username} (${match.docId})`, 'success');
       return { ok: true };
     },
-    [upsertDoc, notify, maybePromptAfterSignIn, user]
+    [upsertDoc, notify, maybePromptAfterSignIn, switchWorkspace, user]
   );
 
   const signInCitizenWithPasskey = useCallback(
@@ -1382,7 +1466,9 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore
     }
-  }, []);
+    setActiveWorkspace((prev) => (prev === 'cz' || prev === 'bank' ? 'entry' : prev));
+    setEntryTab((prev) => (rawOperatorSession ? prev : 'citizen'));
+  }, [rawOperatorSession]);
 
   const buildWorkerSession = useCallback(
     (worker: StaffRecord): OperatorSession => {
@@ -1456,13 +1542,12 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         }
         const sess = buildWorkerSession(worker);
         setRawOperatorSession(sess);
-        setActiveCitizenId(null);
         try {
           localStorage.setItem('civic_operator_session', JSON.stringify(sess));
-          localStorage.removeItem('civic_active_cz_id');
         } catch {
           // ignore
         }
+        switchWorkspace('worker', 'gov');
         maybePromptAfterSignIn(
           {
             id: `worker_${worker.officialMark}`,
@@ -1527,13 +1612,12 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
             handlesIntercity: false,
           };
           setRawOperatorSession(sess);
-          setActiveCitizenId(null);
           try {
             localStorage.setItem('civic_operator_session', JSON.stringify(sess));
-            localStorage.removeItem('civic_active_cz_id');
           } catch {
             // ignore
           }
+          switchWorkspace('worker', 'gov');
           maybePromptAfterSignIn(
             {
               id: `agent_${seller.officialMark}`,
@@ -1560,7 +1644,274 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         error: 'No active Field Checker, Doc Office Worker, or Agent Seller matched that Username or ID.',
       };
     },
-    [staff, roles, buildWorkerSession, notify, maybePromptAfterSignIn, user]
+    [staff, roles, buildWorkerSession, notify, maybePromptAfterSignIn, switchWorkspace, user]
+  );
+
+  const signInWorkerViaLinkedCitizen = useCallback(
+    (workerId: string) => {
+      const currentCz = citizens.find((c) => c.id === activeCitizenId);
+      if (!currentCz) {
+        return {
+          ok: false,
+          error: 'Sign in to your Citizen ID (CZ) first to use PINless linked worker auto-auth.',
+        };
+      }
+      const worker = staff.find(
+        (s) => s.kind === 'worker' && s.active && (s.id === workerId || s.docId === workerId)
+      );
+      if (!worker) {
+        return { ok: false, error: 'Gov Worker account not found or is inactive.' };
+      }
+      const linkedId = (worker.linkedCitizenDocId || '').trim().toUpperCase();
+      if (!linkedId || linkedId !== currentCz.docId.toUpperCase()) {
+        return {
+          ok: false,
+          error: `This worker account is not linked to ${currentCz.docId}.`,
+        };
+      }
+      const sess = buildWorkerSession(worker);
+      setRawOperatorSession(sess);
+      try {
+        localStorage.setItem('civic_operator_session', JSON.stringify(sess));
+      } catch {
+        // ignore
+      }
+      switchWorkspace('worker', 'gov');
+      notify(
+        `Signed in PINlessly via CZ (${currentCz.docId}) as ${sess.officialMark} (${sess.roleName})`,
+        'success'
+      );
+      return { ok: true };
+    },
+    [citizens, activeCitizenId, staff, buildWorkerSession, switchWorkspace, notify]
+  );
+
+  const completeWorkerPasskeySignIn = useCallback(
+    async (worker: StaffRecord, passkeyId: string) => {
+      if (worker.kind !== 'worker' || !worker.active) {
+        return { ok: false, error: 'This Gov Worker account is inactive or unavailable.' };
+      }
+      const existingPasskeys = worker.passkeys || [];
+      if (existingPasskeys.some((pk) => pk.id === passkeyId)) {
+        const nowIso = new Date().toISOString();
+        const updatedPasskeys = existingPasskeys.map((pk) =>
+          pk.id === passkeyId ? { ...pk, lastUsedAt: nowIso } : pk
+        );
+        try {
+          await upsertDoc('staff', worker.id, { passkeys: updatedPasskeys }, false);
+        } catch {
+          // Do not block sign-in if lastUsedAt timestamp update fails
+        }
+      }
+      const sess = buildWorkerSession(worker);
+      setRawOperatorSession(sess);
+      try {
+        localStorage.setItem('civic_operator_session', JSON.stringify(sess));
+      } catch {
+        // ignore
+      }
+      switchWorkspace('worker', 'gov');
+      notify(`Signed in with Worker Passkey as ${sess.officialMark} (${sess.roleName})`, 'success');
+      return { ok: true };
+    },
+    [upsertDoc, buildWorkerSession, switchWorkspace, notify]
+  );
+
+  const signInWorkerWithPasskey = useCallback(
+    async (identifier?: string) => {
+      const q = normalizeStaffIdentifier(identifier || '');
+      const workerPool = staff.filter((s) => s.kind === 'worker' && s.active);
+      let targetWorker: StaffRecord | undefined;
+      if (q) {
+        targetWorker = workerPool.find(
+          (s) =>
+            normalizeStaffIdentifier(s.officialMark) === q ||
+            normalizeStaffIdentifier(s.username || '') === q ||
+            normalizeStaffIdentifier(s.docId) === q
+        );
+        if (!targetWorker) {
+          return {
+            ok: false,
+            error: 'No active Gov Worker matched that Username or Official ID.',
+          };
+        }
+      }
+      const authRes = await authenticateWorkerPasskey(workerPool, { targetWorker });
+      if (!authRes.ok || !authRes.worker || !authRes.passkey) {
+        return {
+          ok: false,
+          error: authRes.error || 'Gov Worker Passkey sign-in failed.',
+          cancelled: authRes.cancelled,
+        };
+      }
+      return await completeWorkerPasskeySignIn(authRes.worker, authRes.passkey.id);
+    },
+    [staff, completeWorkerPasskeySignIn]
+  );
+
+  const signInWorkerWithCitizenPasskey = useCallback(
+    async (preferredWorkerQuery?: string) => {
+      const authRes = await authenticateCitizenPasskey(citizens);
+      if (!authRes.ok || !authRes.citizen || !authRes.passkey) {
+        return {
+          ok: false,
+          error: authRes.error || 'CZ Passkey verification failed.',
+          cancelled: authRes.cancelled,
+        };
+      }
+      const verifiedCz = authRes.citizen;
+      const czDocUpper = verifiedCz.docId.toUpperCase();
+      const linked = staff.filter(
+        (s) =>
+          s.kind === 'worker' &&
+          s.active &&
+          (s.linkedCitizenDocId || '').trim().toUpperCase() === czDocUpper
+      );
+
+      // Update CZ passkey lastUsedAt best-effort
+      const existingCzPks = verifiedCz.passkeys || [];
+      if (existingCzPks.some((pk) => pk.id === authRes.passkey!.id)) {
+        const nowIso = new Date().toISOString();
+        try {
+          await upsertDoc(
+            'citizens',
+            verifiedCz.id,
+            {
+              passkeys: existingCzPks.map((pk) =>
+                pk.id === authRes.passkey!.id ? { ...pk, lastUsedAt: nowIso } : pk
+              ),
+              setupClaimed: true,
+            },
+            false
+          );
+        } catch {
+          // ignore
+        }
+      }
+
+      if (linked.length === 0) {
+        return {
+          ok: false,
+          error: `Verified CZ ${verifiedCz.username} (${verifiedCz.docId}), but no active Gov Worker accounts are linked to this CZ yet.`,
+        };
+      }
+
+      const q = normalizeStaffIdentifier(preferredWorkerQuery || '');
+      let chosen: StaffRecord | undefined;
+      if (q) {
+        chosen = linked.find(
+          (w) =>
+            normalizeStaffIdentifier(w.officialMark) === q ||
+            normalizeStaffIdentifier(w.username || '') === q ||
+            normalizeStaffIdentifier(w.docId) === q
+        );
+      }
+      if (!chosen && linked.length === 1) {
+        chosen = linked[0];
+      }
+
+      if (!chosen) {
+        // Also keep CZ signed in if none was active so the picker can use PINless sign-in seamlessly
+        if (!activeCitizenId) {
+          setActiveCitizenId(verifiedCz.id);
+          try {
+            localStorage.setItem('civic_active_cz_id', verifiedCz.id);
+          } catch {
+            // ignore
+          }
+        }
+        return {
+          ok: true,
+          needsWorkerChoice: true,
+          matchedWorkers: linked,
+          citizen: verifiedCz,
+        };
+      }
+
+      const sess = buildWorkerSession(chosen);
+      setRawOperatorSession(sess);
+      try {
+        localStorage.setItem('civic_operator_session', JSON.stringify(sess));
+      } catch {
+        // ignore
+      }
+      switchWorkspace('worker', 'gov');
+      notify(
+        `Signed in via CZ Passkey (${verifiedCz.docId}) as ${sess.officialMark} (${sess.roleName})`,
+        'success'
+      );
+      return { ok: true, citizen: verifiedCz, matchedWorkers: [chosen] };
+    },
+    [citizens, staff, upsertDoc, activeCitizenId, buildWorkerSession, switchWorkspace, notify]
+  );
+
+  const registerCurrentWorkerPasskey = useCallback(
+    async (label?: string) => {
+      if (!rawOperatorSession || rawOperatorSession.type !== 'worker') {
+        return { ok: false, error: 'Sign in as a Gov Worker to add a Worker Passkey.' };
+      }
+      if (
+        rawOperatorSession.staffId === 'admin_panel' ||
+        rawOperatorSession.staffId === 'bootstrap_admin'
+      ) {
+        return { ok: false, error: 'Passkeys can only be added to individual Gov Worker profiles.' };
+      }
+      const worker = staff.find(
+        (s) =>
+          s.kind === 'worker' &&
+          (s.id === rawOperatorSession.staffId ||
+            s.officialMark.toLowerCase() === rawOperatorSession.officialMark.toLowerCase())
+      );
+      if (!worker) {
+        return { ok: false, error: 'Gov Worker record not found.' };
+      }
+      const currentPasskeys = worker.passkeys || [];
+      if (currentPasskeys.length >= 10) {
+        return {
+          ok: false,
+          error: 'Maximum of 10 Passkeys per Gov Worker reached. Remove an older Passkey first.',
+        };
+      }
+      const regRes = await registerWorkerPasskey(
+        worker.docId,
+        worker.name || worker.officialMark,
+        label,
+        currentPasskeys
+      );
+      if (!regRes.ok || !regRes.passkey) {
+        return { ok: false, error: regRes.error || 'Could not register Gov Worker Passkey.' };
+      }
+      const nextPasskeys = [...currentPasskeys, regRes.passkey].slice(0, 10);
+      await upsertDoc('staff', worker.id, { passkeys: nextPasskeys }, false);
+      notify(
+        `Gov Worker Passkey "${regRes.passkey.label}" added for ${worker.officialMark}.`,
+        'success'
+      );
+      return { ok: true };
+    },
+    [rawOperatorSession, staff, upsertDoc, notify]
+  );
+
+  const removeCurrentWorkerPasskey = useCallback(
+    async (passkeyId: string) => {
+      if (!rawOperatorSession || rawOperatorSession.type !== 'worker') {
+        return { ok: false, error: 'Sign in as a Gov Worker to manage Passkeys.' };
+      }
+      const worker = staff.find(
+        (s) =>
+          s.kind === 'worker' &&
+          (s.id === rawOperatorSession.staffId ||
+            s.officialMark.toLowerCase() === rawOperatorSession.officialMark.toLowerCase())
+      );
+      if (!worker) {
+        return { ok: false, error: 'Gov Worker record not found.' };
+      }
+      const nextPasskeys = (worker.passkeys || []).filter((pk) => pk.id !== passkeyId);
+      await upsertDoc('staff', worker.id, { passkeys: nextPasskeys }, false);
+      notify('Passkey removed from your Gov Worker account.', 'info');
+      return { ok: true };
+    },
+    [rawOperatorSession, staff, upsertDoc, notify]
   );
 
   const setupAdminLockPasscode = useCallback(
@@ -1650,13 +2001,12 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         handlesIntercity: true,
       };
       setRawOperatorSession(sess);
-      setActiveCitizenId(null);
       try {
         localStorage.setItem('civic_operator_session', JSON.stringify(sess));
-        localStorage.removeItem('civic_active_cz_id');
       } catch {
         // ignore
       }
+      switchWorkspace('worker', 'gov');
       if (getCurrentAppMode() === 'hub') {
         maybePromptAfterSignIn(
           {
@@ -1675,7 +2025,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       notify('Admin Panel unlocked — all actions stamped as Admin', 'success');
       return { ok: true };
     },
-    [registry?.adminPasscodeHash, roles, user, notify, maybePromptAfterSignIn]
+    [registry?.adminPasscodeHash, roles, user, notify, maybePromptAfterSignIn, switchWorkspace]
   );
 
   const signInWithQuickResign = useCallback(
@@ -1716,14 +2066,18 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           return { ok: false, error: 'This Citizen ID application was declined by the government.' };
         }
         setActiveCitizenId(match.id);
-        setRawOperatorSession(null);
         try {
           localStorage.setItem('civic_active_cz_id', match.id);
-          localStorage.removeItem('civic_operator_session');
         } catch {
           // ignore
         }
-        if (getCurrentAppMode() === 'hub') {
+        const modeNow = getCurrentAppMode();
+        if (modeNow === 'bank') {
+          switchWorkspace('bank', 'citizen');
+        } else {
+          switchWorkspace('cz', 'citizen');
+        }
+        if (modeNow === 'hub') {
           setPostSignInPrompt({
             account,
             askSave: false,
@@ -1782,13 +2136,12 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
             handlesIntercity: true,
           };
           setRawOperatorSession(adminSess);
-          setActiveCitizenId(null);
           try {
             localStorage.setItem('civic_operator_session', JSON.stringify(adminSess));
-            localStorage.removeItem('civic_active_cz_id');
           } catch {
             // ignore
           }
+          switchWorkspace('worker', 'gov');
           if (getCurrentAppMode() === 'hub') {
             setPostSignInPrompt({
               account,
@@ -1812,13 +2165,12 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         }
         const sess = buildWorkerSession(worker);
         setRawOperatorSession(sess);
-        setActiveCitizenId(null);
         try {
           localStorage.setItem('civic_operator_session', JSON.stringify(sess));
-          localStorage.removeItem('civic_active_cz_id');
         } catch {
           // ignore
         }
+        switchWorkspace('worker', 'gov');
         if (getCurrentAppMode() === 'hub') {
           setPostSignInPrompt({
             account,
@@ -1861,13 +2213,12 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
             handlesIntercity: false,
           };
           setRawOperatorSession(sess);
-          setActiveCitizenId(null);
           try {
             localStorage.setItem('civic_operator_session', JSON.stringify(sess));
-            localStorage.removeItem('civic_active_cz_id');
           } catch {
             // ignore
           }
+          switchWorkspace('worker', 'gov');
           if (getCurrentAppMode() === 'hub') {
             setPostSignInPrompt({
               account,
@@ -1883,7 +2234,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
       return { ok: false, error: 'Saved Agent Seller profile is inactive or removed.' };
     },
-    [citizens, staff, roles, buildWorkerSession, signInWithGoogle, isRegistryOwner, user, notify]
+    [citizens, staff, roles, buildWorkerSession, signInWithGoogle, isRegistryOwner, user, notify, switchWorkspace]
   );
 
   const changeOwnOperatorPin = useCallback(
@@ -1966,6 +2317,8 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore
     }
+    setActiveWorkspace((prev) => (prev === 'worker' ? 'entry' : prev));
+    setEntryTab('gov');
   }, []);
 
   // Hydrate operator session live against Firestore staff + roles so role changes apply immediately
@@ -2723,6 +3076,19 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   );
 
   const activeCitizen = citizens.find((c) => c.id === activeCitizenId) || null;
+  const linkedWorkersForActiveCitizen = useMemo(
+    () =>
+      activeCitizen
+        ? staff.filter(
+            (s) =>
+              s.kind === 'worker' &&
+              s.active &&
+              (s.linkedCitizenDocId || '').trim().toUpperCase() ===
+                activeCitizen.docId.toUpperCase()
+          )
+        : [],
+    [staff, activeCitizen]
+  );
   const buildings = staff.filter((s) => s.kind === 'building');
   const workers = staff.filter((s) => s.kind === 'worker');
   const shops = staff.filter((s) => s.kind === 'shop');
@@ -2760,11 +3126,15 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         setDontAskQuickResignAccount,
         setDontAskQuickResignGlobal,
         signInWithQuickResign,
+        activeWorkspace,
+        entryTab,
+        switchWorkspace,
         isRegistryOwner,
         adminLockConfigured,
         activeCitizenId,
         activeCitizen,
         operatorSession,
+        linkedWorkersForActiveCitizen,
         hasTool,
         checkAgentCzAccess,
         sendAgentAppCode,
@@ -2778,6 +3148,12 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         setCitizenPrivatePassword,
         signOutCitizen,
         signInOperator,
+        signInWorkerViaLinkedCitizen,
+        signInWorkerWithCitizenPasskey,
+        signInWorkerWithPasskey,
+        completeWorkerPasskeySignIn,
+        registerCurrentWorkerPasskey,
+        removeCurrentWorkerPasskey,
         setupAdminLockPasscode,
         unlockAdminPanel,
         changeOwnOperatorPin,

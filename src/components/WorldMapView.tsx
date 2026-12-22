@@ -1775,16 +1775,18 @@ export function WorldMapView({
         maxZ,
         points: pts.length > 0 ? pts : undefined,
         notes: fNotes.trim().slice(0, 320) || undefined,
-        approvedByMark:
+        approvedByMark: (
           existing?.approvedByMark ||
           operatorSession?.officialMark ||
-          (activeCitizen ? `CZ:${activeCitizen.username}` : 'GOV-MAPPER'),
+          (activeCitizen ? `CZ:${activeCitizen.username}` : 'GOV-MAPPER')
+        ).slice(0, 80),
       };
 
       if (!existing) {
-        payload.madeByMark =
+        payload.madeByMark = (
           operatorSession?.officialMark ||
-          (activeCitizen ? `CZ:${activeCitizen.username}` : 'GOV-MAPPER');
+          (activeCitizen ? `CZ:${activeCitizen.username}` : 'GOV-MAPPER')
+        ).slice(0, 80);
       }
 
       await upsertDoc('mapFeatures', recId, payload, !existing);

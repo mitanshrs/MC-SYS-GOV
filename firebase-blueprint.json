@@ -276,6 +276,7 @@
         "assignedCheckpointCode": { "type": "string", "maxLength": 40 },
         "accessPin": { "type": "string", "maxLength": 32 },
         "pinHash": { "type": "string", "maxLength": 160 },
+        "passkeys": { "type": "array" },
         "instantApproval": { "type": "boolean" },
         "handlesIntercity": { "type": "boolean" },
         "ownerCitizenDocId": { "type": "string", "maxLength": 40 },

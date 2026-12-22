@@ -6,21 +6,30 @@ import {
   Compass,
   CreditCard,
   FileSearch,
+  Fingerprint,
   KeyRound,
   Landmark,
   LayoutDashboard,
   LogOut,
   Menu,
+  Plus,
   Route,
   Scale,
   ScanLine,
   Search,
   Store,
   TrainFront,
+  Trash2,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
+import {
+  authenticateWorkerPasskey,
+  detectDefaultPasskeyLabel,
+  isPasskeySupported,
+} from '../lib/deviceAuth';
 import { formatMat, ionToEmr, matToIon } from '../lib/currency';
 import { WorkerVipLaneView } from './WorkerVipLaneView';
 import { RoutePlannerView } from './RoutePlannerView';
@@ -70,6 +79,11 @@ export function GovToolsPortal() {
     bankAlerts,
     taxBills,
     staff,
+    activeCitizen,
+    switchWorkspace,
+    registerCurrentWorkerPasskey,
+    removeCurrentWorkerPasskey,
+    notify,
     changeOwnOperatorPin,
     signOutOperator,
   } = useCivic();
@@ -85,6 +99,15 @@ export function GovToolsPortal() {
   const [confirmPin, setConfirmPin] = useState('');
   const [pinError, setPinError] = useState('');
   const [pinBusy, setPinBusy] = useState(false);
+
+  // Gov Worker Passkeys modal
+  const [showPasskeyModal, setShowPasskeyModal] = useState(false);
+  const [workerPasskeyLabel, setWorkerPasskeyLabel] = useState(
+    () => `${detectDefaultPasskeyLabel()} (Work)`
+  );
+  const [workerPasskeyBusy, setWorkerPasskeyBusy] = useState(false);
+  const [workerPasskeyError, setWorkerPasskeyError] = useState('');
+  const passkeySupported = useMemo(() => isPasskeySupported(), []);
 
   // Quick Currency Converter on Overview
   const [cNet, setCNet] = useState(1);
@@ -118,9 +141,74 @@ export function GovToolsPortal() {
     return Boolean(seller?.pinHash || seller?.accessPin);
   }, [operatorSession, staff]);
 
+  const currentWorkerRecord = useMemo(() => {
+    if (!operatorSession || operatorSession.type !== 'worker') return undefined;
+    if (
+      operatorSession.staffId === 'admin_panel' ||
+      operatorSession.staffId === 'bootstrap_admin'
+    ) {
+      return undefined;
+    }
+    return staff.find(
+      (s) =>
+        s.kind === 'worker' &&
+        (s.id === operatorSession.staffId ||
+          s.officialMark.toLowerCase() === operatorSession.officialMark.toLowerCase())
+    );
+  }, [operatorSession, staff]);
+
+  const myWorkerPasskeys = currentWorkerRecord?.passkeys || [];
+
   const canChangeOwnPin = Boolean(
     operatorSession && operatorSession.staffId !== 'bootstrap_admin'
   );
+
+  const handleAddWorkerPasskey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setWorkerPasskeyError('');
+    setWorkerPasskeyBusy(true);
+    try {
+      const res = await registerCurrentWorkerPasskey(workerPasskeyLabel);
+      if (!res.ok) {
+        setWorkerPasskeyError(res.error || 'Could not add Gov Worker Passkey.');
+        return;
+      }
+      setWorkerPasskeyLabel(`${detectDefaultPasskeyLabel()} (Work)`);
+    } finally {
+      setWorkerPasskeyBusy(false);
+    }
+  };
+
+  const handleRemoveWorkerPasskey = async (passkeyId: string) => {
+    setWorkerPasskeyError('');
+    setWorkerPasskeyBusy(true);
+    try {
+      const res = await removeCurrentWorkerPasskey(passkeyId);
+      if (!res.ok) {
+        setWorkerPasskeyError(res.error || 'Could not remove Passkey.');
+      }
+    } finally {
+      setWorkerPasskeyBusy(false);
+    }
+  };
+
+  const handleTestWorkerPasskey = async () => {
+    if (!currentWorkerRecord) return;
+    setWorkerPasskeyError('');
+    setWorkerPasskeyBusy(true);
+    try {
+      const res = await authenticateWorkerPasskey([currentWorkerRecord], {
+        targetWorker: currentWorkerRecord,
+      });
+      if (!res.ok) {
+        setWorkerPasskeyError(res.error || 'Worker Passkey test failed.');
+        return;
+      }
+      notify(`Worker Passkey verified for ${currentWorkerRecord.officialMark}.`, 'success');
+    } finally {
+      setWorkerPasskeyBusy(false);
+    }
+  };
 
   const handleSaveOwnPin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -341,6 +429,55 @@ export function GovToolsPortal() {
       </nav>
 
       <div className="p-3 border-t border-slate-200 space-y-1">
+        <button
+          type="button"
+          onClick={() => {
+            switchWorkspace('cz', 'citizen');
+            setMobileOpen(false);
+          }}
+          className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-blue-800 bg-blue-50/70 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <span className="flex items-center gap-2">
+            <UserCheck className="w-4 h-4 text-blue-700" />
+            <span>{activeCitizen ? 'Switch to CZ' : 'Open CZ Portal'}</span>
+          </span>
+          {activeCitizen && (
+            <span className="text-[10px] font-mono text-blue-700 font-semibold">Live</span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            switchWorkspace('bank', 'citizen');
+            setMobileOpen(false);
+          }}
+          className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50/70 hover:bg-emerald-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <span className="flex items-center gap-2">
+            <Landmark className="w-4 h-4 text-emerald-700" />
+            <span>{activeCitizen ? 'Switch to Bank' : 'Open Civic Bank'}</span>
+          </span>
+          {activeCitizen && (
+            <span className="text-[10px] font-mono text-emerald-700 font-semibold">Live</span>
+          )}
+        </button>
+        {currentWorkerRecord && (
+          <button
+            type="button"
+            onClick={() => {
+              setWorkerPasskeyError('');
+              setShowPasskeyModal(true);
+              setMobileOpen(false);
+            }}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <span className="flex items-center gap-2">
+              <Fingerprint className="w-4 h-4 text-slate-600" />
+              <span>Worker Passkeys</span>
+            </span>
+            <span className="text-[10px] font-mono text-slate-500">{myWorkerPasskeys.length}</span>
+          </button>
+        )}
         {canChangeOwnPin && (
           <button
             type="button"
@@ -357,10 +494,10 @@ export function GovToolsPortal() {
         )}
         <button
           onClick={signOutOperator}
-          className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
         >
           <LogOut className="w-4 h-4" />
-          <span>Exit to CZ Sign-In</span>
+          <span>Sign Out Work</span>
         </button>
       </div>
     </div>
@@ -687,6 +824,116 @@ export function GovToolsPortal() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Gov Worker Passkeys Modal */}
+      {showPasskeyModal && currentWorkerRecord && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Fingerprint className="w-4 h-4 text-slate-800" />
+                  <span>Gov Worker Passkeys</span>
+                  <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                    {myWorkerPasskeys.length} / 10
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-600 mt-1">
+                  Account: <span className="font-mono font-medium">{currentWorkerRecord.officialMark}</span>. Add dedicated Passkeys for 1-tap Gov Worker sign-in. Your linked CZ Passkey also works on the login screen.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPasskeyModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {myWorkerPasskeys.length > 0 && (
+              <div className="space-y-1.5 max-h-52 overflow-y-auto">
+                {myWorkerPasskeys.map((pk) => (
+                  <div
+                    key={pk.id}
+                    className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900 truncate">{pk.label}</p>
+                      <p className="text-[11px] font-mono text-slate-500">
+                        Added {new Date(pk.createdAt).toLocaleDateString()}
+                        {pk.lastUsedAt
+                          ? ` · Used ${new Date(pk.lastUsedAt).toLocaleDateString()}`
+                          : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={workerPasskeyBusy}
+                      onClick={() => void handleRemoveWorkerPasskey(pk.id)}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 rounded cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {passkeySupported ? (
+              <form onSubmit={(e) => void handleAddWorkerPasskey(e)} className="space-y-2.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Passkey Device Label
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={workerPasskeyLabel}
+                    onChange={(e) => setWorkerPasskeyLabel(e.target.value)}
+                    placeholder="e.g. Work Laptop, Phone"
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {myWorkerPasskeys.length > 0 ? (
+                    <button
+                      type="button"
+                      disabled={workerPasskeyBusy}
+                      onClick={() => void handleTestWorkerPasskey()}
+                      className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg disabled:opacity-50 cursor-pointer"
+                    >
+                      Test Passkey
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                  <button
+                    type="submit"
+                    disabled={workerPasskeyBusy || myWorkerPasskeys.length >= 10}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg disabled:opacity-50 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{workerPasskeyBusy ? 'Waiting for Device...' : 'Add Worker Passkey'}</span>
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                Passkeys require WebAuthn support. Open or install the standalone Gov Worker app on your phone or PC to register a Passkey.
+              </p>
+            )}
+
+            {workerPasskeyError && (
+              <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {workerPasskeyError}
+              </p>
+            )}
           </div>
         </div>
       )}

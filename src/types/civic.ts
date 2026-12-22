@@ -549,6 +549,7 @@ export interface StaffRecord {
   assignedCheckpointCode?: string;
   accessPin?: string;
   pinHash?: string;
+  passkeys?: CitizenPasskey[]; // Registered WebAuthn Passkeys for Gov Worker sign-in (max 10)
   // Building fields
   instantApproval?: boolean;
   handlesIntercity?: boolean;

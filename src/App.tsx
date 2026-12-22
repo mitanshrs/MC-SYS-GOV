@@ -22,7 +22,6 @@ import { CitizenPortal } from './components/CitizenPortal';
 import { GovToolsPortal } from './components/GovToolsPortal';
 import { CivicBankApp } from './components/CivicBankApp';
 import { OfflineIndicator } from './components/InstallAppsHub';
-import { getCurrentAppMode, navigateToAppMode } from './hooks/usePWAInstall';
 
 function PostSignInOverlay() {
   const {
@@ -33,6 +32,7 @@ function PostSignInOverlay() {
     setDontAskQuickResignAccount,
     setDontAskQuickResignGlobal,
     signInWithGoogle,
+    switchWorkspace,
     notify,
   } = useCivic();
   const [selectedHubApp, setSelectedHubApp] = useState<'cz' | 'bank' | 'worker' | null>(null);
@@ -46,11 +46,11 @@ function PostSignInOverlay() {
   const finishAndOpen = (targetApp?: 'cz' | 'bank' | 'worker') => {
     dismissPostSignInPrompt();
     if (targetApp === 'bank') {
-      navigateToAppMode('bank');
+      switchWorkspace('bank', 'citizen');
     } else if (targetApp === 'cz') {
-      navigateToAppMode('cz');
+      switchWorkspace('cz', 'citizen');
     } else if (targetApp === 'worker') {
-      navigateToAppMode('worker');
+      switchWorkspace('worker', 'gov');
     }
   };
 
@@ -255,27 +255,36 @@ function PostSignInOverlay() {
 }
 
 function RegistryShell() {
-  const { user, authReady, registryReady, activeCitizen, operatorSession, toast } = useCivic();
-  const appMode = getCurrentAppMode();
+  const {
+    user,
+    authReady,
+    registryReady,
+    activeCitizen,
+    operatorSession,
+    activeWorkspace,
+    toast,
+  } = useCivic();
   const cloudReady = Boolean(authReady && user && registryReady);
+
+  const renderWorkspace = () => {
+    if (!cloudReady) return <PortalEntry />;
+    if (activeWorkspace === 'worker') {
+      return operatorSession ? <GovToolsPortal /> : <PortalEntry />;
+    }
+    if (activeWorkspace === 'bank') {
+      return activeCitizen ? <CivicBankApp /> : <PortalEntry />;
+    }
+    if (activeWorkspace === 'cz') {
+      return activeCitizen ? <CitizenPortal /> : <PortalEntry />;
+    }
+    return <PortalEntry />;
+  };
 
   return (
     <>
       <OfflineIndicator />
 
-      {!cloudReady ? (
-        <PortalEntry />
-      ) : operatorSession ? (
-        <GovToolsPortal />
-      ) : activeCitizen ? (
-        appMode === 'bank' ? (
-          <CivicBankApp />
-        ) : (
-          <CitizenPortal />
-        )
-      ) : (
-        <PortalEntry />
-      )}
+      {renderWorkspace()}
 
       {cloudReady && (activeCitizen || operatorSession) && <PostSignInOverlay />}
 

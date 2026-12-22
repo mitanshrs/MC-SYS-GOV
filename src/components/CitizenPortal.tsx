@@ -31,7 +31,6 @@ import { MerchantHubView } from './MerchantHubView';
 import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { FindBar } from './FindBar';
 import { PWAInstallButton } from './InstallAppsHub';
-import { navigateToAppMode } from '../hooks/usePWAInstall';
 import {
   authenticateCitizenPasskey,
   detectDefaultPasskeyLabel,
@@ -81,6 +80,8 @@ export function CitizenPortal() {
     removeCitizenPasskey,
     revokePermanentAgentAccess,
     notify,
+    operatorSession,
+    switchWorkspace,
     signOutCitizen,
   } = useCivic();
 
@@ -391,18 +392,30 @@ export function CitizenPortal() {
       <div className="p-3 border-t border-slate-200 space-y-1.5">
         <button
           type="button"
-          onClick={() => navigateToAppMode('bank')}
+          onClick={() => {
+            switchWorkspace('bank', 'citizen');
+            setMobileOpen(false);
+          }}
           className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
         >
           <Landmark className="w-4 h-4 text-emerald-700" />
           <span>Open Civic Bank App</span>
         </button>
         <button
-          onClick={signOutCitizen}
-          className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          type="button"
+          onClick={() => {
+            switchWorkspace('worker', 'gov');
+            setMobileOpen(false);
+          }}
+          className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
         >
-          <Building2 className="w-4 h-4 text-slate-500" />
-          <span>Switch / Gov Tools</span>
+          <span className="flex items-center gap-2">
+            <Building2 className="w-4 h-4 text-slate-500" />
+            <span>{operatorSession ? 'Switch to Work' : 'Open Gov Worker'}</span>
+          </span>
+          {operatorSession && (
+            <span className="text-[10px] font-mono text-emerald-700 font-semibold">Live</span>
+          )}
         </button>
         <button
           onClick={signOutCitizen}

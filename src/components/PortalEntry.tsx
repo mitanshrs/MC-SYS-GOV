@@ -24,7 +24,6 @@ import { useCivic } from '../context/CivicContext';
 import {
   getCurrentAppMode,
   INSTALLABLE_APPS,
-  navigateToAppMode,
 } from '../hooks/usePWAInstall';
 import {
   authenticateCitizenPasskey,
@@ -32,6 +31,7 @@ import {
   isPasskeySupported,
 } from '../lib/deviceAuth';
 import { SavedQuickAccount } from '../lib/quickResign';
+import { StaffRecord } from '../types/civic';
 import { InstallAppsModal, PWAInstallButton } from './InstallAppsHub';
 
 function AppOpeningScreen({ appMode }: { appMode: 'hub' | 'bank' | 'cz' | 'worker' }) {
@@ -133,6 +133,12 @@ export function PortalEntry() {
     anonAuthError,
     registry,
     citizens,
+    staff,
+    activeCitizen,
+    operatorSession,
+    linkedWorkersForActiveCitizen,
+    entryTab,
+    switchWorkspace,
     isRegistryOwner,
     adminLockConfigured,
     signInWithGoogle,
@@ -148,6 +154,9 @@ export function PortalEntry() {
     signInCitizenWithPasskey,
     completeCitizenPasskeySignIn,
     signInOperator,
+    signInWorkerViaLinkedCitizen,
+    signInWorkerWithCitizenPasskey,
+    signInWorkerWithPasskey,
     setupAdminLockPasscode,
     unlockAdminPanel,
     seedStarterWorld,
@@ -155,8 +164,11 @@ export function PortalEntry() {
 
   const appMode = getCurrentAppMode();
   const [mode, setMode] = useState<'citizen' | 'gov'>(() =>
-    appMode === 'worker' ? 'gov' : 'citizen'
+    entryTab || (appMode === 'worker' ? 'gov' : 'citizen')
   );
+  useEffect(() => {
+    setMode(entryTab);
+  }, [entryTab]);
   const [showInstallHub, setShowInstallHub] = useState(false);
   const [showSavedPrefs, setShowSavedPrefs] = useState(false);
   const [quickBusyId, setQuickBusyId] = useState<string | null>(null);
@@ -174,6 +186,10 @@ export function PortalEntry() {
   const anyPasskeyEnrolled = useMemo(
     () => citizens.some((c) => (c.passkeys || []).length > 0),
     [citizens]
+  );
+  const anyWorkerPasskeyEnrolled = useMemo(
+    () => staff.some((s) => s.kind === 'worker' && s.active && (s.passkeys || []).length > 0),
+    [staff]
   );
 
   // Silent WebAuthn Conditional UI (Passkey Autofill inside CZ ID input when supported)
@@ -209,6 +225,10 @@ export function PortalEntry() {
   const [showStaffPin, setShowStaffPin] = useState(false);
   const [staffError, setStaffError] = useState('');
   const [staffBusy, setStaffBusy] = useState(false);
+  const [workerPasskeyBusy, setWorkerPasskeyBusy] = useState(false);
+  const [czWorkerPasskeyBusy, setCzWorkerPasskeyBusy] = useState(false);
+  const [czPasskeyChoices, setCzPasskeyChoices] = useState<StaffRecord[]>([]);
+  const [czPasskeyVerifiedLabel, setCzPasskeyVerifiedLabel] = useState('');
 
   // Locked Admin Panel state
   const [showAdminUnlock, setShowAdminUnlock] = useState(false);
@@ -268,6 +288,48 @@ export function PortalEntry() {
       if (!res.ok) setStaffError(res.error || 'Invalid credentials');
     } finally {
       setStaffBusy(false);
+    }
+  };
+
+  const handleLinkedWorkerAutoSignIn = (workerId: string) => {
+    setStaffError('');
+    const res = signInWorkerViaLinkedCitizen(workerId);
+    if (!res.ok) {
+      setStaffError(res.error || 'Could not auto sign in to linked Gov Worker.');
+    }
+  };
+
+  const handleWorkerPasskeySignIn = async () => {
+    setStaffError('');
+    setCzPasskeyChoices([]);
+    setWorkerPasskeyBusy(true);
+    try {
+      const res = await signInWorkerWithPasskey(staffMark);
+      if (!res.ok) {
+        setStaffError(res.error || 'Gov Worker Passkey sign-in failed.');
+      }
+    } finally {
+      setWorkerPasskeyBusy(false);
+    }
+  };
+
+  const handleCzPasskeyForWorker = async () => {
+    setStaffError('');
+    setCzPasskeyChoices([]);
+    setCzPasskeyVerifiedLabel('');
+    setCzWorkerPasskeyBusy(true);
+    try {
+      const res = await signInWorkerWithCitizenPasskey(staffMark);
+      if (!res.ok) {
+        setStaffError(res.error || 'CZ Passkey sign-in for Gov Worker failed.');
+        return;
+      }
+      if (res.needsWorkerChoice && res.matchedWorkers && res.citizen) {
+        setCzPasskeyVerifiedLabel(`${res.citizen.username} (${res.citizen.docId})`);
+        setCzPasskeyChoices(res.matchedWorkers);
+      }
+    } finally {
+      setCzWorkerPasskeyBusy(false);
     }
   };
 
@@ -422,6 +484,49 @@ export function PortalEntry() {
 
       <main className="flex-1 flex flex-col items-center justify-center p-4 sm:p-6 pb-safe">
         <div className="w-full max-w-lg space-y-5">
+          {/* Active Co-Existing Session Banner (Never forces re-sign-in when switching!) */}
+          {(activeCitizen || operatorSession) && (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="min-w-0">
+                <p className="font-semibold text-emerald-950">Active Sessions Kept Alive</p>
+                <p className="text-[11px] text-emerald-800 truncate">
+                  {activeCitizen ? `CZ: ${activeCitizen.username} (${activeCitizen.docId})` : ''}
+                  {activeCitizen && operatorSession ? ' · ' : ''}
+                  {operatorSession ? `Work: ${operatorSession.officialMark}` : ''}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                {activeCitizen && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => switchWorkspace('cz', 'citizen')}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-blue-800 bg-white border border-blue-200 hover:bg-blue-50 rounded-md cursor-pointer"
+                    >
+                      Open CZ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchWorkspace('bank', 'citizen')}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-white border border-emerald-200 hover:bg-emerald-100 rounded-md cursor-pointer"
+                    >
+                      Open Bank
+                    </button>
+                  </>
+                )}
+                {operatorSession && (
+                  <button
+                    type="button"
+                    onClick={() => switchWorkspace('worker', 'gov')}
+                    className="px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md cursor-pointer"
+                  >
+                    Open Work
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Empty-world one-click starter seed (Owner only) */}
           {citizens.length === 0 && isRegistryOwner && (
             <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -586,6 +691,7 @@ export function PortalEntry() {
               type="button"
               onClick={() => {
                 setMode('citizen');
+                switchWorkspace('entry', 'citizen');
                 setCzError('');
               }}
               className={`flex items-center justify-center gap-2 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
@@ -607,6 +713,7 @@ export function PortalEntry() {
               type="button"
               onClick={() => {
                 setMode('gov');
+                switchWorkspace('entry', 'gov');
                 setStaffError('');
                 setAdminError('');
               }}
@@ -750,6 +857,85 @@ export function PortalEntry() {
           ) : (
             /* Government Tools Login Card */
             <div className="space-y-4">
+              {/* Linked Gov Worker Auto-Auth via Active CZ Session (PINless) */}
+              {activeCitizen && (
+                <div className="bg-blue-50/80 border border-blue-200 rounded-xl p-4 sm:p-5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-blue-950 flex items-center gap-1.5">
+                        <UserCheck className="w-4 h-4 text-blue-700" />
+                        <span>CZ-Linked Gov Workers · PINless Auto-Auth</span>
+                      </p>
+                      <p className="text-[11px] text-blue-800 mt-0.5">
+                        Signed in as <strong>{activeCitizen.username}</strong> ({activeCitizen.docId}). Your CZ session stays active when you open Work.
+                      </p>
+                    </div>
+                  </div>
+
+                  {linkedWorkersForActiveCitizen.length > 0 ? (
+                    <div className="space-y-2">
+                      {linkedWorkersForActiveCitizen.map((w) => (
+                        <div
+                          key={w.id}
+                          className="flex flex-wrap items-center justify-between gap-2 bg-white border border-blue-200 rounded-lg px-3 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">
+                              {w.name}{' '}
+                              <span className="font-mono text-[10px] text-slate-500">
+                                ({w.rank || 'Gov Worker'})
+                              </span>
+                            </p>
+                            <p className="text-[11px] font-mono text-blue-700 truncate">
+                              {w.officialMark} · {w.docId}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleLinkedWorkerAutoSignIn(w.id)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer shrink-0"
+                          >
+                            <Zap className="w-3 h-3" />
+                            <span>Sign In (No PIN)</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-blue-800 bg-white/70 border border-blue-200/70 rounded-lg px-3 py-2">
+                      No active Gov Worker accounts are linked to <span className="font-mono">{activeCitizen.docId}</span> yet. You can still sign in below with a Worker ID/PIN, Worker Passkey, or CZ Passkey.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* CZ Passkey Multi-Worker Picker */}
+              {czPasskeyChoices.length > 0 && (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-2.5">
+                  <p className="text-xs font-bold text-emerald-950">
+                    CZ Passkey Verified ({czPasskeyVerifiedLabel}) — Choose Gov Worker
+                  </p>
+                  <div className="space-y-1.5">
+                    {czPasskeyChoices.map((w) => (
+                      <button
+                        key={w.id}
+                        type="button"
+                        onClick={() => handleLinkedWorkerAutoSignIn(w.id)}
+                        className="w-full flex items-center justify-between gap-2 bg-white border border-emerald-200 hover:bg-emerald-100 rounded-lg px-3 py-2 text-left text-xs cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 truncate">{w.name}</p>
+                          <p className="text-[11px] font-mono text-emerald-800 truncate">
+                            {w.officialMark} · {w.rank || 'Gov Worker'}
+                          </p>
+                        </div>
+                        <ArrowRight className="w-4 h-4 text-emerald-700 shrink-0" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
                 <div className="flex items-center justify-between gap-4 mb-2">
                   <div className="flex items-center gap-2 text-xs font-mono text-slate-700">
@@ -761,7 +947,7 @@ export function PortalEntry() {
                   Access Government &amp; Agent Tools
                 </h1>
                 <p className="text-sm text-slate-600 mt-1.5 mb-4">
-                  Enter your Minecraft username or official worker/agent ID to open your assigned tools:
+                  Separate from your CZ/Bank login — both can stay signed in at the same time so you can switch freely.
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-5 text-[11px]">
                   <div className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2">
@@ -830,12 +1016,47 @@ export function PortalEntry() {
 
                   <button
                     type="submit"
-                    disabled={staffBusy}
+                    disabled={staffBusy || workerPasskeyBusy || czWorkerPasskeyBusy}
                     className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 transition-colors cursor-pointer"
                   >
                     <KeyRound className="w-4 h-4" />
                     <span>{staffBusy ? 'Verifying...' : 'Sign In to Assigned Tools'}</span>
                   </button>
+
+                  {passkeySupported && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-slate-400">
+                        <div className="flex-1 h-px bg-slate-200" />
+                        <span>or sign in with Passkey</span>
+                        <div className="flex-1 h-px bg-slate-200" />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={staffBusy || workerPasskeyBusy || czWorkerPasskeyBusy}
+                          onClick={() => void handleWorkerPasskeySignIn()}
+                          className="flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg disabled:opacity-60 transition-colors cursor-pointer"
+                        >
+                          <Fingerprint className="w-4 h-4 text-slate-700 shrink-0" />
+                          <span>{workerPasskeyBusy ? 'Waiting...' : 'Worker Passkey'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={staffBusy || workerPasskeyBusy || czWorkerPasskeyBusy}
+                          onClick={() => void handleCzPasskeyForWorker()}
+                          className="flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg disabled:opacity-60 transition-colors cursor-pointer"
+                        >
+                          <UserCheck className="w-4 h-4 text-blue-700 shrink-0" />
+                          <span>{czWorkerPasskeyBusy ? 'Verifying CZ...' : 'Linked CZ Passkey'}</span>
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-500 text-center">
+                        {anyWorkerPasskeyEnrolled || anyPasskeyEnrolled
+                          ? 'Use a Gov Worker Passkey, or verify with your CZ Passkey to unlock linked worker accounts.'
+                          : 'Sign in first to add a Gov Worker Passkey or CZ Passkey.'}
+                      </p>
+                    </div>
+                  )}
                 </form>
               </div>
 
@@ -961,7 +1182,9 @@ export function PortalEntry() {
                   <button
                     key={key}
                     type="button"
-                    onClick={() => navigateToAppMode(key)}
+                    onClick={() =>
+                      switchWorkspace(key, key === 'worker' ? 'gov' : 'citizen')
+                    }
                     className={`flex flex-col items-center gap-1.5 p-2.5 rounded-xl border text-center transition-colors cursor-pointer ${
                       active
                         ? 'bg-slate-900 text-white border-slate-900'

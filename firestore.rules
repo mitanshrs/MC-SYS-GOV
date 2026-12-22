@@ -440,7 +440,7 @@ service cloud.firestore {
 
     function isValidStaffRecord(data) {
       return data.keys().hasAll(['kind', 'docId', 'areaCode', 'code', 'name', 'officialMark', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['kind', 'docId', 'areaCode', 'code', 'name', 'officialMark', 'workerNumber', 'username', 'rank', 'buildingId', 'linkedCitizenDocId', 'roleId', 'assignedCheckpointCode', 'accessPin', 'pinHash', 'instantApproval', 'handlesIntercity', 'ownerCitizenDocId', 'commissionRate', 'commissionEarnedIon', 'commissionPaidIon', 'cashCollectedIon', 'cashRemittedIon', 'onlineSalesIon', 'settlementHistory', 'sellers', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['kind', 'docId', 'areaCode', 'code', 'name', 'officialMark', 'workerNumber', 'username', 'rank', 'buildingId', 'linkedCitizenDocId', 'roleId', 'assignedCheckpointCode', 'accessPin', 'pinHash', 'passkeys', 'instantApproval', 'handlesIntercity', 'ownerCitizenDocId', 'commissionRate', 'commissionEarnedIon', 'commissionPaidIon', 'cashCollectedIon', 'cashRemittedIon', 'onlineSalesIon', 'settlementHistory', 'sellers', 'active', 'createdAt', 'updatedAt'])
         && data.kind in ['building', 'worker', 'shop']
         && data.docId is string && data.docId.size() >= 2 && data.docId.size() <= 40
         && data.areaCode is string && data.areaCode.size() >= 1 && data.areaCode.size() <= 40
@@ -456,6 +456,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'assignedCheckpointCode', 40)
         && isValidOptionalString(data, 'accessPin', 32)
         && isValidOptionalString(data, 'pinHash', 160)
+        && isValidBoundedList(data, 'passkeys', 10)
         && isValidOptionalBool(data, 'instantApproval')
         && isValidOptionalBool(data, 'handlesIntercity')
         && isValidOptionalString(data, 'ownerCitizenDocId', 40)
@@ -1230,7 +1231,7 @@ service cloud.firestore {
           && incoming().kind == existing().kind
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['areaCode', 'code', 'name', 'officialMark', 'workerNumber', 'username', 'rank', 'buildingId', 'linkedCitizenDocId', 'roleId', 'assignedCheckpointCode', 'accessPin', 'pinHash', 'instantApproval', 'handlesIntercity', 'ownerCitizenDocId', 'commissionRate', 'commissionEarnedIon', 'commissionPaidIon', 'cashCollectedIon', 'cashRemittedIon', 'onlineSalesIon', 'settlementHistory', 'sellers', 'active', 'createdAt', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['areaCode', 'code', 'name', 'officialMark', 'workerNumber', 'username', 'rank', 'buildingId', 'linkedCitizenDocId', 'roleId', 'assignedCheckpointCode', 'accessPin', 'pinHash', 'passkeys', 'instantApproval', 'handlesIntercity', 'ownerCitizenDocId', 'commissionRate', 'commissionEarnedIon', 'commissionPaidIon', 'cashCollectedIon', 'cashRemittedIon', 'onlineSalesIon', 'settlementHistory', 'sellers', 'active', 'createdAt', 'updatedAt'])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(staffId) && (isRegistryMember(registryId) || isAdmin());
       }
