@@ -66,6 +66,7 @@ import {
   collectApartmentComplexNames,
   collectHousingSections,
   computeApartmentBlockHeight,
+  computeApartmentFloorBands,
   computeBlockDefHeight,
   computeBoxBlockCount,
   computeFlatVolumeBlocks,
@@ -568,7 +569,12 @@ export interface MapClaimSeed {
   flatWidth?: number;
   flatLength?: number;
   flatHeight?: number;
+  floor1StartY?: number;
   flatNumber?: string;
+  claimSource?: 'map' | 'coords';
+  linkedMapFeatureId?: string;
+  linkedMapFeatureDocId?: string;
+  linkedMapFeatureName?: string;
   ownershipType?: OwnershipKind;
   ownerBusinessDocId?: string;
   ownerBusinessName?: string;
@@ -719,6 +725,7 @@ export function WorldMapView({
   const [fFlatWidth, setFFlatWidth] = useState('');
   const [fFlatLength, setFFlatLength] = useState('');
   const [fFlatHeight, setFFlatHeight] = useState('4');
+  const [fFloor1StartY, setFFloor1StartY] = useState('');
   // Ownership classification (Private Person, Private Business, Government, People of the Apartment)
   const [fOwnershipType, setFOwnershipType] = useState<OwnershipKind>('private_person');
   const [fOwnerBusinessDocId, setFOwnerBusinessDocId] = useState('');
@@ -1198,6 +1205,7 @@ export function WorldMapView({
     setFFlatWidth('');
     setFFlatLength('');
     setFFlatHeight('4');
+    setFFloor1StartY('');
     setFOwnershipType(
       initialKind === 'store'
         ? 'private_business'
@@ -1283,6 +1291,7 @@ export function WorldMapView({
     setFFlatWidth(mf.flatWidth !== undefined ? String(mf.flatWidth) : '');
     setFFlatLength(mf.flatLength !== undefined ? String(mf.flatLength) : '');
     setFFlatHeight(mf.flatHeight !== undefined ? String(mf.flatHeight) : '4');
+    setFFloor1StartY(mf.floor1StartY !== undefined ? String(mf.floor1StartY) : '');
     setFOwnershipType(
       mf.ownershipType ||
         (mf.kind === 'store' || mf.merchantDocId
@@ -1449,7 +1458,14 @@ export function WorldMapView({
     setFAptBlocks((prev) =>
       prev.map((b) => {
         if (b.id !== id) return b;
-        const h = computeBlockDefHeight(b);
+        const h = computeBlockDefHeight({
+          floorCount: b.floorCount,
+          gfMode: b.gfMode,
+          flatHeight: b.flatHeight,
+          floorGapBlocks: b.floorGapBlocks,
+          minY: b.minY,
+          floor1StartY: b.floor1StartY,
+        });
         return { ...b, maxY: Math.round(b.minY) + Math.max(1, h) - 1 };
       })
     );
@@ -1664,12 +1680,23 @@ export function WorldMapView({
       const parsedFlatW = fFlatWidth.trim() ? Math.max(1, Math.floor(Number(fFlatWidth) || 0)) : undefined;
       const parsedFlatL = fFlatLength.trim() ? Math.max(1, Math.floor(Number(fFlatLength) || 0)) : undefined;
       const parsedFlatH = fFlatHeight.trim() ? Math.max(1, Math.floor(Number(fFlatHeight) || 0)) : undefined;
+      const parsedFloor1StartY =
+        fFloor1StartY.trim() !== '' && Number.isFinite(Number(fFloor1StartY))
+          ? Math.round(Number(fFloor1StartY))
+          : undefined;
       const hasAptBlockSpecs =
         (isPlotKind || resolvedKind === 'apartment') &&
         Boolean(fAptComplexName.trim() || fBlockName.trim() || parsedFloors);
       const calcBlockHeight =
         parsedFloors && parsedFlatH
-          ? computeApartmentBlockHeight(parsedFloors, parsedFlatH, parsedGap)
+          ? computeBlockDefHeight({
+              floorCount: parsedFloors,
+              gfMode: 'lobby',
+              flatHeight: parsedFlatH,
+              floorGapBlocks: parsedGap,
+              minY,
+              floor1StartY: parsedFloor1StartY,
+            })
           : undefined;
       const resolvedPlotCode = fPlotCode.trim()
         ? formatHousingPlotCode(fHousingPrefix || 'P', fPlotCode)
@@ -1739,6 +1766,9 @@ export function WorldMapView({
                 minZ: Math.min(bz1, bz2),
                 maxZ: Math.max(bz1, bz2),
                 floorCount: Math.max(0, Math.min(80, Math.floor(Number(b.floorCount) || 0))),
+                ...(b.floor1StartY !== undefined && Number.isFinite(Number(b.floor1StartY))
+                  ? { floor1StartY: Math.round(Number(b.floor1StartY)) }
+                  : {}),
                 gfMode: (['lobby', 'flat', 'commercial', 'parking', 'amenities'].includes(b.gfMode)
                   ? b.gfMode
                   : 'lobby') as GroundFloorMode,
@@ -1838,6 +1868,7 @@ export function WorldMapView({
         blockWidth: canEdit && hasAptBlockSpecs ? footprint.width : undefined,
         blockLength: canEdit && hasAptBlockSpecs ? footprint.length : undefined,
         blockHeight: canEdit && hasAptBlockSpecs && calcBlockHeight !== undefined ? calcBlockHeight : undefined,
+        floor1StartY: canEdit && hasAptBlockSpecs ? parsedFloor1StartY : undefined,
         isSingleBlock: canEdit && resolvedKind === 'apartment' ? fIsSingleBlock : undefined,
         apartmentBlocks: sanitizedAptBlocks,
         ownershipType: resolvedOwnershipType,
@@ -2856,6 +2887,18 @@ export function WorldMapView({
                               className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md"
                             />
                           </div>
+                          <div className="col-span-2 sm:col-span-2">
+                            <label className="block text-[10px] text-orange-800 font-semibold mb-0.5">
+                              F1 Start Y (Calibrate)
+                            </label>
+                            <input
+                              type="number"
+                              value={fFloor1StartY}
+                              onChange={(e) => setFFloor1StartY(e.target.value)}
+                              placeholder={`Auto (${Math.round(Math.min(Number(fMinY) || 64, Number(fMaxY) || 64))})`}
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-orange-300 rounded-md"
+                            />
+                          </div>
                         </div>
                       )}
                     </div>
@@ -3676,6 +3719,60 @@ export function WorldMapView({
                                 />
                               </div>
                             </div>
+
+                            {(() => {
+                              const autoF1Y =
+                                Math.round(Math.min(blk.minY, blk.maxY) || 64) +
+                                Math.max(1, Math.floor(Number(blk.flatHeight) || 4)) +
+                                Math.max(0, Math.floor(Number(blk.floorGapBlocks) || 0));
+                              const previewBands = computeApartmentFloorBands(
+                                Math.round(Math.min(blk.minY, blk.maxY) || 64),
+                                Math.min(3, blk.floorCount),
+                                blk.unitsPerFloor,
+                                blk.flatHeight,
+                                blk.floorGapBlocks,
+                                blk.floor1StartY !== undefined ? blk.floor1StartY : autoF1Y
+                              );
+                              return (
+                                <div className="bg-orange-50/70 border border-orange-200 rounded-md px-2 py-1.5 flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <label className="text-[10px] font-semibold text-orange-950 whitespace-nowrap">
+                                      F1 Start Y (Calibrate)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      value={blk.floor1StartY ?? ''}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        updateApartmentBlock(blk.id, {
+                                          floor1StartY:
+                                            raw.trim() === '' || !Number.isFinite(Number(raw))
+                                              ? undefined
+                                              : Math.round(Number(raw)),
+                                        });
+                                      }}
+                                      placeholder={`Auto (${autoF1Y})`}
+                                      className="w-24 px-2 py-0.5 text-[11px] font-mono bg-white border border-orange-300 rounded"
+                                    />
+                                    {blk.floor1StartY !== undefined && (
+                                      <button
+                                        type="button"
+                                        onClick={() => updateApartmentBlock(blk.id, { floor1StartY: undefined })}
+                                        className="text-[10px] text-orange-800 hover:underline cursor-pointer"
+                                      >
+                                        Reset
+                                      </button>
+                                    )}
+                                  </div>
+                                  <span className="text-[10px] font-mono text-orange-900">
+                                    {previewBands.length > 0
+                                      ? previewBands.map((b) => `F${b.floorNumber}: Y${b.minY}–${b.maxY}`).join(' · ')
+                                      : `GF base Y${Math.round(Math.min(blk.minY, blk.maxY) || 64)}`}
+                                    {blk.floorCount > previewBands.length ? ' …' : ''}
+                                  </span>
+                                </div>
+                              );
+                            })()}
 
                             {(() => {
                               const roomVol = computeFlatVolumeBlocks(blk.flatWidth, blk.flatLength, blk.flatHeight);
@@ -4737,6 +4834,7 @@ export function WorldMapView({
                                 apartmentComplexName: complexName,
                                 blockName: item.blockName,
                                 minY: Math.min(item.minY, item.maxY),
+                                floor1StartY: item.floor1StartY,
                                 floorCount: item.floorCount || 0,
                                 unitsPerFloor: item.unitsPerFloor || 0,
                                 floorGapBlocks: item.floorGapBlocks ?? 0,
@@ -4837,6 +4935,7 @@ export function WorldMapView({
                                         <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono text-slate-700">
                                           <span>
                                             {bW}×{bH}×{bL} blk · {blk.floorCount}F + GF ({blk.gfMode}) · Gap {blk.floorGapBlocks} · {blk.unitsPerFloor}/floor · Flat {blk.flatWidth}×{blk.flatLength}×{blk.flatHeight}
+                                            {blk.floor1StartY !== undefined ? ` · F1 Y${blk.floor1StartY}` : ''}
                                           </span>
                                           <span
                                             className={`font-sans text-[9px] font-semibold px-1.5 py-0.5 rounded border shrink-0 ${
@@ -4916,7 +5015,12 @@ export function WorldMapView({
                                                           flatWidth: u.flatWidth,
                                                           flatLength: u.flatLength,
                                                           flatHeight: u.flatHeight,
+                                                          floor1StartY: blk.floor1StartY,
                                                           flatNumber: u.flatNumber,
+                                                          claimSource: 'map',
+                                                          linkedMapFeatureId: item.id,
+                                                          linkedMapFeatureDocId: item.docId,
+                                                          linkedMapFeatureName: item.name,
                                                           ownershipType: item.ownershipType || 'private_person',
                                                           ownerBusinessDocId: item.ownerBusinessDocId,
                                                           ownerBusinessName: item.ownerBusinessName,
@@ -4973,6 +5077,7 @@ export function WorldMapView({
                                                 </p>
                                                 <p className="text-[10px] font-mono text-slate-600">
                                                   {bW}×{bH}×{bL} blk · {blk.floorCount}F + GF ({blk.gfMode}) · Gap {blk.floorGapBlocks} · {blk.unitsPerFloor}/floor · Flat {blk.flatWidth}×{blk.flatLength}×{blk.flatHeight}
+                                                  {blk.floor1StartY !== undefined ? ` · F1 Y${blk.floor1StartY}` : ''}
                                                 </p>
                                               </div>
                                             </div>
@@ -5056,7 +5161,12 @@ export function WorldMapView({
                                                               flatWidth: u.flatWidth,
                                                               flatLength: u.flatLength,
                                                               flatHeight: u.flatHeight,
+                                                              floor1StartY: blk.floor1StartY,
                                                               flatNumber: u.flatNumber,
+                                                              claimSource: 'map',
+                                                              linkedMapFeatureId: item.id,
+                                                              linkedMapFeatureDocId: item.docId,
+                                                              linkedMapFeatureName: item.name,
                                                               ownershipType: item.ownershipType || 'private_person',
                                                               ownerBusinessDocId: item.ownerBusinessDocId,
                                                               ownerBusinessName: item.ownerBusinessName,
@@ -5198,7 +5308,12 @@ export function WorldMapView({
                                                         flatWidth: u.flatWidth,
                                                         flatLength: u.flatLength,
                                                         flatHeight: u.flatHeight,
+                                                        floor1StartY: item.floor1StartY,
                                                         flatNumber: u.flatNumber,
+                                                        claimSource: 'map',
+                                                        linkedMapFeatureId: item.id,
+                                                        linkedMapFeatureDocId: item.docId,
+                                                        linkedMapFeatureName: item.name,
                                                         ownershipType: item.ownershipType || 'private_person',
                                                         ownerBusinessDocId: item.ownerBusinessDocId,
                                                         ownerBusinessName: item.ownerBusinessName,
@@ -5376,6 +5491,11 @@ export function WorldMapView({
                                 flatWidth: item.flatWidth,
                                 flatLength: item.flatLength,
                                 flatHeight: item.flatHeight,
+                                floor1StartY: item.floor1StartY,
+                                claimSource: 'map',
+                                linkedMapFeatureId: item.id,
+                                linkedMapFeatureDocId: item.docId,
+                                linkedMapFeatureName: item.name,
                                 ownershipType: item.ownershipType,
                                 ownerBusinessDocId: item.ownerBusinessDocId || item.merchantDocId,
                                 ownerBusinessName: item.ownerBusinessName,
@@ -5430,6 +5550,10 @@ export function WorldMapView({
                                   districtName: sec.districtName,
                                   sectionName: sec.name,
                                   roadName: sec.roadName,
+                                  claimSource: 'map',
+                                  linkedMapFeatureId: sec.id,
+                                  linkedMapFeatureDocId: sec.docId,
+                                  linkedMapFeatureName: sec.name,
                                 });
                               }}
                               className={`px-2 py-1.5 text-[11px] font-semibold border rounded cursor-pointer text-left ${btn.cls}`}

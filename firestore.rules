@@ -200,7 +200,8 @@ service cloud.firestore {
           'housingPrefix', 'plotCode', 'isPrivateHouse', 'isClaimed',
           'apartmentComplexName', 'blockName', 'floorCount', 'unitsPerFloor', 'floorGapBlocks',
           'flatWidth', 'flatLength', 'flatHeight', 'blockWidth', 'blockLength', 'blockHeight',
-          'publicLandOnly', 'flatNumber',
+          'publicLandOnly', 'flatNumber', 'floor1StartY',
+          'claimSource', 'linkedMapFeatureId', 'linkedMapFeatureDocId', 'linkedMapFeatureName',
           'ownershipType', 'ownerBusinessDocId', 'ownerBusinessName', 'ownerGroupLabel',
           'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon',
           'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
@@ -209,37 +210,6 @@ service cloud.firestore {
         && data.citizenDocId is string && data.citizenDocId.size() >= 3 && data.citizenDocId.size() <= 40
         && data.areaCode is string && data.areaCode.size() >= 1 && data.areaCode.size() <= 40
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
-        && (!('plotType' in data) || (data.plotType is string && data.plotType in ['general', 'house', 'apt_building', 'shop', 'bank', 'agent', 'office', 'commercial', 'port']))
-        && (!('addressCategory' in data) || (data.addressCategory is string && data.addressCategory in ['house', 'shop', 'bank', 'apartment', 'office', 'commercial', 'land']))
-        && isValidOptionalString(data, 'districtName', 80)
-        && isValidOptionalString(data, 'sectionName', 80)
-        && isValidOptionalString(data, 'roadName', 100)
-        && isValidOptionalString(data, 'streetAddress', 140)
-        && isValidOptionalString(data, 'stackLabel', 80)
-        && isValidOptionalString(data, 'buildingName', 100)
-        && isValidOptionalString(data, 'addressLine', 140)
-        && isValidOptionalString(data, 'pinCode', 24)
-        && isValidOptionalString(data, 'housingPrefix', 16)
-        && isValidOptionalString(data, 'plotCode', 32)
-        && isValidOptionalBool(data, 'isPrivateHouse')
-        && isValidOptionalBool(data, 'isClaimed')
-        && isValidOptionalString(data, 'apartmentComplexName', 100)
-        && isValidOptionalString(data, 'blockName', 40)
-        && isValidOptionalNonNegNumber(data, 'floorCount')
-        && isValidOptionalNonNegNumber(data, 'unitsPerFloor')
-        && isValidOptionalNonNegNumber(data, 'floorGapBlocks')
-        && isValidOptionalNonNegNumber(data, 'flatWidth')
-        && isValidOptionalNonNegNumber(data, 'flatLength')
-        && isValidOptionalNonNegNumber(data, 'flatHeight')
-        && isValidOptionalNonNegNumber(data, 'blockWidth')
-        && isValidOptionalNonNegNumber(data, 'blockLength')
-        && isValidOptionalNonNegNumber(data, 'blockHeight')
-        && isValidOptionalBool(data, 'publicLandOnly')
-        && isValidOptionalString(data, 'flatNumber', 40)
-        && isValidOptionalEnum(data, 'ownershipType', ['private_person', 'private_business', 'government', 'apartment_residents'])
-        && isValidOptionalString(data, 'ownerBusinessDocId', 40)
-        && isValidOptionalString(data, 'ownerBusinessName', 100)
-        && isValidOptionalString(data, 'ownerGroupLabel', 100)
         && data.minX is number && data.maxX is number
         && data.minY is number && data.maxY is number
         && data.minZ is number && data.maxZ is number
@@ -248,9 +218,25 @@ service cloud.firestore {
         && data.totalIon is number && data.totalIon >= 0
         && data.madeByMark is string && data.madeByMark.size() >= 1 && data.madeByMark.size() <= 80
         && data.approvedByMark is string && data.approvedByMark.size() >= 1 && data.approvedByMark.size() <= 80
-        && isValidApprovalStatus(data.approvalStatus)
+        && data.approvalStatus in ['Approved', 'Pending_Gov_Worker', 'Rejected']
         && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && (!('plotType' in data) || data.plotType in ['general', 'house', 'apt_building', 'shop', 'bank', 'agent', 'office', 'commercial', 'port'])
+        && (!('addressCategory' in data) || data.addressCategory in ['house', 'shop', 'bank', 'apartment', 'office', 'commercial', 'land'])
+        && (!('pinCode' in data) || (data.pinCode is string && data.pinCode.size() <= 24))
+        && (!('floor1StartY' in data) || data.floor1StartY is number)
+        && (!('claimSource' in data) || data.claimSource in ['map', 'coords'])
+        && (!('linkedMapFeatureId' in data) || (data.linkedMapFeatureId is string && data.linkedMapFeatureId.size() <= 80))
+        && (!('linkedMapFeatureDocId' in data) || (data.linkedMapFeatureDocId is string && data.linkedMapFeatureDocId.size() <= 40))
+        && (!('linkedMapFeatureName' in data) || (data.linkedMapFeatureName is string && data.linkedMapFeatureName.size() <= 120))
+        && (!('ownershipType' in data) || data.ownershipType in ['private_person', 'private_business', 'government', 'apartment_residents'])
+        && (!('ownerBusinessDocId' in data) || (data.ownerBusinessDocId is string && data.ownerBusinessDocId.size() <= 40))
+        && (!('ownerBusinessName' in data) || (data.ownerBusinessName is string && data.ownerBusinessName.size() <= 100))
+        && (!('ownerGroupLabel' in data) || (data.ownerGroupLabel is string && data.ownerGroupLabel.size() <= 100))
+        && (!('publicLandOnly' in data) || data.publicLandOnly is bool)
+        && (!('isPrivateHouse' in data) || data.isPrivateHouse is bool)
+        && (!('isClaimed' in data) || data.isClaimed is bool)
+        && (!('flatNumber' in data) || (data.flatNumber is string && data.flatNumber.size() <= 40));
     }
 
     function isValidMapFeature(data) {
@@ -263,7 +249,7 @@ service cloud.firestore {
           'roadAccessType', 'decoratedByComplex', 'publicAccessRequired',
           'apartmentComplexName', 'blockName', 'floorCount', 'unitsPerFloor', 'floorGapBlocks',
           'flatWidth', 'flatLength', 'flatHeight', 'blockWidth', 'blockLength', 'blockHeight',
-          'isSingleBlock', 'apartmentBlocks',
+          'floor1StartY', 'isSingleBlock', 'apartmentBlocks',
           'ownershipType', 'ownerBusinessDocId', 'ownerBusinessName', 'ownerGroupLabel',
           'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
           'points', 'notes', 'colorHint', 'madeByMark', 'approvedByMark',
@@ -291,6 +277,7 @@ service cloud.firestore {
         && (!('claimPriceIon' in data) || (data.claimPriceIon is number && data.claimPriceIon >= 0))
         && (!('priceMode' in data) || data.priceMode in ['per_block', 'total'])
         && (!('pricePerBlockIon' in data) || (data.pricePerBlockIon is number && data.pricePerBlockIon >= 0))
+        && (!('floor1StartY' in data) || data.floor1StartY is number)
         && (!('isSingleBlock' in data) || data.isSingleBlock is bool)
         && (!('apartmentBlocks' in data) || (data.apartmentBlocks is list && data.apartmentBlocks.size() <= 30))
         && (!('ownershipType' in data) || data.ownershipType in ['private_person', 'private_business', 'government', 'apartment_residents'])
@@ -1110,7 +1097,8 @@ service cloud.firestore {
             'housingPrefix', 'plotCode', 'isPrivateHouse', 'isClaimed',
             'apartmentComplexName', 'blockName', 'floorCount', 'unitsPerFloor', 'floorGapBlocks',
             'flatWidth', 'flatLength', 'flatHeight', 'blockWidth', 'blockLength', 'blockHeight',
-            'publicLandOnly', 'flatNumber',
+            'publicLandOnly', 'flatNumber', 'floor1StartY',
+            'claimSource', 'linkedMapFeatureId', 'linkedMapFeatureDocId', 'linkedMapFeatureName',
             'ownershipType', 'ownerBusinessDocId', 'ownerBusinessName', 'ownerGroupLabel',
             'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'defaultRateIon', 'blocks', 'totalIon',
             'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
@@ -1285,7 +1273,7 @@ service cloud.firestore {
             'roadAccessType', 'decoratedByComplex', 'publicAccessRequired',
             'apartmentComplexName', 'blockName', 'floorCount', 'unitsPerFloor', 'floorGapBlocks',
             'flatWidth', 'flatLength', 'flatHeight', 'blockWidth', 'blockLength', 'blockHeight',
-            'isSingleBlock', 'apartmentBlocks',
+            'floor1StartY', 'isSingleBlock', 'apartmentBlocks',
             'ownershipType', 'ownerBusinessDocId', 'ownerBusinessName', 'ownerGroupLabel',
             'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ',
             'points', 'notes', 'colorHint', 'approvedByMark', 'createdAt', 'updatedAt'

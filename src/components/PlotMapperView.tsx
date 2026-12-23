@@ -9,16 +9,18 @@ import {
 import { generateDocId, ionToEmr } from '../lib/currency';
 import {
   collectApartmentComplexNames,
-  computeApartmentBlockHeight,
   computeApartmentFloorBands,
+  computeBlockDefHeight,
   computeBoxBlockCount,
   computeFlatVolumeBlocks,
   computePlotFootprint,
   formatHousingPlotCode,
   generateApartmentBlockFlats,
+  generateFlatsFromBlockDef,
   getOwnershipDisplayLabel,
   OWNERSHIP_KIND_BADGE_CLASSES,
   OWNERSHIP_KIND_LABELS,
+  resolveBidirectionalPrice,
   resolvePlotOwnershipKind,
   roundIonPrice,
 } from '../lib/housingHelpers';
@@ -31,7 +33,17 @@ import {
   verifyFlexiblePlanInline,
 } from '../lib/flexiblePayment';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
-import { MapFeature, OwnershipKind, Plot, PlotAddressCategory, PlotBlock, PlotType, PriceCalcMode } from '../types/civic';
+import {
+  ApartmentBlockDef,
+  MapFeature,
+  MapFeatureKind,
+  OwnershipKind,
+  Plot,
+  PlotAddressCategory,
+  PlotBlock,
+  PlotType,
+  PriceCalcMode,
+} from '../types/civic';
 import { CascadingLocationFields, QuickAddSubParcelHint } from './CascadingLocationFields';
 import { CitizenCodeInput } from './CitizenCodeInput';
 import { FindBar } from './FindBar';
@@ -92,7 +104,12 @@ export interface PlotPrefillClaim {
   flatWidth?: number;
   flatLength?: number;
   flatHeight?: number;
+  floor1StartY?: number;
   flatNumber?: string;
+  claimSource?: 'map' | 'coords';
+  linkedMapFeatureId?: string;
+  linkedMapFeatureDocId?: string;
+  linkedMapFeatureName?: string;
   ownershipType?: OwnershipKind;
   ownerBusinessDocId?: string;
   ownerBusinessName?: string;
@@ -242,7 +259,13 @@ export function PlotMapperView({
   const [newFlatWidth, setNewFlatWidth] = useState('6');
   const [newFlatLength, setNewFlatLength] = useState('6');
   const [newFlatHeight, setNewFlatHeight] = useState('4');
+  const [newFloor1StartY, setNewFloor1StartY] = useState('');
   const [newFlatNumber, setNewFlatNumber] = useState('');
+  // Claim source enforcement: must claim from existing map entry OR coords + explicit rate (auto-linked to map)
+  const [claimSource, setClaimSource] = useState<'map' | 'coords'>('map');
+  const [selectedMapFeatureId, setSelectedMapFeatureId] = useState('');
+  const [selectedAptBlockId, setSelectedAptBlockId] = useState('');
+  const [mapFeatureSearch, setMapFeatureSearch] = useState('');
   // Ownership classification (Private Person, Private Business, Government, People of the Apartment)
   const [newOwnershipType, setNewOwnershipType] = useState<OwnershipKind>('private_person');
   const [newOwnerBusinessDocId, setNewOwnerBusinessDocId] = useState('');
@@ -258,6 +281,7 @@ export function PlotMapperView({
   const [minZ, setMinZ] = useState(20);
   const [maxZ, setMaxZ] = useState(22);
   const [defaultRateIon, setDefaultRateIon] = useState(25);
+  const [rateInput, setRateInput] = useState('25');
   const [priceMode, setPriceMode] = useState<PriceCalcMode>('per_block');
   const [totalPriceInput, setTotalPriceInput] = useState(String(25 * 27));
   const [plotSelection, setPlotSelection] = useState<FlexibleChargeSelection>({
@@ -271,6 +295,206 @@ export function PlotMapperView({
     () => collectApartmentComplexNames(mapFeatures, plots),
     [mapFeatures, plots]
   );
+
+  const claimableMapFeatures = useMemo(() => {
+    const excluded: Set<MapFeatureKind> = new Set([
+      'road',
+      'highway',
+      'border',
+      'city_boundary',
+      'checkpoint',
+      'district',
+      'address',
+      'non_render',
+      'under_render',
+    ]);
+    const q = mapFeatureSearch.trim().toLowerCase();
+    return mapFeatures
+      .filter((mf) => !excluded.has(mf.kind))
+      .filter((mf) => {
+        if (!q) return true;
+        return [
+          mf.docId,
+          mf.name,
+          mf.kind,
+          mf.plotCode || '',
+          mf.areaCode || '',
+          mf.apartmentComplexName || '',
+          mf.sectionName || '',
+          mf.districtName || '',
+          mf.roadName || '',
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(q);
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [mapFeatures, mapFeatureSearch]);
+
+  const selectedMapFeature = useMemo(
+    () => mapFeatures.find((mf) => mf.id === selectedMapFeatureId) || null,
+    [mapFeatures, selectedMapFeatureId]
+  );
+
+  const applyMapFeatureToClaim = (
+    mf: MapFeature,
+    options?: {
+      aptBlock?: ApartmentBlockDef;
+      flat?: { flatNumber: string; floorNumber: number; minY: number; maxY: number; flatWidth: number; flatLength: number; flatHeight: number };
+    }
+  ) => {
+    setClaimSource('map');
+    setSelectedMapFeatureId(mf.id);
+    const blk = options?.aptBlock;
+    const flat = options?.flat;
+    const inferredPlotType: PlotType =
+      mf.kind === 'ready_house_plot' || mf.isPrivateHouse
+        ? 'house'
+        : mf.kind === 'ready_apt_building_plot' || mf.kind === 'apartment' || mf.apartmentComplexName
+        ? 'apt_building'
+        : mf.kind === 'ready_office_plot' || mf.kind === 'office_building'
+        ? 'office'
+        : mf.kind === 'bank'
+        ? 'bank'
+        : mf.kind === 'store'
+        ? 'shop'
+        : mf.kind === 'agent_shop'
+        ? 'agent'
+        : mf.kind === 'ready_commercial_plot'
+        ? 'commercial'
+        : mf.kind === 'claimable_port'
+        ? 'port'
+        : 'general';
+    setNewPlotType(inferredPlotType);
+    const complexName = mf.apartmentComplexName || (mf.kind === 'apartment' ? mf.name : '');
+    if (flat) {
+      const blkPrefix = !mf.isSingleBlock && blk?.blockCode ? ` Block ${blk.blockCode}` : '';
+      setNewName(`${complexName || mf.name}${blkPrefix} Flat ${flat.flatNumber}`.trim());
+    } else if (blk) {
+      const blkPrefix = !mf.isSingleBlock && blk.blockCode ? ` Block ${blk.blockCode}` : '';
+      setNewName(`${complexName || mf.name}${blkPrefix}`.trim());
+    } else {
+      setNewName(mf.plotCode ? `${mf.plotCode} — ${mf.name}` : mf.name);
+    }
+    if (mf.areaCode) setNewAreaCode(mf.areaCode);
+    const hasAddr = Boolean(
+      mf.districtName || mf.sectionName || mf.roadName || mf.streetAddress || mf.buildingOrComplex || mf.floorOrUnit
+    );
+    setIncludeFullAddress(hasAddr);
+    setNewAddressCategory(
+      inferredPlotType === 'shop' || inferredPlotType === 'agent'
+        ? 'shop'
+        : inferredPlotType === 'bank'
+        ? 'bank'
+        : inferredPlotType === 'office'
+        ? 'office'
+        : inferredPlotType === 'commercial'
+        ? 'commercial'
+        : inferredPlotType === 'apt_building'
+        ? 'apartment'
+        : inferredPlotType === 'house'
+        ? 'house'
+        : 'land'
+    );
+    setNewDistrictName(mf.districtName || '');
+    setNewSectionName(mf.sectionName || '');
+    setNewRoadName(mf.roadName || '');
+    setNewAddressLine(mf.streetAddress || '');
+    setNewBuildingName(complexName || mf.buildingOrComplex || '');
+    setNewStackLabel(
+      flat
+        ? `${flat.floorNumber === 0 ? 'GF' : `Floor ${flat.floorNumber}`} · Flat ${flat.flatNumber}`
+        : mf.floorOrUnit || ''
+    );
+    setNewHousingPrefix(mf.housingPrefix || 'P');
+    setNewPlotCode(mf.plotCode || '');
+    setNewIsPrivateHouse(mf.isPrivateHouse !== undefined ? mf.isPrivateHouse : inferredPlotType === 'house');
+    setNewAptComplexName(complexName);
+    setNewCustomComplex(false);
+    setNewBlockName(blk ? (!mf.isSingleBlock ? blk.blockCode : '') : mf.blockName || '');
+    setNewFlatNumber(flat ? flat.flatNumber : '');
+    if (blk) {
+      setSelectedAptBlockId(blk.id);
+      setNewFloorCount(String(blk.floorCount));
+      setNewUnitsPerFloor(String(blk.unitsPerFloor));
+      setNewFloorGapBlocks(String(blk.floorGapBlocks));
+      setNewFlatWidth(String(flat ? flat.flatWidth : blk.flatWidth));
+      setNewFlatLength(String(flat ? flat.flatLength : blk.flatLength));
+      setNewFlatHeight(String(flat ? flat.flatHeight : blk.flatHeight));
+      setNewFloor1StartY(blk.floor1StartY !== undefined ? String(blk.floor1StartY) : '');
+    } else {
+      setSelectedAptBlockId('');
+      if (mf.floorCount !== undefined) setNewFloorCount(String(mf.floorCount));
+      if (mf.unitsPerFloor !== undefined) setNewUnitsPerFloor(String(mf.unitsPerFloor));
+      if (mf.floorGapBlocks !== undefined) setNewFloorGapBlocks(String(mf.floorGapBlocks));
+      if (mf.flatWidth !== undefined) setNewFlatWidth(String(mf.flatWidth));
+      if (mf.flatLength !== undefined) setNewFlatLength(String(mf.flatLength));
+      if (mf.flatHeight !== undefined) setNewFlatHeight(String(mf.flatHeight));
+      setNewFloor1StartY(mf.floor1StartY !== undefined ? String(mf.floor1StartY) : '');
+    }
+    setNewOwnershipType(
+      mf.ownershipType ||
+        (inferredPlotType === 'shop' ? 'private_business' : 'private_person')
+    );
+    setNewOwnerBusinessDocId(mf.ownerBusinessDocId || mf.merchantDocId || '');
+    setNewOwnerGroupLabel(mf.ownerGroupLabel || '');
+
+    const x1 = blk ? blk.minX : Math.min(mf.minX, mf.maxX);
+    const x2 = flat && blk ? Math.min(blk.maxX, blk.minX + flat.flatWidth - 1) : blk ? blk.maxX : Math.max(mf.minX, mf.maxX);
+    const y1 = flat ? flat.minY : blk ? blk.minY : Math.min(mf.minY, mf.maxY);
+    const y2 = flat ? flat.maxY : blk ? blk.maxY : Math.max(mf.minY, mf.maxY);
+    const z1 = blk ? blk.minZ : Math.min(mf.minZ, mf.maxZ);
+    const z2 = flat && blk ? Math.min(blk.maxZ, blk.minZ + flat.flatLength - 1) : blk ? blk.maxZ : Math.max(mf.minZ, mf.maxZ);
+    setMinX(x1);
+    setMaxX(x2);
+    setMinYLevel(y1);
+    setMaxYLevel(y2);
+    setMinZ(z1);
+    setMaxZ(z2);
+
+    const boxBlocks = computeBoxBlockCount(x1, x2, y1, y2, z1, z2);
+    if (blk && (blk.flatPricePerBlockIon !== undefined || blk.flatTotalPriceIon !== undefined)) {
+      const rp = resolveBidirectionalPrice({
+        mode: blk.priceMode || (blk.flatPricePerBlockIon !== undefined ? 'per_block' : 'total'),
+        perBlock: blk.flatPricePerBlockIon,
+        total: blk.flatTotalPriceIon,
+        blockCount: flat ? computeFlatVolumeBlocks(flat.flatWidth, flat.flatLength, flat.flatHeight) : boxBlocks,
+      });
+      const pm = blk.priceMode || (blk.flatPricePerBlockIon !== undefined ? 'per_block' : 'total');
+      setPriceMode(pm);
+      if (pm === 'total' && rp.total !== undefined) {
+        setTotalPriceInput(String(rp.total));
+        const r = roundIonPrice(rp.total / boxBlocks);
+        setDefaultRateIon(r);
+        setRateInput(String(r));
+      } else if (rp.perBlock !== undefined) {
+        setDefaultRateIon(rp.perBlock);
+        setRateInput(String(rp.perBlock));
+        setTotalPriceInput(String(roundIonPrice(rp.perBlock * boxBlocks)));
+      }
+    } else if (mf.claimPriceIon !== undefined || mf.pricePerBlockIon !== undefined) {
+      const mfBlocks = computeBoxBlockCount(mf.minX, mf.maxX, mf.minY, mf.maxY, mf.minZ, mf.maxZ);
+      const pm = mf.priceMode || (mf.pricePerBlockIon !== undefined ? 'per_block' : 'total');
+      const rp = resolveBidirectionalPrice({
+        mode: pm,
+        perBlock: mf.pricePerBlockIon,
+        total: mf.claimPriceIon,
+        blockCount: mfBlocks,
+      });
+      if (pm === 'total' && rp.total !== undefined) {
+        setPriceMode('total');
+        setTotalPriceInput(String(rp.total));
+        const r = roundIonPrice(rp.total / boxBlocks);
+        setDefaultRateIon(r);
+        setRateInput(String(r));
+      } else if (rp.perBlock !== undefined) {
+        setPriceMode('per_block');
+        setDefaultRateIon(rp.perBlock);
+        setRateInput(String(rp.perBlock));
+        setTotalPriceInput(String(roundIonPrice(rp.perBlock * boxBlocks)));
+      }
+    }
+  };
 
   // Add single custom block to selected plot
   const [singleX, setSingleX] = useState(0);
@@ -333,7 +557,11 @@ export function PlotMapperView({
     if (prefillClaim.flatWidth !== undefined) setNewFlatWidth(String(prefillClaim.flatWidth));
     if (prefillClaim.flatLength !== undefined) setNewFlatLength(String(prefillClaim.flatLength));
     if (prefillClaim.flatHeight !== undefined) setNewFlatHeight(String(prefillClaim.flatHeight));
+    setNewFloor1StartY(prefillClaim.floor1StartY !== undefined ? String(prefillClaim.floor1StartY) : '');
     setNewFlatNumber(prefillClaim.flatNumber || '');
+    setClaimSource(prefillClaim.claimSource || (prefillClaim.linkedMapFeatureId ? 'map' : 'coords'));
+    setSelectedMapFeatureId(prefillClaim.linkedMapFeatureId || '');
+    setSelectedAptBlockId('');
     setNewOwnershipType(
       prefillClaim.ownershipType ||
         (pt === 'shop'
@@ -361,21 +589,27 @@ export function PlotMapperView({
     );
     if (prefillClaim.priceMode === 'total' && prefillClaim.totalPriceIon !== undefined) {
       const clampedTotal = Math.max(0, roundIonPrice(prefillClaim.totalPriceIon));
+      const r = roundIonPrice(clampedTotal / seedBlocks);
       setPriceMode('total');
       setTotalPriceInput(String(clampedTotal));
-      setDefaultRateIon(roundIonPrice(clampedTotal / seedBlocks));
+      setDefaultRateIon(r);
+      setRateInput(String(r));
     } else if (prefillClaim.defaultRateIon !== undefined) {
       const clampedRate = Math.max(0, roundIonPrice(prefillClaim.defaultRateIon));
       setPriceMode('per_block');
       setDefaultRateIon(clampedRate);
+      setRateInput(String(clampedRate));
       setTotalPriceInput(String(roundIonPrice(clampedRate * seedBlocks)));
     } else if (prefillClaim.totalPriceIon !== undefined) {
       const clampedTotal = Math.max(0, roundIonPrice(prefillClaim.totalPriceIon));
+      const r = roundIonPrice(clampedTotal / seedBlocks);
       setPriceMode('total');
       setTotalPriceInput(String(clampedTotal));
-      setDefaultRateIon(roundIonPrice(clampedTotal / seedBlocks));
+      setDefaultRateIon(r);
+      setRateInput(String(r));
     } else {
       setPriceMode('per_block');
+      setRateInput(String(Math.max(0, defaultRateIon)));
       setTotalPriceInput(String(roundIonPrice(Math.max(0, defaultRateIon) * seedBlocks)));
     }
     setShowNew(true);
@@ -550,7 +784,11 @@ export function PlotMapperView({
     setMaxYLevel(nextMaxY);
     setMinZ(basePlot.minZ);
     setMaxZ(basePlot.maxZ);
+    setNewFloor1StartY(basePlot.floor1StartY !== undefined ? String(basePlot.floor1StartY) : '');
+    setClaimSource(basePlot.linkedMapFeatureId ? 'map' : 'coords');
+    setSelectedMapFeatureId(basePlot.linkedMapFeatureId || '');
     setDefaultRateIon(basePlot.defaultRateIon);
+    setRateInput(String(basePlot.defaultRateIon));
     const stackedBlocks = computeBoxBlockCount(
       basePlot.minX,
       basePlot.maxX,
@@ -623,10 +861,39 @@ export function PlotMapperView({
       return;
     }
 
+    const hasValidCoords = [minX, maxX, minYLevel, maxYLevel, minZ, maxZ].every((v) =>
+      Number.isFinite(Number(v))
+    );
+    if (!hasValidCoords) {
+      notify('Enter valid numeric X / Y / Z coordinates.', 'error');
+      return;
+    }
+
+    if (claimSource === 'map') {
+      if (!selectedMapFeatureId || !selectedMapFeature) {
+        notify(
+          'Select an existing Map Entry (apartment, plot, building, shop, etc.) or switch to Coords + Rate mode.',
+          'error'
+        );
+        return;
+      }
+    } else {
+      const hasExplicitRate =
+        priceMode === 'per_block'
+          ? rateInput.trim() !== '' && Number.isFinite(Number(rateInput)) && Number(rateInput) >= 0
+          : totalPriceInput.trim() !== '' &&
+            Number.isFinite(Number(totalPriceInput)) &&
+            Number(totalPriceInput) >= 0;
+      if (!hasExplicitRate) {
+        notify('Coords + Rate claims require an explicit Rate / Block or Total Price (ION).', 'error');
+        return;
+      }
+    }
+
     const submitRateIon =
       priceMode === 'total'
         ? roundIonPrice(Math.max(0, Number(totalPriceInput) || 0) / Math.max(1, count))
-        : roundIonPrice(Math.max(0, Number(defaultRateIon) || 0));
+        : roundIonPrice(Math.max(0, Number(rateInput || defaultRateIon) || 0));
     const blocks: PlotBlock[] = [];
     for (let x = x1; x <= x2; x++) {
       for (let y = y1; y <= y2; y++) {
@@ -721,12 +988,157 @@ export function PlotMapperView({
       const parsedFlatW = isAptPlot ? Math.max(1, Math.floor(Number(newFlatWidth) || 1)) : undefined;
       const parsedFlatL = isAptPlot ? Math.max(1, Math.floor(Number(newFlatLength) || 1)) : undefined;
       const parsedFlatH = isAptPlot ? Math.max(1, Math.floor(Number(newFlatHeight) || 1)) : undefined;
+      const parsedFloor1StartY =
+        newFloor1StartY.trim() !== '' && Number.isFinite(Number(newFloor1StartY))
+          ? Math.round(Number(newFloor1StartY))
+          : undefined;
       const calcBlockHeight =
         isAptPlot && parsedFloors && parsedFlatH
-          ? computeApartmentBlockHeight(parsedFloors, parsedFlatH, parsedGap ?? 0)
+          ? computeBlockDefHeight({
+              floorCount: parsedFloors,
+              gfMode: 'lobby',
+              flatHeight: parsedFlatH,
+              floorGapBlocks: parsedGap ?? 0,
+              minY: y1,
+              floor1StartY: parsedFloor1StartY,
+            })
           : undefined;
       const resolvedBuildingName =
         (isAptPlot ? newAptComplexName.trim() : '') || newBuildingName.trim();
+
+      // Resolve or auto-create linked MapFeature so every Plot deed is tied to a Map entry
+      let linkedMapId = claimSource === 'map' && selectedMapFeature ? selectedMapFeature.id : undefined;
+      let linkedMapDocId = claimSource === 'map' && selectedMapFeature ? selectedMapFeature.docId : undefined;
+      let linkedMapName = claimSource === 'map' && selectedMapFeature ? selectedMapFeature.name : undefined;
+
+      if (claimSource === 'coords') {
+        const matchedExisting = mapFeatures.find((mf) => {
+          if (formattedCode && mf.plotCode && mf.plotCode.toLowerCase() === formattedCode.toLowerCase()) {
+            return true;
+          }
+          const mx1 = Math.min(mf.minX, mf.maxX);
+          const mx2 = Math.max(mf.minX, mf.maxX);
+          const mz1 = Math.min(mf.minZ, mf.maxZ);
+          const mz2 = Math.max(mf.minZ, mf.maxZ);
+          return mx1 === x1 && mx2 === x2 && mz1 === z1 && mz2 === z2;
+        });
+
+        if (matchedExisting) {
+          linkedMapId = matchedExisting.id;
+          linkedMapDocId = matchedExisting.docId;
+          linkedMapName = matchedExisting.name;
+        } else {
+          const newMapId = `map_${Date.now()}`;
+          const newMapDocId = generateDocId('MAP', 'GEO');
+          const mappedKind: MapFeatureKind =
+            newPlotType === 'apt_building'
+              ? 'apartment'
+              : newPlotType === 'shop'
+              ? 'store'
+              : newPlotType === 'bank'
+              ? 'bank'
+              : newPlotType === 'agent'
+              ? 'agent_shop'
+              : newPlotType === 'office'
+              ? 'office_building'
+              : newPlotType === 'port'
+              ? 'claimable_port'
+              : newPlotType === 'commercial'
+              ? 'ready_commercial_plot'
+              : 'taken_plot';
+
+          await upsertDoc(
+            'mapFeatures',
+            newMapId,
+            {
+              docId: newMapDocId,
+              kind: mappedKind,
+              name: newName.trim().slice(0, 120),
+              areaCode: newAreaCode,
+              districtName: includeFullAddress ? (newDistrictName.trim().slice(0, 80) || undefined) : undefined,
+              sectionName: includeFullAddress ? (newSectionName.trim().slice(0, 80) || undefined) : undefined,
+              roadName: includeFullAddress ? (newRoadName.trim().slice(0, 100) || undefined) : undefined,
+              streetAddress: includeFullAddress ? cleanStreet : undefined,
+              buildingOrComplex: resolvedBuildingName ? resolvedBuildingName.slice(0, 100) : undefined,
+              floorOrUnit: includeFullAddress ? (newStackLabel.trim().slice(0, 60) || undefined) : undefined,
+              pinCode: autoPlotPin,
+              status: 'Claimed',
+              ownerCitizenDocId: targetCzId.slice(0, 40),
+              claimPriceIon: totalIon,
+              priceMode,
+              pricePerBlockIon: submitRateIon,
+              housingPrefix: (isHousePlot || formattedCode) ? (newHousingPrefix.trim().toUpperCase().slice(0, 16) || undefined) : undefined,
+              plotCode: formattedCode,
+              isPrivateHouse: isHousePlot ? newIsPrivateHouse : isAptPlot ? false : undefined,
+              isClaimed: true,
+              apartmentComplexName: isAptPlot ? (newAptComplexName.trim().slice(0, 100) || undefined) : undefined,
+              blockName: isAptPlot ? (newBlockName.trim().slice(0, 40) || undefined) : undefined,
+              floorCount: parsedFloors,
+              unitsPerFloor: parsedUnits,
+              floorGapBlocks: parsedGap,
+              flatWidth: parsedFlatW,
+              flatLength: parsedFlatL,
+              flatHeight: parsedFlatH,
+              blockWidth: isAptPlot ? footprint.width : undefined,
+              blockLength: isAptPlot ? footprint.length : undefined,
+              blockHeight: calcBlockHeight,
+              floor1StartY: isAptPlot ? parsedFloor1StartY : undefined,
+              ownershipType: effectiveOwnershipType,
+              ownerBusinessDocId:
+                effectiveOwnershipType === 'private_business' && selectedBusiness
+                  ? selectedBusiness.docId.slice(0, 40)
+                  : undefined,
+              ownerBusinessName:
+                effectiveOwnershipType === 'private_business' && selectedBusiness
+                  ? (selectedBusiness.businessName || selectedBusiness.docId).slice(0, 100)
+                  : undefined,
+              ownerGroupLabel:
+                effectiveOwnershipType === 'government'
+                  ? (newOwnerGroupLabel.trim() || 'Federal Government').slice(0, 100)
+                  : effectiveOwnershipType === 'apartment_residents'
+                  ? (
+                      newOwnerGroupLabel.trim() ||
+                      (newAptComplexName.trim()
+                        ? `People of ${newAptComplexName.trim()}`
+                        : 'People of the Apartment')
+                    ).slice(0, 100)
+                  : undefined,
+              minX: x1,
+              maxX: x2,
+              minY: y1,
+              maxY: y2,
+              minZ: z1,
+              maxZ: z2,
+              madeByMark,
+              approvedByMark,
+            },
+            true
+          );
+          linkedMapId = newMapId;
+          linkedMapDocId = newMapDocId;
+          linkedMapName = newName.trim().slice(0, 120);
+        }
+      } else if (selectedMapFeature) {
+        // When claiming a single-unit ready plot or port from the map, mark that MapFeature as claimed.
+        // Never overwrite an apartment complex's ownerCitizenDocId when claiming a single flat inside it.
+        const isSingleUnitMapPlot =
+          selectedMapFeature.kind.startsWith('ready_') ||
+          selectedMapFeature.kind === 'claimable_port' ||
+          selectedMapFeature.kind === 'no_info';
+        const isClaimingSingleFlat = Boolean(newFlatNumber.trim()) && selectedMapFeature.kind === 'apartment';
+        if (isSingleUnitMapPlot && !isClaimingSingleFlat) {
+          await upsertDoc(
+            'mapFeatures',
+            selectedMapFeature.id,
+            {
+              isClaimed: true,
+              status: 'Claimed',
+              ownerCitizenDocId: targetCzId.slice(0, 40),
+            },
+            false
+          );
+        }
+      }
 
       await upsertDoc(
         'plots',
@@ -763,6 +1175,11 @@ export function PlotMapperView({
           blockHeight: calcBlockHeight,
           publicLandOnly: isAptPlot ? true : undefined,
           flatNumber: isAptPlot ? (newFlatNumber.trim().slice(0, 40) || undefined) : undefined,
+          floor1StartY: isAptPlot ? parsedFloor1StartY : undefined,
+          claimSource,
+          linkedMapFeatureId: linkedMapId,
+          linkedMapFeatureDocId: linkedMapDocId,
+          linkedMapFeatureName: linkedMapName ? linkedMapName.slice(0, 120) : undefined,
           ownershipType: effectiveOwnershipType,
           ownerBusinessDocId:
             effectiveOwnershipType === 'private_business' && selectedBusiness
@@ -869,6 +1286,10 @@ export function PlotMapperView({
       setNewAptComplexName('');
       setNewBlockName('');
       setNewFlatNumber('');
+      setNewFloor1StartY('');
+      setSelectedMapFeatureId('');
+      setSelectedAptBlockId('');
+      setMapFeatureSearch('');
       setNewOwnerBusinessDocId('');
       setNewOwnerGroupLabel('');
       notify(
@@ -994,8 +1415,175 @@ export function PlotMapperView({
               New Plot Deed (PL) — 3D Region &amp; Stacked Multi-Level Ownership
             </h3>
             <span className="text-[11px] font-mono text-slate-500">
-              Supports multi-story volumes &amp; stacked owners on shared X–Z footprints
+              Must claim from a Map Entry or Coords + Rate (auto-linked to Map)
             </span>
+          </div>
+
+          {/* Claim Source Requirement Toggle */}
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-slate-900">
+                Claim Source <span className="text-red-600">*</span>
+              </span>
+              <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setClaimSource('map')}
+                  className={`px-3 py-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                    claimSource === 'map'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  From Map Entry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClaimSource('coords');
+                    setSelectedMapFeatureId('');
+                    setSelectedAptBlockId('');
+                  }}
+                  className={`px-3 py-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                    claimSource === 'coords'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Coords + Rate (Auto-Link Map)
+                </button>
+              </div>
+            </div>
+
+            {claimSource === 'map' ? (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={mapFeatureSearch}
+                    onChange={(e) => setMapFeatureSearch(e.target.value)}
+                    placeholder="Search map plots, apartments, shops..."
+                    className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                  />
+                  <select
+                    value={selectedMapFeatureId}
+                    onChange={(e) => {
+                      const mf = mapFeatures.find((m) => m.id === e.target.value);
+                      if (!mf) {
+                        setSelectedMapFeatureId('');
+                        setSelectedAptBlockId('');
+                        return;
+                      }
+                      const firstBlk = mf.apartmentBlocks?.[0];
+                      applyMapFeatureToClaim(mf, firstBlk ? { aptBlock: firstBlk } : undefined);
+                    }}
+                    className="sm:col-span-2 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value="">— Select Existing Map Entry ({claimableMapFeatures.length}) —</option>
+                    {claimableMapFeatures.map((mf) => (
+                      <option key={mf.id} value={mf.id}>
+                        {mf.plotCode ? `${mf.plotCode} · ` : ''}
+                        {mf.name} [{mf.kind}] ({mf.docId})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedMapFeature ? (
+                  <div className="bg-white border border-blue-200 rounded-md p-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-blue-950">
+                        Linked: {selectedMapFeature.name}{' '}
+                        <span className="font-mono text-blue-700">({selectedMapFeature.docId})</span>
+                      </span>
+                      <span className="font-mono text-slate-600">
+                        ({selectedMapFeature.minX},{selectedMapFeature.minY},{selectedMapFeature.minZ}) → (
+                        {selectedMapFeature.maxX},{selectedMapFeature.maxY},{selectedMapFeature.maxZ})
+                      </span>
+                    </div>
+
+                    {selectedMapFeature.kind === 'apartment' &&
+                      selectedMapFeature.apartmentBlocks &&
+                      selectedMapFeature.apartmentBlocks.length > 0 && (() => {
+                        const blocks = selectedMapFeature.isSingleBlock
+                          ? selectedMapFeature.apartmentBlocks.slice(0, 1)
+                          : selectedMapFeature.apartmentBlocks;
+                        const activeBlk =
+                          blocks.find((b) => b.id === selectedAptBlockId) || blocks[0];
+                        const units = activeBlk
+                          ? generateFlatsFromBlockDef(
+                              selectedMapFeature.apartmentComplexName || selectedMapFeature.name,
+                              activeBlk,
+                              plots,
+                              Boolean(selectedMapFeature.isSingleBlock)
+                            )
+                          : [];
+                        return (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-blue-100">
+                            {!selectedMapFeature.isSingleBlock && (
+                              <div>
+                                <label className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                                  Apartment Block
+                                </label>
+                                <select
+                                  value={activeBlk?.id || ''}
+                                  onChange={(e) => {
+                                    const blk = blocks.find((b) => b.id === e.target.value);
+                                    if (blk) applyMapFeatureToClaim(selectedMapFeature, { aptBlock: blk });
+                                  }}
+                                  className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                                >
+                                  {blocks.map((blk) => (
+                                    <option key={blk.id} value={blk.id}>
+                                      Block {blk.blockCode}
+                                      {blk.blockName ? ` — ${blk.blockName}` : ''}
+                                      {blk.floor1StartY !== undefined ? ` (F1 Y${blk.floor1StartY})` : ''}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+                            <div className={selectedMapFeature.isSingleBlock ? 'sm:col-span-2' : ''}>
+                              <label className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                                Pick Flat / Room (optional — leave blank for whole block)
+                              </label>
+                              <select
+                                value={newFlatNumber}
+                                onChange={(e) => {
+                                  const fn = e.target.value;
+                                  if (!fn || !activeBlk) {
+                                    if (activeBlk) applyMapFeatureToClaim(selectedMapFeature, { aptBlock: activeBlk });
+                                    return;
+                                  }
+                                  const u = units.find((item) => item.flatNumber === fn);
+                                  if (u) applyMapFeatureToClaim(selectedMapFeature, { aptBlock: activeBlk, flat: u });
+                                }}
+                                className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                              >
+                                <option value="">— Whole Block / Complex —</option>
+                                {units.map((u) => (
+                                  <option key={u.flatNumber} value={u.flatNumber} disabled={Boolean(u.ownedPlot)}>
+                                    Flat {u.flatNumber} ({u.floorNumber === 0 ? 'GF' : `F${u.floorNumber}`} · Y[{u.minY}..{u.maxY}])
+                                    {u.ownedPlot ? ' — OWNED' : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
+                    Choose a map entry above, or click &ldquo;Buy / Claim&rdquo; directly from the World Map.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="text-[11px] text-blue-900 bg-blue-50 border border-blue-200 rounded px-2.5 py-1.5">
+                Enter explicit <strong>X / Y / Z coordinates</strong> and <strong>Rate / Block or Total Price (ION)</strong> below. Saving will automatically link this deed to a matching map entry or create a new linked Map Entry.
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -1118,9 +1706,20 @@ export function PlotMapperView({
             const fw = Math.max(1, Math.floor(Number(newFlatWidth) || 1));
             const fL = Math.max(1, Math.floor(Number(newFlatLength) || 1));
             const fh = Math.max(1, Math.floor(Number(newFlatHeight) || 1));
-            const totalH = computeApartmentBlockHeight(fl, fh, gap);
             const baseMinY = Math.min(minYLevel, maxYLevel);
-            const bands = computeApartmentFloorBands(baseMinY, Math.min(fl, 12), upf, fh, gap);
+            const parsedF1Y =
+              newFloor1StartY.trim() !== '' && Number.isFinite(Number(newFloor1StartY))
+                ? Math.round(Number(newFloor1StartY))
+                : undefined;
+            const totalH = computeBlockDefHeight({
+              floorCount: fl,
+              gfMode: 'lobby',
+              flatHeight: fh,
+              floorGapBlocks: gap,
+              minY: baseMinY,
+              floor1StartY: parsedF1Y,
+            });
+            const bands = computeApartmentFloorBands(baseMinY, Math.min(fl, 12), upf, fh, gap, parsedF1Y);
             return (
               <div className="border border-orange-200 rounded-lg p-3.5 bg-orange-50/60 space-y-3 text-xs">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1251,6 +1850,33 @@ export function PlotMapperView({
                     <label className="block text-[10px] font-medium text-slate-600 mb-0.5">Flat Height</label>
                     <input type="number" min={1} value={newFlatHeight} onChange={(e) => setNewFlatHeight(e.target.value)} className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg" />
                   </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-orange-200 rounded-lg px-2.5 py-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="text-[11px] font-semibold text-orange-950">
+                      F1 Start Y (Calibrate)
+                    </label>
+                    <input
+                      type="number"
+                      value={newFloor1StartY}
+                      onChange={(e) => setNewFloor1StartY(e.target.value)}
+                      placeholder={`Auto (${Math.min(minYLevel, maxYLevel)})`}
+                      className="w-28 px-2 py-1 text-xs font-mono bg-white border border-orange-300 rounded-md"
+                    />
+                    {newFloor1StartY.trim() !== '' && (
+                      <button
+                        type="button"
+                        onClick={() => setNewFloor1StartY('')}
+                        className="text-[11px] text-orange-800 hover:underline cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  <span className="text-[10px] text-slate-600">
+                    Sets Floor 1&rsquo;s starting Y level so F1, F2, F3&hellip; calibrate to your build.
+                  </span>
                 </div>
 
                 <div className="bg-white border border-orange-200 rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
@@ -1510,9 +2136,10 @@ export function PlotMapperView({
                       const nextRate =
                         priceMode === 'total'
                           ? roundIonPrice(Math.max(0, Number(totalPriceInput) || 0) / Math.max(1, estBlockCount))
-                          : roundIonPrice(Math.max(0, Number(defaultRateIon) || 0));
+                          : roundIonPrice(Math.max(0, Number(rateInput || defaultRateIon) || 0));
                       setPriceMode('per_block');
                       setDefaultRateIon(nextRate);
+                      setRateInput(String(nextRate));
                       setTotalPriceInput(String(roundIonPrice(nextRate * Math.max(1, estBlockCount))));
                     }}
                     className={`px-2 py-0.5 text-[10px] font-medium cursor-pointer transition-colors ${
@@ -1528,11 +2155,13 @@ export function PlotMapperView({
                     onClick={() => {
                       const nextTotal =
                         priceMode === 'per_block'
-                          ? roundIonPrice(Math.max(0, Number(defaultRateIon) || 0) * Math.max(1, estBlockCount))
+                          ? roundIonPrice(Math.max(0, Number(rateInput || defaultRateIon) || 0) * Math.max(1, estBlockCount))
                           : roundIonPrice(Math.max(0, Number(totalPriceInput) || 0));
                       setPriceMode('total');
                       setTotalPriceInput(String(nextTotal));
-                      setDefaultRateIon(roundIonPrice(nextTotal / Math.max(1, estBlockCount)));
+                      const nextRate = roundIonPrice(nextTotal / Math.max(1, estBlockCount));
+                      setDefaultRateIon(nextRate);
+                      setRateInput(String(nextRate));
                     }}
                     className={`px-2 py-0.5 text-[10px] font-medium cursor-pointer transition-colors ${
                       priceMode === 'total'
@@ -1548,18 +2177,21 @@ export function PlotMapperView({
                 <div>
                   <label className="block text-[10px] text-emerald-900 mb-0.5">
                     Rate / Block (ION) {priceMode === 'total' && <span className="text-emerald-700">(auto)</span>}
+                    {claimSource === 'coords' && priceMode === 'per_block' && <span className="text-red-600"> *</span>}
                   </label>
                   <input
                     type="number"
                     min={0}
                     step="any"
-                    value={priceMode === 'per_block' ? defaultRateIon : effectiveRateIon}
+                    required={claimSource === 'coords' && priceMode === 'per_block'}
+                    value={priceMode === 'per_block' ? rateInput : effectiveRateIon}
                     onChange={(e) => {
                       const raw = e.target.value;
-                      const num = Math.max(0, Number(raw) || 0);
                       setPriceMode('per_block');
+                      setRateInput(raw);
+                      const num = Math.max(0, Number(raw) || 0);
                       setDefaultRateIon(num);
-                      setTotalPriceInput(String(roundIonPrice(num * Math.max(1, estBlockCount))));
+                      setTotalPriceInput(raw.trim() === '' ? '' : String(roundIonPrice(num * Math.max(1, estBlockCount))));
                     }}
                     className={`w-full px-2.5 py-1.5 text-sm font-mono border rounded-lg ${
                       priceMode === 'per_block'
@@ -1582,7 +2214,9 @@ export function PlotMapperView({
                       const num = Math.max(0, Number(raw) || 0);
                       setPriceMode('total');
                       setTotalPriceInput(raw);
-                      setDefaultRateIon(roundIonPrice(num / Math.max(1, estBlockCount)));
+                      const nextRate = roundIonPrice(num / Math.max(1, estBlockCount));
+                      setDefaultRateIon(nextRate);
+                      setRateInput(raw.trim() === '' ? '' : String(nextRate));
                     }}
                     className={`w-full px-2.5 py-1.5 text-sm font-mono border rounded-lg ${
                       priceMode === 'total'
@@ -1939,6 +2573,18 @@ export function PlotMapperView({
                         {PLOT_TYPE_LABELS[selectedPlot.plotType]}
                       </span>
                     )}
+                    {selectedPlot.linkedMapFeatureDocId && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 font-semibold">
+                        <MapPin className="w-3 h-3" />
+                        Map: {selectedPlot.linkedMapFeatureDocId}
+                        {selectedPlot.linkedMapFeatureName ? ` · ${selectedPlot.linkedMapFeatureName}` : ''}
+                      </span>
+                    )}
+                    {selectedPlot.floor1StartY !== undefined && (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-800 font-semibold">
+                        F1 Start Y{selectedPlot.floor1StartY}
+                      </span>
+                    )}
                     {stackedPeers.length > 1 && (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-semibold">
                         <Layers className="w-3 h-3" />
@@ -2093,6 +2739,7 @@ export function PlotMapperView({
                         apartmentComplexName: selectedPlot.apartmentComplexName,
                         blockName: selectedPlot.blockName,
                         minY: Math.min(selectedPlot.minY, selectedPlot.maxY),
+                        floor1StartY: selectedPlot.floor1StartY,
                         floorCount: selectedPlot.floorCount || 0,
                         unitsPerFloor: selectedPlot.unitsPerFloor || 0,
                         floorGapBlocks: selectedPlot.floorGapBlocks ?? 0,
@@ -2142,6 +2789,11 @@ export function PlotMapperView({
                                     setNewFlatWidth(String(u.flatWidth));
                                     setNewFlatLength(String(u.flatLength));
                                     setNewFlatHeight(String(u.flatHeight));
+                                    setNewFloor1StartY(
+                                      selectedPlot.floor1StartY !== undefined ? String(selectedPlot.floor1StartY) : ''
+                                    );
+                                    setClaimSource(selectedPlot.linkedMapFeatureId ? 'map' : 'coords');
+                                    setSelectedMapFeatureId(selectedPlot.linkedMapFeatureId || '');
                                     setNewOwnershipType(selectedPlot.ownershipType || 'private_person');
                                     setNewOwnerBusinessDocId(selectedPlot.ownerBusinessDocId || '');
                                     setNewOwnerGroupLabel(selectedPlot.ownerGroupLabel || '');
@@ -2161,6 +2813,7 @@ export function PlotMapperView({
                                     );
                                     setPriceMode('per_block');
                                     setDefaultRateIon(flatRate);
+                                    setRateInput(String(flatRate));
                                     setTotalPriceInput(String(roundIonPrice(flatRate * boxBlocks)));
                                     setShowNew(true);
                                     setTimeout(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);

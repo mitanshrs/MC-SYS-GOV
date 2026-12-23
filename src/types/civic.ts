@@ -224,6 +224,11 @@ export interface Plot {
   blockHeight?: number; // auto from floorCount * flatHeight + (floorCount - 1) * floorGapBlocks
   publicLandOnly?: boolean; // true: only apartment & block appear on public land
   flatNumber?: string; // ownership-record only — not rendered on public land
+  floor1StartY?: number; // optional calibrated starting Y level for Floor 1 (F1)
+  claimSource?: 'map' | 'coords'; // must either claim from an existing map entry or by coords + rate (auto-linked)
+  linkedMapFeatureId?: string; // linked MapFeature.id
+  linkedMapFeatureDocId?: string; // linked MapFeature.docId (e.g. MAP-GEO-XXXX)
+  linkedMapFeatureName?: string; // linked MapFeature.name snapshot
   // Ownership classification (shop plots belong to business name & transfer with the business)
   ownershipType?: OwnershipKind;
   ownerBusinessDocId?: string; // e.g. MR-MC01-1234
@@ -289,6 +294,7 @@ export interface ApartmentBlockDef {
   minZ: number;
   maxZ: number;
   floorCount: number; // number of upper floors (starting at Floor 1)
+  floor1StartY?: number; // optional calibrated starting Y level for Floor 1 (F1)
   gfMode: GroundFloorMode; // is Ground Floor a flat or lobby / commercial / parking / amenities
   unitsPerFloor: number; // if 1 => (block)(floor) e.g. A01; if >1 => (block)(floor)(no) e.g. A102
   floorGapBlocks: number; // gap between each ownership line (0 allowed)
@@ -345,6 +351,7 @@ export interface MapFeature {
   blockWidth?: number;
   blockLength?: number;
   blockHeight?: number;
+  floor1StartY?: number; // optional calibrated starting Y level for Floor 1 (F1)
   // Multi-block or single-block apartment complex definition (only Apartment shows on map; blocks & flats show inside Info)
   isSingleBlock?: boolean; // true = single building (no block prefix: 01, 102); false/unset = multi-block (A01, A102)
   apartmentBlocks?: ApartmentBlockDef[];

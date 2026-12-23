@@ -97,6 +97,7 @@ export interface ApartmentComplexBlockEntry {
   blockWidth: number;
   blockLength: number;
   blockHeight: number;
+  floor1StartY?: number;
   totalFlats: number;
   ownershipType?: OwnershipKind;
   ownerBusinessName?: string;
@@ -198,13 +199,15 @@ export function computeApartmentFloorBands(
   floorCount: number,
   unitsPerFloor: number,
   flatHeight: number,
-  floorGapBlocks: number
+  floorGapBlocks: number,
+  floor1StartY?: number
 ): ApartmentFloorBand[] {
   const floors = Math.min(80, Math.max(0, Math.floor(Number(floorCount) || 0)));
   const units = Math.max(0, Math.floor(Number(unitsPerFloor) || 0));
   const fH = Math.max(1, Math.floor(Number(flatHeight) || 0));
   const gap = Math.max(0, Math.floor(Number(floorGapBlocks) || 0));
-  const startY = Math.round(Number(baseMinY) || 64);
+  const hasCalibratedF1 = floor1StartY !== undefined && Number.isFinite(Number(floor1StartY));
+  const startY = hasCalibratedF1 ? Math.round(Number(floor1StartY)) : Math.round(Number(baseMinY) || 64);
 
   const bands: ApartmentFloorBand[] = [];
   let cursorY = startY;
@@ -383,6 +386,7 @@ export function groupApartmentComplexes(
         blockWidth: mf.blockWidth ?? fp.width,
         blockLength: mf.blockLength ?? fp.length,
         blockHeight: bH,
+        ...(mf.floor1StartY !== undefined && Number.isFinite(Number(mf.floor1StartY)) ? { floor1StartY: Math.round(Number(mf.floor1StartY)) } : {}),
         totalFlats: fl * upf,
         ownershipType: mf.ownershipType,
         ownerBusinessName: mf.ownerBusinessName,
@@ -447,6 +451,7 @@ export function groupApartmentComplexes(
       blockWidth: pl.blockWidth ?? fp.width,
       blockLength: pl.blockLength ?? fp.length,
       blockHeight: bH,
+      ...(pl.floor1StartY !== undefined && Number.isFinite(Number(pl.floor1StartY)) ? { floor1StartY: Math.round(Number(pl.floor1StartY)) } : {}),
       totalFlats: fl * upf,
       ownershipType: pl.ownershipType,
       ownerBusinessName: pl.ownerBusinessName,
@@ -534,11 +539,22 @@ export function computeBlockDefHeight(block: {
   gfMode: GroundFloorMode;
   flatHeight: number;
   floorGapBlocks: number;
+  minY?: number;
+  floor1StartY?: number;
 }): number {
   const upperFloors = Math.max(0, Math.floor(Number(block.floorCount) || 0));
-  const totalLevels = upperFloors + 1; // Ground Floor + upper floors 1..N
   const fH = Math.max(1, Math.floor(Number(block.flatHeight) || 4));
   const gap = Math.max(0, Math.floor(Number(block.floorGapBlocks) || 0));
+  const hasCalibratedF1 =
+    block.floor1StartY !== undefined &&
+    Number.isFinite(Number(block.floor1StartY)) &&
+    block.minY !== undefined &&
+    Number.isFinite(Number(block.minY));
+  if (hasCalibratedF1 && upperFloors > 0) {
+    const f1Offset = Math.round(Number(block.floor1StartY)) - Math.round(Number(block.minY));
+    return Math.max(1, f1Offset + upperFloors * fH + Math.max(0, upperFloors - 1) * gap);
+  }
+  const totalLevels = upperFloors + 1; // Ground Floor + upper floors 1..N
   return totalLevels * fH + Math.max(0, totalLevels - 1) * gap;
 }
 
@@ -580,7 +596,12 @@ export function generateFlatsFromBlockDef(
 
   // Level 0 = Ground Floor
   const gfMinY = cursorY;
-  const gfMaxY = gfMinY + fH - 1;
+  const hasCalibratedF1 = block.floor1StartY !== undefined && Number.isFinite(Number(block.floor1StartY));
+  const calibratedF1Y = hasCalibratedF1 ? Math.round(Number(block.floor1StartY)) : undefined;
+  const gfMaxY =
+    calibratedF1Y !== undefined && calibratedF1Y > gfMinY
+      ? Math.min(gfMinY + fH - 1, calibratedF1Y - 1)
+      : gfMinY + fH - 1;
   if (block.gfMode === 'flat' && units > 0) {
     for (let u = 1; u <= units; u++) {
       const flatNumber = formatAutoFlatNumber(block.blockCode, 0, u, units, omitPrefix);
@@ -600,7 +621,7 @@ export function generateFlatsFromBlockDef(
       });
     }
   }
-  cursorY = gfMaxY + 1 + gap;
+  cursorY = calibratedF1Y !== undefined ? calibratedF1Y : gfMaxY + 1 + gap;
 
   // Upper Floors 1 .. floorCount
   for (let f = 1; f <= upperFloors; f++) {
@@ -639,6 +660,7 @@ export function generateApartmentBlockFlats(
     apartmentComplexName: string;
     blockName?: string;
     minY: number;
+    floor1StartY?: number;
     floorCount: number;
     unitsPerFloor: number;
     floorGapBlocks: number;
@@ -666,7 +688,8 @@ export function generateApartmentBlockFlats(
   });
 
   const out: GeneratedFlatUnit[] = [];
-  let cursorY = Math.round(Number(spec.minY) || 64);
+  const hasCalibratedF1 = spec.floor1StartY !== undefined && Number.isFinite(Number(spec.floor1StartY));
+  let cursorY = hasCalibratedF1 ? Math.round(Number(spec.floor1StartY)) : Math.round(Number(spec.minY) || 64);
   const blockCodeForLabel = omitPrefix ? '' : spec.blockName?.trim() || 'A';
   for (let f = 1; f <= floors; f++) {
     const bandMinY = cursorY;
