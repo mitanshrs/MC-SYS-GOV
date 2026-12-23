@@ -144,6 +144,9 @@ export interface Citizen {
   passkeys?: CitizenPasskey[]; // Registered WebAuthn Passkeys for 1-tap CZ login & device verification (max 10)
   agentAccessCode?: string; // Fixed code given to Agents to create/manage under this CZ (no delete/ownership change)
   authorizedAgentGrants?: PermanentAgentGrant[]; // Agents granted permanent access via App Code + Agent Code (max 40)
+  defaultBankAccountId?: string; // Default Civic Bank FinanceRecord.id (opens in Bank & pre-selected on non-Send bank payments)
+  defaultPayMethod?: 'own_bank' | 'mat_vault' | 'quick_pay' | 'charge_card' | 'payment_number'; // Default payment method when supported
+  defaultQuickPayCardId?: string; // Default Visa/Mastercard FinanceRecord.id for Quick Pay
   homeAreaCode: string;
   standing: 'Good Standing' | 'Flagged' | 'Restricted';
   bannedCityCodes: string[];
@@ -330,10 +333,6 @@ export interface MapFeature {
   plotCode?: string; // e.g. 'P01', 'P06', 'P07'
   isPrivateHouse?: boolean; // private house vs apartment/other
   isClaimed?: boolean; // explicit claimed status flag
-  // Semi-public apartment-decorated road fields (land record remains 'road', publicly accessible)
-  roadAccessType?: 'public' | 'semi_public_decorated';
-  decoratedByComplex?: string; // e.g. 'Colo Apartments'
-  publicAccessRequired?: boolean; // true = road must remain accessible to everyone
   // Apartment complex & block specs mirrored on pre-cut plot / apartment feature
   apartmentComplexName?: string; // e.g. 'Colo Apartments'
   blockName?: string; // e.g. 'Block A'

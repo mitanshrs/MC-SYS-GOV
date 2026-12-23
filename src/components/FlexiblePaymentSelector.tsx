@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   CreditCard,
@@ -16,6 +16,8 @@ import {
   PaymentSourceMode,
   PRIORITY_PRESETS,
   PriorityTierChoice,
+  resolveCitizenDefaultBank,
+  resolveCitizenDefaultPayMethod,
 } from '../lib/flexiblePayment';
 import {
   generateAvailablePaymentNumber,
@@ -95,8 +97,48 @@ export function FlexiblePaymentSelector({
     [bankAccounts, subjectCitizen]
   );
 
+  const defaultBankObj = useMemo(
+    () => resolveCitizenDefaultBank(myBanks, subjectCitizen),
+    [myBanks, subjectCitizen]
+  );
+
   const activeBankId =
-    myBanks.find((b) => b.id === selection.bankId)?.id || myBanks[0]?.id || '';
+    myBanks.find((b) => b.id === selection.bankId)?.id || defaultBankObj?.id || '';
+
+  // Auto-apply citizen's preferred payment method once per citizen/pref change
+  // while preserving explicit page defaults (such as Agent checkout defaulting to Cash).
+  const appliedPrefKeyRef = useRef<string>('');
+  useEffect(() => {
+    const czKey = `${subjectCitizen?.docId || ''}|${subjectCitizen?.defaultPayMethod || ''}`;
+    if (!subjectCitizen?.defaultPayMethod || appliedPrefKeyRef.current === czKey) {
+      return;
+    }
+    appliedPrefKeyRef.current = czKey;
+    if (allowCash && selection.mode === 'cash') {
+      return;
+    }
+    const nextMode = resolveCitizenDefaultPayMethod(subjectCitizen, {
+      allowCash,
+      allowMatVault,
+      allowAgentPos,
+      fallback: selection.mode,
+    });
+    if (nextMode !== selection.mode) {
+      onChange({
+        ...selection,
+        mode: nextMode,
+        enteredPin: '',
+        cardPin: '',
+      });
+    }
+  }, [
+    subjectCitizen,
+    allowCash,
+    allowMatVault,
+    allowAgentPos,
+    selection,
+    onChange,
+  ]);
 
   const activeShop = useMemo(() => {
     if (!operatorSession?.shopId) return undefined;
@@ -798,7 +840,8 @@ export function FlexiblePaymentSelector({
             >
               {myBanks.map((b) => (
                 <option key={b.id} value={b.id}>
-                  {b.docId} · {b.accountLabel || b.accountType || 'Savings'} —{' '}
+                  {b.docId} · {b.accountLabel || b.accountType || 'Savings'}
+                  {subjectCitizen?.defaultBankAccountId === b.id ? ' (Default)' : ''} —{' '}
                   {(b.emeraldBalance ?? 0).toLocaleString()} EMR
                 </option>
               ))}
@@ -843,7 +886,9 @@ export function FlexiblePaymentSelector({
             >
               {myBanks.map((b) => (
                 <option key={b.id} value={b.id}>
-                  {b.docId} MAT Vault — {(b.matVaultIon ?? 0).toLocaleString()} ION
+                  {b.docId} MAT Vault
+                  {subjectCitizen?.defaultBankAccountId === b.id ? ' (Default)' : ''} —{' '}
+                  {(b.matVaultIon ?? 0).toLocaleString()} ION
                 </option>
               ))}
             </select>

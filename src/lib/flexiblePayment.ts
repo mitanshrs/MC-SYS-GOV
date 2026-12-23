@@ -26,6 +26,53 @@ export type PaymentSourceMode =
   | 'charge_card'
   | 'payment_number';
 
+export type CitizenDefaultPayMethod =
+  | 'own_bank'
+  | 'mat_vault'
+  | 'quick_pay'
+  | 'charge_card'
+  | 'payment_number';
+
+export const CITIZEN_DEFAULT_PAY_METHOD_LABELS: Record<CitizenDefaultPayMethod, string> = {
+  own_bank: 'Bank Account',
+  mat_vault: 'MAT Vault',
+  quick_pay: 'Quick Pay (Q Pay)',
+  charge_card: 'Charge Card',
+  payment_number: 'Payment Number (Pay #)',
+};
+
+export function resolveCitizenDefaultBank(
+  banks: FinanceRecord[],
+  citizen?: Citizen | null
+): FinanceRecord | undefined {
+  if (banks.length === 0) return undefined;
+  if (citizen?.defaultBankAccountId) {
+    const chosen = banks.find((b) => b.id === citizen.defaultBankAccountId);
+    if (chosen) return chosen;
+  }
+  return banks.find((b) => b.isDefaultUsernameReceive) || banks[0];
+}
+
+export function resolveCitizenDefaultPayMethod(
+  citizen: Citizen | null | undefined,
+  options: {
+    allowCash?: boolean;
+    allowMatVault?: boolean;
+    allowAgentPos?: boolean;
+    fallback?: PaymentSourceMode;
+  }
+): PaymentSourceMode {
+  const pref = citizen?.defaultPayMethod;
+  const fallback = options.fallback ?? (options.allowCash ? 'cash' : 'own_bank');
+  if (!pref) return fallback;
+  if (pref === 'own_bank') return 'own_bank';
+  if (pref === 'mat_vault') return options.allowMatVault ? 'mat_vault' : fallback;
+  if (pref === 'quick_pay' || pref === 'charge_card' || pref === 'payment_number') {
+    return options.allowAgentPos ? pref : fallback;
+  }
+  return fallback;
+}
+
 export type PriorityTierChoice = 'Standard' | 'Express' | 'Urgent' | 'Custom';
 
 export const PRIORITY_PRESETS: {
@@ -504,7 +551,9 @@ export function validateFlexiblePaymentPlan(params: {
   // 5. MAT Vault
   // ---------------------------------------------------------------------------
   if (selection.mode === 'mat_vault') {
-    const bank = myBanks.find((b) => b.id === selection.bankId) || myBanks[0];
+    const bank =
+      myBanks.find((b) => b.id === selection.bankId) ||
+      resolveCitizenDefaultBank(myBanks, subjectCitizen);
     if (!allowMatVault) {
       return {
         ok: false,
@@ -563,7 +612,9 @@ export function validateFlexiblePaymentPlan(params: {
   // ---------------------------------------------------------------------------
   // 6. Own Bank Account (Default)
   // ---------------------------------------------------------------------------
-  const targetBank = myBanks.find((b) => b.id === selection.bankId) || myBanks[0];
+  const targetBank =
+    myBanks.find((b) => b.id === selection.bankId) ||
+    resolveCitizenDefaultBank(myBanks, subjectCitizen);
   if (!targetBank) {
     return {
       ok: false,

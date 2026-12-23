@@ -111,7 +111,6 @@ export interface ApartmentComplexBlockEntry {
 export interface ApartmentComplexGroup {
   complexName: string;
   blocks: ApartmentComplexBlockEntry[];
-  decoratedRoads: MapFeature[];
   minX: number;
   maxX: number;
   minZ: number;
@@ -239,7 +238,6 @@ export function collectApartmentComplexNames(
     if (mf.apartmentComplexName?.trim()) set.add(mf.apartmentComplexName.trim());
     if (mf.kind === 'apartment' && mf.name.trim()) set.add(mf.name.trim());
     if (mf.kind === 'apartment' && mf.buildingOrComplex?.trim()) set.add(mf.buildingOrComplex.trim());
-    if (mf.decoratedByComplex?.trim()) set.add(mf.decoratedByComplex.trim());
   }
   for (const pl of plots) {
     if (pl.apartmentComplexName?.trim()) set.add(pl.apartmentComplexName.trim());
@@ -294,14 +292,6 @@ export function isPreCutPlotClaimed(mf: MapFeature, plots: Plot[]): boolean {
 }
 
 /**
- * Checks whether a road is flagged as semi-public / decorated by an apartment complex.
- * Land records ALWAYS classify it as a publicly accessible Road.
- */
-export function isSemiPublicDecoratedRoad(mf: MapFeature): boolean {
-  return mf.kind === 'road' && (mf.roadAccessType === 'semi_public_decorated' || Boolean(mf.decoratedByComplex?.trim()));
-}
-
-/**
  * Returns a concise public-land label for a pre-cut plot, house plot, road, or apartment block.
  * Never includes flat numbers on public land labels.
  */
@@ -314,9 +304,6 @@ export function getPublicFeatureDisplayLabel(mf: MapFeature): string {
   }
   if (mf.plotCode && !mf.name.toUpperCase().includes(mf.plotCode.toUpperCase())) {
     return `${mf.plotCode} · ${mf.name}`;
-  }
-  if (isSemiPublicDecoratedRoad(mf) && mf.decoratedByComplex) {
-    return `${mf.name} (Road · ${mf.decoratedByComplex})`;
   }
   return mf.name;
 }
@@ -336,7 +323,6 @@ export function groupApartmentComplexes(
       displayName: string;
       blocks: ApartmentComplexBlockEntry[];
       seenKeys: Set<string>;
-      decoratedRoads: MapFeature[];
     }
   >();
 
@@ -345,7 +331,7 @@ export function groupApartmentComplexes(
     const norm = trimmed.toLowerCase();
     let entry = byComplex.get(norm);
     if (!entry) {
-      entry = { displayName: trimmed, blocks: [], seenKeys: new Set(), decoratedRoads: [] };
+      entry = { displayName: trimmed, blocks: [], seenKeys: new Set() };
       byComplex.set(norm, entry);
     }
     return entry;
@@ -473,16 +459,6 @@ export function groupApartmentComplexes(
     });
   }
 
-  // Attach semi-public decorated roads belonging to each complex
-  for (const mf of mapFeatures) {
-    if (mf.kind !== 'road' || !mf.decoratedByComplex?.trim()) continue;
-    const norm = mf.decoratedByComplex.trim().toLowerCase();
-    const grp = byComplex.get(norm);
-    if (grp) {
-      grp.decoratedRoads.push(mf);
-    }
-  }
-
   return Array.from(byComplex.values())
     .filter((g) => g.blocks.length > 0)
     .map((g) => {
@@ -503,7 +479,6 @@ export function groupApartmentComplexes(
       return {
         complexName: g.displayName,
         blocks: g.blocks.sort((a, b) => a.blockName.localeCompare(b.blockName)),
-        decoratedRoads: g.decoratedRoads,
         minX,
         maxX,
         minZ,

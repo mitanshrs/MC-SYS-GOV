@@ -164,7 +164,7 @@ service cloud.firestore {
 
     function isValidCitizen(data) {
       return data.keys().hasAll(['docId', 'username', 'setupCode', 'setupClaimed', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
         && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
         && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
         && data.setupCode is string && data.setupCode.size() >= 4 && data.setupCode.size() <= 32
@@ -177,6 +177,9 @@ service cloud.firestore {
         && isValidBoundedList(data, 'passkeys', 10)
         && isValidOptionalString(data, 'agentAccessCode', 32)
         && isValidBoundedList(data, 'authorizedAgentGrants', 40)
+        && (!('defaultBankAccountId' in data) || data.defaultBankAccountId == null || (data.defaultBankAccountId is string && data.defaultBankAccountId.size() <= 128))
+        && (!('defaultPayMethod' in data) || data.defaultPayMethod == null || data.defaultPayMethod in ['own_bank', 'mat_vault', 'quick_pay', 'charge_card', 'payment_number'])
+        && (!('defaultQuickPayCardId' in data) || data.defaultQuickPayCardId == null || (data.defaultQuickPayCardId is string && data.defaultQuickPayCardId.size() <= 128))
         && data.homeAreaCode is string && data.homeAreaCode.size() >= 1 && data.homeAreaCode.size() <= 40
         && data.standing in ['Good Standing', 'Flagged', 'Restricted']
         && data.bannedCityCodes is list && data.bannedCityCodes.size() <= 50
@@ -250,83 +253,6 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidMapFeatureLocation(data) {
-      return !data.keys().hasAny([
-          'areaCode', 'districtName', 'sectionName', 'roadName', 'streetAddress',
-          'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode',
-          'merchantDocId', 'staffDocId', 'branchCode'
-        ]) || (
-          (!('areaCode' in data) || data.areaCode == null || (data.areaCode is string && data.areaCode.size() <= 40))
-          && (!('districtName' in data) || data.districtName == null || (data.districtName is string && data.districtName.size() <= 80))
-          && (!('sectionName' in data) || data.sectionName == null || (data.sectionName is string && data.sectionName.size() <= 80))
-          && (!('roadName' in data) || data.roadName == null || (data.roadName is string && data.roadName.size() <= 100))
-          && (!('streetAddress' in data) || data.streetAddress == null || (data.streetAddress is string && data.streetAddress.size() <= 140))
-          && (!('storeCategory' in data) || data.storeCategory == null || (data.storeCategory is string && data.storeCategory.size() <= 60))
-          && (!('buildingOrComplex' in data) || data.buildingOrComplex == null || (data.buildingOrComplex is string && data.buildingOrComplex.size() <= 100))
-          && (!('floorOrUnit' in data) || data.floorOrUnit == null || (data.floorOrUnit is string && data.floorOrUnit.size() <= 60))
-          && (!('pinCode' in data) || data.pinCode == null || (data.pinCode is string && data.pinCode.size() <= 24))
-          && (!('merchantDocId' in data) || data.merchantDocId == null || (data.merchantDocId is string && data.merchantDocId.size() <= 40))
-          && (!('staffDocId' in data) || data.staffDocId == null || (data.staffDocId is string && data.staffDocId.size() <= 40))
-          && (!('branchCode' in data) || data.branchCode == null || (data.branchCode is string && data.branchCode.size() <= 40))
-        );
-    }
-
-    function isValidMapFeatureHousingAndRoad(data) {
-      return !data.keys().hasAny([
-          'housingPrefix', 'plotCode', 'isPrivateHouse', 'isClaimed',
-          'roadAccessType', 'decoratedByComplex', 'publicAccessRequired'
-        ]) || (
-          (!('housingPrefix' in data) || data.housingPrefix == null || (data.housingPrefix is string && data.housingPrefix.size() <= 16))
-          && (!('plotCode' in data) || data.plotCode == null || (data.plotCode is string && data.plotCode.size() <= 32))
-          && (!('isPrivateHouse' in data) || data.isPrivateHouse == null || data.isPrivateHouse is bool)
-          && (!('isClaimed' in data) || data.isClaimed == null || data.isClaimed is bool)
-          && (!('roadAccessType' in data) || data.roadAccessType == null || data.roadAccessType in ['public', 'semi_public_decorated'])
-          && (!('decoratedByComplex' in data) || data.decoratedByComplex == null || (data.decoratedByComplex is string && data.decoratedByComplex.size() <= 100))
-          && (!('publicAccessRequired' in data) || data.publicAccessRequired == null || data.publicAccessRequired is bool)
-        );
-    }
-
-    function isValidMapFeatureApartment(data) {
-      return !data.keys().hasAny([
-          'apartmentComplexName', 'blockName', 'floorCount', 'unitsPerFloor', 'floorGapBlocks',
-          'flatWidth', 'flatLength', 'flatHeight', 'blockWidth', 'blockLength', 'blockHeight',
-          'isSingleBlock', 'apartmentBlocks'
-        ]) || (
-          (!('apartmentComplexName' in data) || data.apartmentComplexName == null || (data.apartmentComplexName is string && data.apartmentComplexName.size() <= 100))
-          && (!('blockName' in data) || data.blockName == null || (data.blockName is string && data.blockName.size() <= 40))
-          && (!('floorCount' in data) || data.floorCount == null || (data.floorCount is number && data.floorCount >= 0))
-          && (!('unitsPerFloor' in data) || data.unitsPerFloor == null || (data.unitsPerFloor is number && data.unitsPerFloor >= 0))
-          && (!('floorGapBlocks' in data) || data.floorGapBlocks == null || (data.floorGapBlocks is number && data.floorGapBlocks >= 0))
-          && (!('flatWidth' in data) || data.flatWidth == null || (data.flatWidth is number && data.flatWidth >= 0))
-          && (!('flatLength' in data) || data.flatLength == null || (data.flatLength is number && data.flatLength >= 0))
-          && (!('flatHeight' in data) || data.flatHeight == null || (data.flatHeight is number && data.flatHeight >= 0))
-          && (!('blockWidth' in data) || data.blockWidth == null || (data.blockWidth is number && data.blockWidth >= 0))
-          && (!('blockLength' in data) || data.blockLength == null || (data.blockLength is number && data.blockLength >= 0))
-          && (!('blockHeight' in data) || data.blockHeight == null || (data.blockHeight is number && data.blockHeight >= 0))
-          && (!('isSingleBlock' in data) || data.isSingleBlock == null || data.isSingleBlock is bool)
-          && (!('apartmentBlocks' in data) || data.apartmentBlocks == null || (data.apartmentBlocks is list && data.apartmentBlocks.size() <= 30))
-        );
-    }
-
-    function isValidMapFeatureOwnershipAndMeta(data) {
-      return (
-          (!('status' in data) || data.status == null || (data.status is string && data.status.size() <= 40))
-          && (!('ownerCitizenDocId' in data) || data.ownerCitizenDocId == null || (data.ownerCitizenDocId is string && data.ownerCitizenDocId.size() <= 40))
-          && (!('claimPriceIon' in data) || data.claimPriceIon == null || (data.claimPriceIon is number && data.claimPriceIon >= 0))
-          && (!('priceMode' in data) || data.priceMode == null || data.priceMode in ['per_block', 'total'])
-          && (!('pricePerBlockIon' in data) || data.pricePerBlockIon == null || (data.pricePerBlockIon is number && data.pricePerBlockIon >= 0))
-          && (!('ownershipType' in data) || data.ownershipType == null || data.ownershipType in ['private_person', 'private_business', 'government', 'apartment_residents'])
-          && (!('ownerBusinessDocId' in data) || data.ownerBusinessDocId == null || (data.ownerBusinessDocId is string && data.ownerBusinessDocId.size() <= 40))
-          && (!('ownerBusinessName' in data) || data.ownerBusinessName == null || (data.ownerBusinessName is string && data.ownerBusinessName.size() <= 100))
-          && (!('ownerGroupLabel' in data) || data.ownerGroupLabel == null || (data.ownerGroupLabel is string && data.ownerGroupLabel.size() <= 100))
-          && (!('points' in data) || data.points == null || (data.points is list && data.points.size() <= 60))
-          && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 320))
-          && (!('colorHint' in data) || data.colorHint == null || (data.colorHint is string && data.colorHint.size() <= 32))
-          && (!('madeByMark' in data) || data.madeByMark == null || (data.madeByMark is string && data.madeByMark.size() <= 80))
-          && (!('approvedByMark' in data) || data.approvedByMark == null || (data.approvedByMark is string && data.approvedByMark.size() <= 80))
-        );
-    }
-
     function isValidMapFeature(data) {
       return data.keys().hasAll(['docId', 'kind', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
@@ -358,10 +284,20 @@ service cloud.firestore {
         && data.minZ is number && data.maxZ is number
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
-        && isValidMapFeatureLocation(data)
-        && isValidMapFeatureHousingAndRoad(data)
-        && isValidMapFeatureApartment(data)
-        && isValidMapFeatureOwnershipAndMeta(data);
+        && (!('areaCode' in data) || (data.areaCode is string && data.areaCode.size() <= 40))
+        && (!('roadName' in data) || (data.roadName is string && data.roadName.size() <= 100))
+        && (!('streetAddress' in data) || (data.streetAddress is string && data.streetAddress.size() <= 140))
+        && (!('pinCode' in data) || (data.pinCode is string && data.pinCode.size() <= 24))
+        && (!('claimPriceIon' in data) || (data.claimPriceIon is number && data.claimPriceIon >= 0))
+        && (!('priceMode' in data) || data.priceMode in ['per_block', 'total'])
+        && (!('pricePerBlockIon' in data) || (data.pricePerBlockIon is number && data.pricePerBlockIon >= 0))
+        && (!('isSingleBlock' in data) || data.isSingleBlock is bool)
+        && (!('apartmentBlocks' in data) || (data.apartmentBlocks is list && data.apartmentBlocks.size() <= 30))
+        && (!('ownershipType' in data) || data.ownershipType in ['private_person', 'private_business', 'government', 'apartment_residents'])
+        && (!('points' in data) || (data.points is list && data.points.size() <= 60))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 320))
+        && (!('madeByMark' in data) || (data.madeByMark is string && data.madeByMark.size() <= 80))
+        && (!('approvedByMark' in data) || (data.approvedByMark is string && data.approvedByMark.size() <= 80));
     }
 
     function isValidGalleryImage(data) {
@@ -1149,7 +1085,7 @@ service cloud.firestore {
           && incoming().docId == existing().docId
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(citizenId) && (isRegistryMember(registryId) || isAdmin());
       }

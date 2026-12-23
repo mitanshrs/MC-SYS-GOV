@@ -79,7 +79,6 @@ import {
   GROUND_FLOOR_MODE_LABELS,
   groupApartmentComplexes,
   isPreCutPlotClaimed,
-  isSemiPublicDecoratedRoad,
   OWNERSHIP_KIND_BADGE_CLASSES,
   OWNERSHIP_KIND_LABELS,
   resolveBidirectionalPrice,
@@ -706,13 +705,11 @@ export function WorldMapView({
   const [fMaxZ, setFMaxZ] = useState('15');
   const [fPointsText, setFPointsText] = useState('');
   const [fNotes, setFNotes] = useState('');
-  // Housing area / pre-cut plot / semi-public road / apartment block fields
+  // Housing area / pre-cut plot / apartment block fields
   const [fHousingPrefix, setFHousingPrefix] = useState('P');
   const [fPlotCode, setFPlotCode] = useState('');
   const [fIsPrivateHouse, setFIsPrivateHouse] = useState(false);
   const [fIsClaimed, setFIsClaimed] = useState<'auto' | 'claimed' | 'unclaimed'>('auto');
-  const [fRoadAccessType, setFRoadAccessType] = useState<'public' | 'semi_public_decorated'>('public');
-  const [fDecoratedByComplex, setFDecoratedByComplex] = useState('');
   const [fAptComplexName, setFAptComplexName] = useState('');
   const [fCustomComplexInput, setFCustomComplexInput] = useState(false);
   const [fBlockName, setFBlockName] = useState('');
@@ -1192,8 +1189,6 @@ export function WorldMapView({
     setFPlotCode('');
     setFIsPrivateHouse(initialKind === 'ready_house_plot');
     setFIsClaimed('auto');
-    setFRoadAccessType('public');
-    setFDecoratedByComplex('');
     setFAptComplexName('');
     setFCustomComplexInput(false);
     setFBlockName('');
@@ -1279,8 +1274,6 @@ export function WorldMapView({
     setFPlotCode(mf.plotCode || '');
     setFIsPrivateHouse(Boolean(mf.isPrivateHouse));
     setFIsClaimed(mf.isClaimed === true ? 'claimed' : mf.isClaimed === false ? 'unclaimed' : 'auto');
-    setFRoadAccessType(mf.roadAccessType || (mf.decoratedByComplex ? 'semi_public_decorated' : 'public'));
-    setFDecoratedByComplex(mf.decoratedByComplex || '');
     setFAptComplexName(mf.apartmentComplexName || '');
     setFCustomComplexInput(Boolean(mf.apartmentComplexName && !apartmentComplexList.includes(mf.apartmentComplexName)));
     setFBlockName(mf.blockName || '');
@@ -1664,7 +1657,6 @@ export function WorldMapView({
 
       const isPlotKind = kindToMenuGroup(resolvedKind) === 'plot';
       const isHousingOrSection = resolvedKind === 'housing_area' || resolvedKind === 'section';
-      const isRoadKind = resolvedKind === 'road';
       const footprint = computePlotFootprint(minX, maxX, minZ, maxZ);
       const parsedFloors = fFloorCount.trim() ? Math.max(0, Math.floor(Number(fFloorCount) || 0)) : undefined;
       const parsedUnits = fUnitsPerFloor.trim() ? Math.max(0, Math.floor(Number(fUnitsPerFloor) || 0)) : undefined;
@@ -1829,13 +1821,6 @@ export function WorldMapView({
         plotCode: canEdit && isPlotKind ? resolvedPlotCode : undefined,
         isPrivateHouse: canEdit && isPlotKind ? fIsPrivateHouse : undefined,
         isClaimed: canEdit && isPlotKind ? resolvedClaimedFlag : undefined,
-        roadAccessType: canEdit && isRoadKind ? fRoadAccessType : undefined,
-        decoratedByComplex:
-          canEdit && isRoadKind && fRoadAccessType === 'semi_public_decorated'
-            ? fDecoratedByComplex.trim().slice(0, 100) || undefined
-            : undefined,
-        publicAccessRequired:
-          canEdit && isRoadKind ? true : undefined,
         apartmentComplexName:
           canEdit && (isPlotKind || resolvedKind === 'apartment')
             ? fAptComplexName.trim().slice(0, 100) || undefined
@@ -2318,57 +2303,6 @@ export function WorldMapView({
                   hideStreetAddress
                   hideFloorOrUnit
                 />
-
-                {fKind === 'road' && (
-                  <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3 space-y-2.5 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="font-bold text-amber-950">Road Access &amp; Apartment Decoration</p>
-                        <p className="text-[11px] text-amber-900">
-                          Land record ALWAYS stays <strong>Road</strong> (publicly accessible to everyone). Apartment complexes may decorate roads between their plots.
-                        </p>
-                      </div>
-                      <span className="px-2 py-0.5 text-[10px] font-semibold rounded bg-white border border-amber-300 text-amber-900">
-                        Public Access Required
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-700 mb-1">Road Decoration Mode</label>
-                        <select
-                          value={fRoadAccessType}
-                          onChange={(e) => {
-                            const val = e.target.value as 'public' | 'semi_public_decorated';
-                            setFRoadAccessType(val);
-                            if (val === 'public') setFDecoratedByComplex('');
-                          }}
-                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                        >
-                          <option value="public">Standard Public Road</option>
-                          <option value="semi_public_decorated">Semi-Public Road (Decorated by Apartment Complex)</option>
-                        </select>
-                      </div>
-                      {fRoadAccessType === 'semi_public_decorated' && (
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Decorated By Apartment Complex</label>
-                          <input
-                            type="text"
-                            list="apt-complex-datalist"
-                            value={fDecoratedByComplex}
-                            onChange={(e) => setFDecoratedByComplex(e.target.value)}
-                            placeholder="e.g. Colo Apartments"
-                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                          />
-                          <datalist id="apt-complex-datalist">
-                            {apartmentComplexList.map((name) => (
-                              <option key={name} value={name} />
-                            ))}
-                          </datalist>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
 
                 <div className="bg-sky-50/70 border border-sky-200 rounded-lg p-3.5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4635,7 +4569,6 @@ export function WorldMapView({
                           strokeWidth={(isSel ? 3.5 : 2.2) / zoom}
                           strokeLinecap="round"
                           strokeLinejoin="round"
-                          strokeDasharray={isSemiPublicDecoratedRoad(mf) ? `${6 / zoom} ${3 / zoom}` : undefined}
                         />
                       )
                     ) : (
@@ -4647,11 +4580,7 @@ export function WorldMapView({
                         fill={meta.fill}
                         stroke={isSel ? '#0f172a' : meta.stroke}
                         strokeWidth={(isSel ? 2.8 : 1.5) / zoom}
-                        strokeDasharray={
-                          meta.dashed || isSemiPublicDecoratedRoad(mf)
-                            ? `${5 / zoom} ${3 / zoom}`
-                            : undefined
-                        }
+                        strokeDasharray={meta.dashed ? `${5 / zoom} ${3 / zoom}` : undefined}
                       />
                     )}
 
@@ -4767,12 +4696,11 @@ export function WorldMapView({
                       </button>
                     </div>
 
-                    {/* Housing Plot / Claimed / Private House / Semi-Public Road / Grouped Apartment Complex Status Badges */}
+                    {/* Housing Plot / Claimed / Private House / Grouped Apartment Complex Status Badges */}
                     {(() => {
                       const item = mapFeatures.find((m) => m.id === selected.item.id) || selected.item;
                       const isPlotItem = kindToMenuGroup(item.kind) === 'plot';
                       const claimed = isPlotItem ? isPreCutPlotClaimed(item, plots) : false;
-                      const semiPublicRoad = isSemiPublicDecoratedRoad(item);
                       const complexName = item.apartmentComplexName || (item.kind === 'apartment' ? item.name : '');
                       const complexGroup = complexName
                         ? apartmentComplexGroups.find(
@@ -4820,7 +4748,7 @@ export function WorldMapView({
                             )
                           : [];
 
-                      if (!isPlotItem && !semiPublicRoad && !complexName && !item.housingPrefix && !ownKind) return null;
+                      if (!isPlotItem && !complexName && !item.housingPrefix && !ownKind) return null;
                       return (
                         <div className="space-y-1.5 text-[11px]">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -4856,11 +4784,6 @@ export function WorldMapView({
                             {item.housingPrefix && (item.kind === 'housing_area' || item.kind === 'section') && (
                               <span className="px-2 py-0.5 font-mono font-semibold rounded border bg-cyan-50 text-cyan-900 border-cyan-200">
                                 Prefix: {item.housingPrefix} ({item.housingPrefix}01, {item.housingPrefix}02...)
-                              </span>
-                            )}
-                            {semiPublicRoad && (
-                              <span className="px-2 py-0.5 font-semibold rounded border bg-amber-100 text-amber-950 border-amber-300">
-                                Land Record: Road (Public Access Required) · Decorated by {item.decoratedByComplex || 'Apartment'}
                               </span>
                             )}
                           </div>
@@ -5297,11 +5220,6 @@ export function WorldMapView({
                                       </div>
                                     )}
                                   </>
-                                )}
-                                {complexGroup && complexGroup.decoratedRoads.length > 0 && (
-                                  <p className="text-[10px] text-amber-900">
-                                    Semi-Public Decorated Roads (Public Access): {complexGroup.decoratedRoads.map((rd) => rd.name).join(', ')}
-                                  </p>
                                 )}
                               </div>
                             );

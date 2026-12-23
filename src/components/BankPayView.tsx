@@ -37,6 +37,7 @@ import {
   FlexibleChargeSelection,
   PRIORITY_PRESETS,
   PriorityTierChoice,
+  resolveCitizenDefaultBank,
   sortApprovalsByPriority,
   validateFlexiblePaymentPlan,
 } from '../lib/flexiblePayment';
@@ -150,11 +151,10 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   const [pnCreateReceiveBankId, setPnCreateReceiveBankId] = useState(myBanks[0]?.id || '');
   const [pnCreateTargetUpi, setPnCreateTargetUpi] = useState('');
 
-  // Bills state (Own Bank Account or MAT Vault)
-  const [billPayBankId, setBillPayBankId] = useState<string>(myBanks[0]?.id || '');
+  // Bills state (defaults to citizen's Default Bank & Default Pay Method when supported)
+  const [billPayBankId, setBillPayBankId] = useState<string>('');
   const [billFlexSelection, setBillFlexSelection] = useState<FlexibleChargeSelection>({
     mode: 'own_bank',
-    bankId: myBanks[0]?.id,
   });
   const [cardPayAmounts, setCardPayAmounts] = useState<Record<string, string>>({});
   const [taxPayCurrency, setTaxPayCurrency] = useState<Record<string, 'EMR' | 'MAT'>>({});
@@ -190,8 +190,11 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   }, [sourceKey, myBanks, myRupayCreditCards]);
 
   const effectiveBillBank = useMemo(
-    () => myBanks.find((b) => b.id === billPayBankId) || myBanks[0] || null,
-    [myBanks, billPayBankId]
+    () =>
+      myBanks.find((b) => b.id === billPayBankId) ||
+      resolveCitizenDefaultBank(myBanks, citizen) ||
+      null,
+    [myBanks, billPayBankId, citizen]
   );
 
   const effectiveSelfFrom = useMemo(

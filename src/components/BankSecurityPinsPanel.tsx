@@ -27,6 +27,11 @@ import {
   setAutoDeviceAuthEnabled,
   verifyDeviceAuth,
 } from '../lib/deviceAuth';
+import { isQuickPayNetworkEligible } from '../lib/bankLimits';
+import {
+  CITIZEN_DEFAULT_PAY_METHOD_LABELS,
+  CitizenDefaultPayMethod,
+} from '../lib/flexiblePayment';
 import { Citizen, FinanceRecord } from '../types/civic';
 
 interface BankSecurityPinsPanelProps {
@@ -64,8 +69,35 @@ export function BankSecurityPinsPanel({
   const [passkeyLabel, setPasskeyLabel] = useState(() => detectDefaultPasskeyLabel());
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyError, setPasskeyError] = useState('');
+  const [prefBusy, setPrefBusy] = useState(false);
   const passkeySupported = useMemo(() => isPasskeySupported(), []);
   const myPasskeys = citizen.passkeys || [];
+  const quickPayEligibleCards = useMemo(
+    () =>
+      citizenCards.filter(
+        (c) => c.status === 'Active' && isQuickPayNetworkEligible(c)
+      ),
+    [citizenCards]
+  );
+
+  const handleSaveDefaultPreference = async (
+    patch: {
+      defaultBankAccountId?: string | null;
+      defaultPayMethod?: CitizenDefaultPayMethod;
+      defaultQuickPayCardId?: string | null;
+    },
+    successMsg: string
+  ) => {
+    setPrefBusy(true);
+    try {
+      await upsertDoc('citizens', citizen.id, patch, false);
+      notify(successMsg, 'success');
+    } catch (err) {
+      notify(extractErr(err, 'Could not save default preference.'), 'error');
+    } finally {
+      setPrefBusy(false);
+    }
+  };
 
   useEffect(() => {
     setLocalEnrolled(hasAnyDeviceAuthCredential(citizen.docId, citizen.passkeys));
@@ -349,6 +381,108 @@ export function BankSecurityPinsPanel({
           </p>
         </div>
       )}
+
+      {/* Default Bank, Pay Method & Quick Pay Card Preferences */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div>
+          <h3 className="text-sm font-bold text-slate-900">
+            Default Bank, Pay Method &amp; Quick Pay Card
+          </h3>
+          <p className="text-xs text-slate-600 mt-0.5">
+            Your Default Bank opens automatically in Civic Bank and is pre-selected for bank payments on pages without their own default (Send keeps its own default).
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+              Default Bank Account
+            </label>
+            <select
+              disabled={prefBusy || citizenBanks.length === 0}
+              value={citizen.defaultBankAccountId || ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                const picked = citizenBanks.find((b) => b.id === val);
+                void handleSaveDefaultPreference(
+                  { defaultBankAccountId: val || null },
+                  picked
+                    ? `Default Bank set to ${picked.accountLabel || picked.docId}.`
+                    : 'Default Bank cleared (will fall back to Username Pay / first account).'
+                );
+              }}
+              className="w-full min-h-[40px] px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg disabled:opacity-50"
+            >
+              <option value="">Auto (Username Pay / First)</option>
+              {citizenBanks.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.docId} · {b.accountLabel || b.accountType || 'Savings'} (
+                  {(b.emeraldBalance ?? 0).toLocaleString()} EMR)
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+              Default Pay Method
+            </label>
+            <select
+              disabled={prefBusy}
+              value={citizen.defaultPayMethod || 'own_bank'}
+              onChange={(e) => {
+                const val = e.target.value as CitizenDefaultPayMethod;
+                void handleSaveDefaultPreference(
+                  { defaultPayMethod: val },
+                  `Default Pay Method set to ${CITIZEN_DEFAULT_PAY_METHOD_LABELS[val]}.`
+                );
+              }}
+              className="w-full min-h-[40px] px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg disabled:opacity-50"
+            >
+              {(Object.keys(CITIZEN_DEFAULT_PAY_METHOD_LABELS) as CitizenDefaultPayMethod[]).map(
+                (k) => (
+                  <option key={k} value={k}>
+                    {CITIZEN_DEFAULT_PAY_METHOD_LABELS[k]}
+                  </option>
+                )
+              )}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+              Default Quick Pay Card
+            </label>
+            <select
+              disabled={prefBusy || quickPayEligibleCards.length === 0}
+              value={citizen.defaultQuickPayCardId || ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                const picked = quickPayEligibleCards.find((c) => c.id === val);
+                void handleSaveDefaultPreference(
+                  { defaultQuickPayCardId: val || null },
+                  picked
+                    ? `Default Quick Pay card set to ${picked.cardNetwork} •••• ${picked.cardLast4}.`
+                    : 'Default Quick Pay card cleared.'
+                );
+              }}
+              className="w-full min-h-[40px] px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg disabled:opacity-50"
+            >
+              <option value="">
+                {quickPayEligibleCards.length === 0
+                  ? 'No active Visa / Mastercard'
+                  : 'Auto (First Q Pay Enabled)'}
+              </option>
+              {quickPayEligibleCards.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.cardNetwork} {c.cardType} •••• {c.cardLast4}
+                  {c.quickPayEnabled ? ' · Q Pay ON' : ' · Q Pay OFF'}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
 
       {/* Device Auth Card (Biometrics / Passkey / Device Screen Lock) */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">

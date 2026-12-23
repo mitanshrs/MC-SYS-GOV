@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   AlertTriangle,
@@ -84,6 +84,7 @@ import { FindBar } from './FindBar';
 import { PinPromptModal } from './PinPromptModal';
 import { BankSecurityPinsPanel } from './BankSecurityPinsPanel';
 import { DenominationCounterPanel } from './DenominationCounterPanel';
+import { resolveCitizenDefaultBank } from '../lib/flexiblePayment';
 
 const ACCOUNT_TYPES: BankAccountType[] = ['Savings', 'Current', 'Business'];
 const CARD_NETWORKS: CardNetwork[] = ['RuPay', 'Visa', 'Mastercard'];
@@ -145,6 +146,14 @@ export function CivicBankView({
   const [quickCardLookup, setQuickCardLookup] = useState<string>('');
   const targetCitizenDocId = scopedCitizenDocId || lookupBankCzId;
 
+  const targetCitizen = useMemo(
+    () =>
+      targetCitizenDocId
+        ? citizens.find((c) => c.docId === targetCitizenDocId) || null
+        : null,
+    [citizens, targetCitizenDocId]
+  );
+
   const citizenBanks = useMemo(() => {
     if (targetCitizenDocId) {
       return bankAccounts.filter((b) => b.citizenDocId === targetCitizenDocId);
@@ -153,15 +162,21 @@ export function CivicBankView({
   }, [bankAccounts, targetCitizenDocId]);
 
   const [selectedBankId, setSelectedBankId] = useState<string>('');
+  const prevTargetCzRef = useRef<string>('');
   useEffect(() => {
     if (citizenBanks.length === 0) {
       setSelectedBankId('');
-    } else if (!citizenBanks.some((b) => b.id === selectedBankId)) {
-      const preferred =
-        citizenBanks.find((b) => b.isDefaultUsernameReceive) || citizenBanks[0];
-      setSelectedBankId(preferred.id);
+      prevTargetCzRef.current = targetCitizenDocId;
+      return;
     }
-  }, [citizenBanks, selectedBankId]);
+    const targetChanged = prevTargetCzRef.current !== targetCitizenDocId;
+    if (targetChanged || !citizenBanks.some((b) => b.id === selectedBankId)) {
+      const preferred =
+        resolveCitizenDefaultBank(citizenBanks, targetCitizen) || citizenBanks[0];
+      setSelectedBankId(preferred.id);
+      prevTargetCzRef.current = targetCitizenDocId;
+    }
+  }, [citizenBanks, selectedBankId, targetCitizen, targetCitizenDocId]);
 
   const activeBank = citizenBanks.find((b) => b.id === selectedBankId) || citizenBanks[0];
 
@@ -1285,6 +1300,24 @@ export function CivicBankView({
       }
       notify(
         `Username UPI payments will now go to ${targetAccount.accountLabel || targetAccount.docId} (${targetAccount.accountType || 'Savings'})`,
+        'success'
+      );
+    });
+  };
+
+  const handleSetDefaultBank = async (targetAccount: FinanceRecord) => {
+    const owner = citizens.find((c) => c.docId === targetAccount.citizenDocId);
+    if (!owner) return;
+    await runSafe(async () => {
+      await upsertDoc(
+        'citizens',
+        owner.id,
+        { defaultBankAccountId: targetAccount.id },
+        false
+      );
+      setSelectedBankId(targetAccount.id);
+      notify(
+        `Default Bank set to ${targetAccount.accountLabel || targetAccount.docId} (${targetAccount.accountType || 'Savings'}). It will open first in Bank and be pre-selected for bank payments.`,
         'success'
       );
     });
@@ -3823,20 +3856,31 @@ export function CivicBankView({
                         {acc.accountLabel || `${accType} Account`}
                       </p>
                     </div>
-                    {acc.isDefaultUsernameReceive ? (
-                      <span
-                        title="Default account when paid by Minecraft username"
-                        className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 shrink-0"
-                      >
-                        <Star className="w-2.5 h-2.5 fill-amber-500 text-amber-600" />
-                        <span>Username Pay</span>
-                      </span>
-                    ) : isBankTeller && !accBranchMatches ? (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 shrink-0">
-                        <Lock className="w-2.5 h-2.5" />
-                        <span>Other Branch</span>
-                      </span>
-                    ) : null}
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      {targetCitizen?.defaultBankAccountId === acc.id && (
+                        <span
+                          title="Default bank opened in Bank & pre-selected on bank payments"
+                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 shrink-0"
+                        >
+                          <Star className="w-2.5 h-2.5 fill-emerald-600 text-emerald-600" />
+                          <span>Default Bank</span>
+                        </span>
+                      )}
+                      {acc.isDefaultUsernameReceive ? (
+                        <span
+                          title="Default account when paid by Minecraft username"
+                          className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 shrink-0"
+                        >
+                          <Star className="w-2.5 h-2.5 fill-amber-500 text-amber-600" />
+                          <span>Username Pay</span>
+                        </span>
+                      ) : isBankTeller && !accBranchMatches ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 shrink-0">
+                          <Lock className="w-2.5 h-2.5" />
+                          <span>Other Branch</span>
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
                   <p className="text-xs font-mono font-semibold text-emerald-700 mt-2 tabular-nums">
                     {(acc.emeraldBalance ?? 0).toLocaleString()} EMR
@@ -3940,6 +3984,26 @@ export function CivicBankView({
                           <span>Transfer Business</span>
                         </button>
                       )}
+                      {(() => {
+                        const activeOwner = citizens.find((c) => c.docId === activeBank.citizenDocId);
+                        if (!activeOwner) return null;
+                        const isDefBank = activeOwner.defaultBankAccountId === activeBank.id;
+                        return !isDefBank ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleSetDefaultBank(activeBank)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+                          >
+                            <Star className="w-3 h-3" />
+                            <span>Set Default Bank</span>
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                            <Star className="w-3 h-3 fill-emerald-600 text-emerald-600" />
+                            <span>Default Bank</span>
+                          </span>
+                        );
+                      })()}
                       {!activeBank.isDefaultUsernameReceive ? (
                         <button
                           type="button"
