@@ -420,6 +420,8 @@ export interface CivicContextValue {
   quickPayCodes: FinanceRecord[];
   paymentRequests: FinanceRecord[];
   depositChecks: FinanceRecord[];
+  cardCashbacks: FinanceRecord[];
+  cardGambles: FinanceRecord[];
   taxBills: FinanceRecord[];
   scanLogs: FinanceRecord[];
 
@@ -442,6 +444,9 @@ export interface CivicContextValue {
         | 'nonRenderChunkKeys'
         | 'renderOriginChunkX'
         | 'renderOriginChunkZ'
+        | 'cardTiers'
+        | 'cardRewardRules'
+        | 'cardTierRewards'
       >
     >
   ) => Promise<void>;
@@ -1245,6 +1250,9 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           | 'nonRenderChunkKeys'
           | 'renderOriginChunkX'
           | 'renderOriginChunkZ'
+          | 'cardTiers'
+          | 'cardRewardRules'
+          | 'cardTierRewards'
         >
       >
     ) => {
@@ -3270,6 +3278,8 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const quickPayCodes = finance.filter((f) => f.kind === 'quick_pay');
   const paymentRequests = finance.filter((f) => f.kind === 'payment_request');
   const depositChecks = finance.filter((f) => f.kind === 'deposit_check');
+  const cardCashbacks = finance.filter((f) => f.kind === 'card_cashback');
+  const cardGambles = finance.filter((f) => f.kind === 'card_gamble');
   const taxBills = finance.filter((f) => f.kind === 'tax');
   const scanLogs = finance.filter((f) => f.kind === 'scan');
 
@@ -3358,6 +3368,8 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         quickPayCodes,
         paymentRequests,
         depositChecks,
+        cardCashbacks,
+        cardGambles,
         taxBills,
         scanLogs,
         seedStarterWorld,

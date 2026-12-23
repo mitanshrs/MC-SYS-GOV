@@ -1318,6 +1318,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
               ? ` · auto-includes ${interestPaid.toLocaleString()} EMR (${interestInfo.ratePct}%) interest`
               : ''
           })`,
+          registry,
         });
 
         await upsertDoc('finance', card.id, {
@@ -1406,6 +1407,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           txType: 'TaxPayment',
           counterparty: `Federal Treasury (${tax.category || 'Civic'} Tax)`,
           note: `Tax bill ${tax.docId} settled via ${plan.methodLabel}`,
+          registry,
         });
 
         await upsertDoc('finance', tax.id, {
@@ -1502,6 +1504,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           txType: 'PriorityFee',
           counterparty: `Priority Approval Queue (${targetBoostApproval.targetDocId})`,
           note: `Priority queue boost +${boostAddIon} ION for ${targetBoostApproval.targetDocId}`,
+          registry,
         });
 
         const nextTotalPriorityIon = Number(

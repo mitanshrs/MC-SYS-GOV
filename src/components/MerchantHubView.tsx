@@ -40,6 +40,7 @@ import {
 import { FindBar } from './FindBar';
 import { CitizenCodeInput } from './CitizenCodeInput';
 import { DynamicUpiQrCard, formatPaymentNumberDisplay } from './DynamicUpiQrCard';
+import { queueCardCashbackIfEligible } from '../lib/cardRewards';
 
 const BUSINESS_CATEGORIES = [
   'Retail',
@@ -1065,6 +1066,20 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
         });
       }
 
+      if (card && customerBank && (card.cardNetwork === 'Visa' || card.cardNetwork === 'Mastercard')) {
+        await queueCardCashbackIfEligible({
+          upsertDoc,
+          card,
+          bankAccount: customerBank,
+          txId,
+          amountEmr: customerChargeEmr,
+          merchantDocId: activeMerchant.docId,
+          merchantName: activeMerchant.businessName,
+          registry,
+          earnedAtIso: timestamp,
+        });
+      }
+
       // Credit Merchant Business Bank Account (net after merchant-absorbed card payment tax if unticked)
       const merchTx: BankTransaction = {
         id: `tx_${Date.now()}_mrx`,
@@ -1336,6 +1351,20 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
         await upsertDoc('finance', linkedBank.id, {
           emeraldBalance: Number(((linkedBank.emeraldBalance ?? 0) - customerChargeEmr).toFixed(2)),
           transactions: [custTx, ...(linkedBank.transactions || [])].slice(0, 100),
+        });
+      }
+
+      if (card && linkedBank && (card.cardNetwork === 'Visa' || card.cardNetwork === 'Mastercard')) {
+        await queueCardCashbackIfEligible({
+          upsertDoc,
+          card,
+          bankAccount: linkedBank,
+          txId,
+          amountEmr: customerChargeEmr,
+          merchantDocId: activeMerchant.docId,
+          merchantName: activeMerchant.businessName,
+          registry,
+          earnedAtIso: timestamp,
         });
       }
 

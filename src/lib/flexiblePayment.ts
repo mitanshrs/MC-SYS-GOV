@@ -4,6 +4,7 @@ import {
   Citizen,
   FinanceRecord,
   FlexiblePaymentMethod,
+  RegistryMeta,
 } from '../types/civic';
 import {
   getBankAccountLimits,
@@ -17,6 +18,7 @@ import {
 } from './bankEconomics';
 import { verifySecret } from './security';
 import { generateBankTxId, generateDocId, ionToEmr } from './currency';
+import { queueCardCashbackIfEligible } from './cardRewards';
 
 export type PaymentSourceMode =
   | 'own_bank'
@@ -749,6 +751,7 @@ export async function executeFlexibleDebit(params: {
   merchantId?: string;
   merchantDocId?: string;
   merchantName?: string;
+  registry?: RegistryMeta | null;
 }): Promise<{ txId: string; timestamp: string }> {
   const {
     plan,
@@ -762,6 +765,7 @@ export async function executeFlexibleDebit(params: {
     merchantId,
     merchantDocId,
     merchantName,
+    registry,
   } = params;
 
   const timestamp = new Date().toISOString();
@@ -935,6 +939,20 @@ export async function executeFlexibleDebit(params: {
           // Non-fatal alert error
         }
       }
+    }
+
+    if (plan.payerBank && (card.cardNetwork === 'Visa' || card.cardNetwork === 'Mastercard')) {
+      await queueCardCashbackIfEligible({
+        upsertDoc,
+        card,
+        bankAccount: plan.payerBank,
+        txId,
+        amountEmr: amtEmr,
+        merchantDocId,
+        merchantName: merchantName || counterparty,
+        registry,
+        earnedAtIso: timestamp,
+      });
     }
 
     return { txId, timestamp };

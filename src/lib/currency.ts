@@ -227,7 +227,7 @@ export function generateAgentAccessCode(): string {
 }
 
 export function generateBankTxId(
-  prefix: 'DP' | 'WD' | 'UP' | 'CC' | 'QP' | 'MR' | 'RF' | 'IN' | 'TR' | 'PN' | 'PR',
+  prefix: 'DP' | 'WD' | 'UP' | 'CC' | 'QP' | 'MR' | 'RF' | 'IN' | 'TR' | 'PN' | 'PR' | 'CB' | 'RW' | 'GM',
   branchOrScope?: string,
   usedIds?: Iterable<string | undefined | null>
 ): string {

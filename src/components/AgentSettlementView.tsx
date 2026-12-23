@@ -46,6 +46,7 @@ import {
 import { DualCurrencyDisplay } from './ProvenanceFooter';
 import { FindBar } from './FindBar';
 import { DynamicUpiQrCard, formatPaymentNumberDisplay } from './DynamicUpiQrCard';
+import { queueCardCashbackIfEligible } from '../lib/cardRewards';
 
 const REGISTRY_ID = 'main';
 const QUICK_POS_AMOUNTS = [10, 25, 50, 100, 250];
@@ -612,6 +613,20 @@ export function AgentSettlementView({
         });
       }
 
+      if (card && customerBank && (card.cardNetwork === 'Visa' || card.cardNetwork === 'Mastercard')) {
+        await queueCardCashbackIfEligible({
+          upsertDoc,
+          card,
+          bankAccount: customerBank,
+          txId,
+          amountEmr: customerChargeEmr,
+          merchantDocId: activeShop.docId,
+          merchantName: `${activeShop.name} (Gov Agent)`,
+          registry,
+          earnedAtIso: timestamp,
+        });
+      }
+
       // 2. Credit Government Treasury directly via Agent Shop onlineSalesIon (NO private/agent bank account credited!)
       const govCreditIon = Math.max(1, emrToIon(govNetEmr, emrPerIon));
       const commIon = Math.max(
@@ -845,6 +860,20 @@ export function AgentSettlementView({
           ),
           lastMovementAt: timestamp,
           transactions: [custTx, ...(linkedBank.transactions || [])].slice(0, 100),
+        });
+      }
+
+      if (card && linkedBank && (card.cardNetwork === 'Visa' || card.cardNetwork === 'Mastercard')) {
+        await queueCardCashbackIfEligible({
+          upsertDoc,
+          card,
+          bankAccount: linkedBank,
+          txId,
+          amountEmr: customerChargeEmr,
+          merchantDocId: activeShop.docId,
+          merchantName: `${activeShop.name} (Gov Agent)`,
+          registry,
+          earnedAtIso: timestamp,
         });
       }
 

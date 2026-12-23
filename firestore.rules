@@ -99,6 +99,7 @@ service cloud.firestore {
           'name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig',
           'adminPasscodeHash', 'worldSeed', 'worldVersion', 'worldEdition', 'disableSeedViewForEveryone',
           'nonRenderCutoffChunks', 'nonRenderChunkKeys', 'renderOriginChunkX', 'renderOriginChunkZ',
+          'cardTiers', 'cardRewardRules', 'cardTierRewards',
           'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -108,15 +109,18 @@ service cloud.firestore {
         && isValidId(data.ownerId)
         && data.tierConfigs is list && data.tierConfigs.size() <= 10
         && data.discountConfig is map
-        && isValidOptionalString(data, 'adminPasscodeHash', 160)
-        && isValidOptionalString(data, 'worldSeed', 64)
-        && isValidOptionalString(data, 'worldVersion', 40)
-        && isValidOptionalEnum(data, 'worldEdition', ['Bedrock', 'Java'])
-        && isValidOptionalBool(data, 'disableSeedViewForEveryone')
-        && isValidOptionalNumber(data, 'nonRenderCutoffChunks')
-        && (!('nonRenderChunkKeys' in data) || data.nonRenderChunkKeys == null || (data.nonRenderChunkKeys is list && data.nonRenderChunkKeys.size() <= 200 && (data.nonRenderChunkKeys.size() == 0 || data.nonRenderChunkKeys[0] is string)))
-        && isValidOptionalNumber(data, 'renderOriginChunkX')
-        && isValidOptionalNumber(data, 'renderOriginChunkZ')
+        && (!('adminPasscodeHash' in data) || data.adminPasscodeHash == null || (data.adminPasscodeHash is string && data.adminPasscodeHash.size() <= 160))
+        && (!('worldSeed' in data) || data.worldSeed == null || (data.worldSeed is string && data.worldSeed.size() <= 64))
+        && (!('worldVersion' in data) || data.worldVersion == null || (data.worldVersion is string && data.worldVersion.size() <= 40))
+        && (!('worldEdition' in data) || data.worldEdition == null || data.worldEdition in ['Bedrock', 'Java'])
+        && (!('disableSeedViewForEveryone' in data) || data.disableSeedViewForEveryone == null || data.disableSeedViewForEveryone is bool)
+        && (!('nonRenderCutoffChunks' in data) || data.nonRenderCutoffChunks == null || data.nonRenderCutoffChunks is number)
+        && (!('nonRenderChunkKeys' in data) || data.nonRenderChunkKeys == null || (data.nonRenderChunkKeys is list && data.nonRenderChunkKeys.size() <= 200))
+        && (!('renderOriginChunkX' in data) || data.renderOriginChunkX == null || data.renderOriginChunkX is number)
+        && (!('renderOriginChunkZ' in data) || data.renderOriginChunkZ == null || data.renderOriginChunkZ is number)
+        && (!('cardTiers' in data) || data.cardTiers == null || (data.cardTiers is list && data.cardTiers.size() <= 30))
+        && (!('cardRewardRules' in data) || data.cardRewardRules == null || (data.cardRewardRules is list && data.cardRewardRules.size() <= 60))
+        && (!('cardTierRewards' in data) || data.cardTierRewards == null || (data.cardTierRewards is list && data.cardTierRewards.size() <= 60))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -562,6 +566,10 @@ service cloud.firestore {
         && isValidOptionalNonNegNumber(data, 'creditInterestAccruedEmr')
         && isValidOptionalString(data, 'lastInterestAppliedAt', 40)
         && isValidOptionalBool(data, 'upiCreditEnabled')
+        && (!('cardTierId' in data) || data.cardTierId == null || (data.cardTierId is string && data.cardTierId.size() <= 64))
+        && (!('cardTierName' in data) || data.cardTierName == null || (data.cardTierName is string && data.cardTierName.size() <= 48))
+        && (!('cardTierRank' in data) || data.cardTierRank == null || (data.cardTierRank is number && data.cardTierRank >= 0))
+        && (!('claimedTierRewardIds' in data) || data.claimedTierRewardIds == null || (data.claimedTierRewardIds is list && data.claimedTierRewardIds.size() <= 40))
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'madeByMark', 80)
         && isValidOptionalString(data, 'approvedByMark', 80)
@@ -575,10 +583,36 @@ service cloud.firestore {
           'cardPinHash', 'cardPinSet', 'cardExpThresholdPct', 'cardWithdrawalLimitEmr',
           'transactionLimitEmr', 'quickPayEnabled', 'quickPayLimitEmr', 'upiPayLimitEmr',
           'creditLimitEmr', 'creditUsedEmr', 'interestRatePct', 'creditInterestAccruedEmr',
-          'lastInterestAppliedAt', 'upiCreditEnabled', 'status',
+          'lastInterestAppliedAt', 'upiCreditEnabled', 'cardTierId', 'cardTierName',
+          'cardTierRank', 'claimedTierRewardIds', 'status',
           'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
         ])
         && isValidCardFields(data);
+    }
+
+    function isValidCardCashbackRecord(data) {
+      return data.keys().hasOnly([
+          'kind', 'docId', 'citizenDocId', 'cardId', 'cardLast4', 'cardNetwork',
+          'bankAccountId', 'bankDocId', 'branchCode', 'txId', 'txAmountEmr',
+          'merchantDocId', 'merchantName', 'ruleId', 'ruleTitle', 'rewardAmountEmr',
+          'earnedAt', 'payoutDueAt', 'paidAt', 'refundTxId', 'status', 'madeByMark',
+          'createdAt', 'updatedAt'
+        ])
+        && (!('rewardAmountEmr' in data) || (data.rewardAmountEmr is number && data.rewardAmountEmr >= 0))
+        && (!('txAmountEmr' in data) || (data.txAmountEmr is number && data.txAmountEmr >= 0))
+        && (!('status' in data) || data.status in ['Pending', 'Paid']);
+    }
+
+    function isValidCardGambleRecord(data) {
+      return data.keys().hasOnly([
+          'kind', 'docId', 'citizenDocId', 'cardId', 'cardLast4', 'cardNetwork',
+          'bankAccountId', 'bankDocId', 'branchCode', 'txId', 'txAmountEmr',
+          'oddsPct', 'outcome', 'rollValue', 'wheelAngleDeg', 'rewardAmountEmr',
+          'refundTxId', 'earnedAt', 'status', 'madeByMark', 'createdAt', 'updatedAt'
+        ])
+        && (!('txAmountEmr' in data) || (data.txAmountEmr is number && data.txAmountEmr >= 0))
+        && (!('oddsPct' in data) || (data.oddsPct is number && data.oddsPct >= 0 && data.oddsPct <= 100))
+        && (!('outcome' in data) || data.outcome in ['Won', 'Lost']);
     }
 
     function isValidBankRequestFields(data) {
@@ -860,7 +894,9 @@ service cloud.firestore {
           (data.kind == 'payment_request' && isValidPaymentRequestRecord(data)) ||
           (data.kind == 'deposit_check' && isValidDepositCheckRecord(data)) ||
           (data.kind == 'tax' && isValidTaxRecord(data)) ||
-          (data.kind == 'scan' && isValidScanRecord(data))
+          (data.kind == 'scan' && isValidScanRecord(data)) ||
+          (data.kind == 'card_cashback' && isValidCardCashbackRecord(data)) ||
+          (data.kind == 'card_gamble' && isValidCardGambleRecord(data))
         );
     }
 
@@ -896,6 +932,7 @@ service cloud.firestore {
               'quickPayEnabled', 'quickPayLimitEmr', 'upiPayLimitEmr',
               'creditLimitEmr', 'creditUsedEmr', 'interestRatePct',
               'creditInterestAccruedEmr', 'lastInterestAppliedAt', 'upiCreditEnabled',
+              'cardTierId', 'cardTierName', 'cardTierRank', 'claimedTierRewardIds',
               'status', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
             ])) ||
           (data.kind == 'bank_request'
@@ -954,6 +991,16 @@ service cloud.firestore {
             && isValidScanFields(data)
             && diffKeys.hasOnly([
               'verdict', 'createdAt', 'updatedAt'
+            ])) ||
+          (data.kind == 'card_cashback'
+            && isValidCardCashbackRecord(data)
+            && diffKeys.hasOnly([
+              'status', 'paidAt', 'refundTxId', 'createdAt', 'updatedAt'
+            ])) ||
+          (data.kind == 'card_gamble'
+            && isValidCardGambleRecord(data)
+            && diffKeys.hasOnly([
+              'status', 'createdAt', 'updatedAt'
             ]))
         );
     }
@@ -984,6 +1031,7 @@ service cloud.firestore {
             'name', 'emrPerIon', 'seeded', 'tierConfigs', 'discountConfig',
             'worldSeed', 'worldVersion', 'worldEdition', 'disableSeedViewForEveryone',
             'nonRenderCutoffChunks', 'nonRenderChunkKeys', 'renderOriginChunkX', 'renderOriginChunkZ',
+            'cardTiers', 'cardRewardRules', 'cardTierRewards',
             'updatedAt'
           ]))
         );

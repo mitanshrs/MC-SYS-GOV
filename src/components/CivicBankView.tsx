@@ -10,6 +10,7 @@ import {
   ClipboardCheck,
   Copy,
   CreditCard,
+  Dices,
   Flag,
   KeyRound,
   Landmark,
@@ -85,6 +86,15 @@ import { PinPromptModal } from './PinPromptModal';
 import { BankSecurityPinsPanel } from './BankSecurityPinsPanel';
 import { DenominationCounterPanel } from './DenominationCounterPanel';
 import { resolveCitizenDefaultBank } from '../lib/flexiblePayment';
+import { CardRewardsAndGamblePanel, RewardsPanelTab } from './CardRewardsAndGamblePanel';
+import {
+  getEffectiveCardTiers,
+  getTierBadgeClasses,
+  isMastercard,
+  isVisaOrMastercard,
+  queueCardCashbackIfEligible,
+  resolveCardTier,
+} from '../lib/cardRewards';
 
 const ACCOUNT_TYPES: BankAccountType[] = ['Savings', 'Current', 'Business'];
 const CARD_NETWORKS: CardNetwork[] = ['RuPay', 'Visa', 'Mastercard'];
@@ -114,6 +124,7 @@ export function CivicBankView({
     bankCards,
     bankRequests,
     depositChecks,
+    cardCashbacks,
     merchants,
     taxBills,
     operatorSession,
@@ -383,6 +394,7 @@ export function CivicBankView({
   const [newCardNetwork, setNewCardNetwork] = useState<CardNetwork>('RuPay');
   const [newCardDebitLimit, setNewCardDebitLimit] = useState(DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR);
   const [newCardCreditLimit, setNewCardCreditLimit] = useState(1000);
+  const [newCardTierId, setNewCardTierId] = useState<string>('');
   const [cardSpendTargetId, setCardSpendTargetId] = useState<string>('');
   const [cardSpendAmt, setCardSpendAmt] = useState(50);
   const [cardSpendMemo, setCardSpendMemo] = useState('');
@@ -400,6 +412,22 @@ export function CivicBankView({
   const [editCardExpThresholdPct, setEditCardExpThresholdPct] = useState<number>(
     DEFAULT_CARD_EXP_THRESHOLD_PCT
   );
+  const [editCardTierId, setEditCardTierId] = useState<string>('');
+
+  // Card Rewards & Gamble Wheel focus state
+  const rewardsSectionRef = useRef<HTMLDivElement | null>(null);
+  const [rewardsFocusTab, setRewardsFocusTab] = useState<RewardsPanelTab | undefined>(undefined);
+  const [rewardsFocusCardId, setRewardsFocusCardId] = useState<string | undefined>(undefined);
+  const [rewardsFocusNonce, setRewardsFocusNonce] = useState<number>(0);
+  const cardTiersList = useMemo(() => getEffectiveCardTiers(registry), [registry]);
+  const jumpToRewards = (tab: RewardsPanelTab, cardId?: string) => {
+    setRewardsFocusTab(tab);
+    setRewardsFocusCardId(cardId);
+    setRewardsFocusNonce((n) => n + 1);
+    window.setTimeout(() => {
+      rewardsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
 
   // Inline Fraud Dispute & Refund Request state (Ledger)
   const [disputingTxId, setDisputingTxId] = useState<string>('');
@@ -2028,6 +2056,19 @@ export function CivicBankView({
               }
             : {}),
           upiCreditEnabled: isUpiCredit,
+          ...(qPayEligible
+            ? (() => {
+                const picked =
+                  cardTiersList.find((t) => t.id === newCardTierId) || cardTiersList[0];
+                return picked
+                  ? {
+                      cardTierId: picked.id,
+                      cardTierName: picked.name,
+                      cardTierRank: picked.rank,
+                    }
+                  : {};
+              })()
+            : {}),
           status: 'Active',
           madeByMark: mark,
           approvedByMark: mark,
@@ -2108,6 +2149,9 @@ export function CivicBankView({
     setEditCardQPayLimit(lim.quickPayLimitEmr || lim.maxQuickPayLimitEmr || 250);
     setEditCardUpiPayLimit(lim.upiPayLimitEmr || lim.maxUpiPayLimitEmr || lim.transactionLimitEmr);
     setEditCardExpThresholdPct(clampCardExpThresholdPct(card.cardExpThresholdPct));
+    setEditCardTierId(
+      isVisaOrMastercard(card) ? resolveCardTier(card, registry).id : ''
+    );
   };
 
   const handleSaveCardLimits = async (card: FinanceRecord) => {
@@ -2165,6 +2209,14 @@ export function CivicBankView({
     }
     if (clampedUpiLimit !== undefined) {
       patch.upiPayLimitEmr = clampedUpiLimit;
+    }
+    if (qPayEligible && isBankTeller && isAccountAtActiveBranch && editCardTierId) {
+      const picked = cardTiersList.find((t) => t.id === editCardTierId);
+      if (picked) {
+        patch.cardTierId = picked.id;
+        patch.cardTierName = picked.name;
+        patch.cardTierRank = picked.rank;
+      }
     }
 
     await runSafe(async () => {
@@ -2258,9 +2310,26 @@ export function CivicBankView({
         `Big Credit Card Spend (${cardSpendAmt.toLocaleString()} EMR)`,
         `${txId}: Charged ${cardSpendAmt.toLocaleString()} EMR to ${card.cardNetwork} Credit •••• ${card.cardLast4} (${cardSpendMemo.trim() || 'Pay Later'}).`
       );
+      let cbNote = '';
+      if (isVisaOrMastercard(card)) {
+        const cbRes = await queueCardCashbackIfEligible({
+          upsertDoc,
+          card,
+          bankAccount: activeBank,
+          txId,
+          amountEmr: cardSpendAmt,
+          registry,
+        });
+        if (cbRes.queuedCount > 0) {
+          cbNote = ` · +${cbRes.totalRewardEmr.toLocaleString()} EMR cashback scheduled (7d)`;
+        }
+      }
       setCardSpendTargetId('');
       setCardSpendMemo('');
-      notify(`${txId}: Charged ${cardSpendAmt} EMR to ${card.cardNetwork} Credit •••• ${card.cardLast4} (Pay Later)`, 'success');
+      notify(
+        `${txId}: Charged ${cardSpendAmt} EMR to ${card.cardNetwork} Credit •••• ${card.cardLast4} (Pay Later)${cbNote}`,
+        'success'
+      );
     });
   };
 
@@ -4802,6 +4871,27 @@ export function CivicBankView({
                         Issue {newCardNetwork} {newCardType}
                       </button>
                     </div>
+                    {(newCardNetwork === 'Visa' || newCardNetwork === 'Mastercard') && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <label className="text-[11px] font-medium text-slate-600">
+                          Card Tier ({newCardNetwork}):
+                        </label>
+                        <select
+                          value={newCardTierId || cardTiersList[0]?.id || ''}
+                          onChange={(e) => setNewCardTierId(e.target.value)}
+                          className="px-2.5 py-1 text-xs bg-white border border-slate-300 rounded-lg"
+                        >
+                          {cardTiersList.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name} (Rank {t.rank})
+                            </option>
+                          ))}
+                        </select>
+                        <span className="text-[10px] text-slate-500">
+                          Unlocks fixed rewards &amp; tier-gated cashback rules.
+                        </span>
+                      </div>
+                    )}
                     <p className="text-[11px] text-slate-500">
                       {newCardType === 'Credit'
                         ? `Credit Withdrawal Limit defaults to 30% of Bank Spending Limit (${Math.floor(
@@ -4917,6 +5007,29 @@ export function CivicBankView({
                                     · PIN Set
                                   </span>
                                 )}
+                                {isVisaOrMastercard(card) && (() => {
+                                  const t = resolveCardTier(card, registry);
+                                  const pendingCb = cardCashbacks
+                                    .filter((cb) => cb.cardId === card.id && cb.status === 'Pending')
+                                    .reduce((s, cb) => s + (cb.rewardAmountEmr ?? 0), 0);
+                                  return (
+                                    <>
+                                      <span
+                                        className={`px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded ${getTierBadgeClasses(
+                                          t.colorHint,
+                                          isCredit && !isFrozen
+                                        )}`}
+                                      >
+                                        {t.name} · R{t.rank}
+                                      </span>
+                                      {pendingCb > 0 && (
+                                        <span className="text-[10px] font-mono text-emerald-500 font-semibold">
+                                          +{Number(pendingCb.toFixed(2))} CB pending
+                                        </span>
+                                      )}
+                                    </>
+                                  );
+                                })()}
                               </div>
                               <p
                                 className={`text-[11px] font-mono mt-0.5 ${
@@ -5191,6 +5304,29 @@ export function CivicBankView({
                                   </p>
                                 )}
 
+                                {lim.qPayEligible && isBankTeller && isAccountAtActiveBranch && (
+                                  <div className="pt-2 border-t border-slate-500/20">
+                                    <label className="block text-[10px] opacity-80 mb-0.5">
+                                      Card Rewards Tier (Bank Teller)
+                                    </label>
+                                    <select
+                                      value={editCardTierId}
+                                      onChange={(e) => setEditCardTierId(e.target.value)}
+                                      className={`w-full px-2 py-1 text-xs border rounded ${
+                                        isCredit && !isFrozen
+                                          ? 'bg-slate-900 text-white border-slate-600'
+                                          : 'bg-slate-50 text-slate-900 border-slate-300'
+                                      }`}
+                                    >
+                                      {cardTiersList.map((t) => (
+                                        <option key={t.id} value={t.id}>
+                                          {t.name} (Rank {t.rank})
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                )}
+
                                 {/* POS Card EXP Required Threshold (11%–30%, Default 20%) */}
                                 <div className="pt-2 border-t border-slate-500/20">
                                   <label className="block text-[10px] opacity-85 mb-0.5">
@@ -5336,12 +5472,58 @@ export function CivicBankView({
                                 <span>{isFrozen ? 'Unfreeze' : 'Freeze'}</span>
                               </button>
                             )}
+                            {isMastercard(card) && (
+                              <button
+                                type="button"
+                                onClick={() => jumpToRewards('gamble', card.id)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md cursor-pointer ${
+                                  isCredit && !isFrozen
+                                    ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40 hover:bg-amber-500/30'
+                                    : 'bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100'
+                                }`}
+                              >
+                                <Dices className="w-3 h-3" />
+                                <span>Gamble Wheel</span>
+                              </button>
+                            )}
+                            {isVisaOrMastercard(card) && (
+                              <button
+                                type="button"
+                                onClick={() => jumpToRewards('tiers', card.id)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer ${
+                                  isCredit && !isFrozen
+                                    ? 'bg-white/10 text-emerald-200 border border-white/20 hover:bg-white/20'
+                                    : 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                                }`}
+                              >
+                                <Star className="w-3 h-3" />
+                                <span>Rewards</span>
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
                     })}
                   </div>
                 )}
+              </div>
+
+              {/* Visa & Mastercard Rewards, Tiers & Gamble Wheel Hub */}
+              <div ref={rewardsSectionRef}>
+                <CardRewardsAndGamblePanel
+                  activeBank={activeBank}
+                  activeBankCards={activeBankCards}
+                  canManageRewards={isBankTeller || isRegistryOwner}
+                  isGovTeller={isBankTeller}
+                  actorMark={
+                    operatorSession?.officialMark ||
+                    activeBank.citizenDocId ||
+                    'CARDHOLDER'
+                  }
+                  focusTab={rewardsFocusTab}
+                  focusCardId={rewardsFocusCardId}
+                  focusNonce={rewardsFocusNonce}
+                />
               </div>
 
               {/* UPI Instant Payment (with RuPay Credit Card option!) + UPI Handle Manager */}

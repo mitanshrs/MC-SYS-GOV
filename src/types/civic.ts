@@ -70,6 +70,40 @@ export interface DiscountConfig {
   maxDiscountPct: number;
 }
 
+export interface CardTierDef {
+  id: string;
+  name: string;
+  rank: number; // Higher rank = higher tier (for "on or above that tier" rewards)
+  colorHint?: 'slate' | 'sky' | 'amber' | 'emerald' | 'violet' | 'rose';
+  description?: string;
+  networks: ('Visa' | 'Mastercard')[];
+}
+
+export interface CardRewardRule {
+  id: string;
+  title: string;
+  enabled: boolean;
+  networks: ('Visa' | 'Mastercard')[];
+  merchantDocIds?: string[]; // empty/undefined = all stores & card spends
+  minSpendEmr?: number;
+  minTierRank?: number;
+  cashbackPct?: number;
+  fixedBonusEmr?: number;
+  maxCashbackEmr?: number;
+  payoutDelayDays?: number; // defaults to 7 days
+  rewardNote?: string;
+}
+
+export interface CardTierFixedReward {
+  id: string;
+  title: string;
+  minTierRank: number;
+  networks: ('Visa' | 'Mastercard')[];
+  bonusEmr?: number;
+  perkLabel?: string;
+  enabled: boolean;
+}
+
 export interface RegistryMeta {
   id: string;
   name: string;
@@ -88,6 +122,9 @@ export interface RegistryMeta {
   renderOriginChunkZ?: number;
   tierConfigs: TierConfig[];
   discountConfig: DiscountConfig;
+  cardTiers?: CardTierDef[];
+  cardRewardRules?: CardRewardRule[];
+  cardTierRewards?: CardTierFixedReward[];
 }
 
 export type TerritoryKind = 'nation' | 'state' | 'city' | 'special';
@@ -655,7 +692,10 @@ export interface BankTransaction {
     | 'CreditInterest'
     | 'Refund'
     | 'DepositReversal'
-    | 'CardPaymentTax';
+    | 'CardPaymentTax'
+    | 'CashbackPayout'
+    | 'TierReward'
+    | 'GambleRefund';
   amountEmr?: number;
   amountIon?: number;
   counterparty?: string;
@@ -674,6 +714,10 @@ export interface BankTransaction {
   cardTaxPaidBy?: 'Free' | 'Customer' | 'Merchant';
   refunded?: boolean;
   disputeStatus?: 'None' | 'Pending' | 'Refunded' | 'Declined';
+  gambledStatus?: 'None' | 'Won' | 'Lost';
+  gambleOddsPct?: number;
+  gambleId?: string;
+  cashbackPendingEmr?: number;
   note: string;
 }
 
@@ -690,8 +734,10 @@ export interface FinanceRecord {
     | 'merchant'
     | 'quick_pay'
     | 'payment_request'
-    | 'deposit_check';
-  docId: string; // BK-xxxx, BR-xxxx, TX-xxxx, SC-xxxx, CD-xxxx, BTR-xxxx, OTP-xxxx, FRD-xxxx, ALR-xxxx, MR-xxxx, QP-xxxx, PN-xxxx, DCK-xxxx
+    | 'deposit_check'
+    | 'card_cashback'
+    | 'card_gamble';
+  docId: string; // BK-xxxx, BR-xxxx, TX-xxxx, SC-xxxx, CD-xxxx, BTR-xxxx, OTP-xxxx, FRD-xxxx, ALR-xxxx, MR-xxxx, QP-xxxx, PN-xxxx, DCK-xxxx, CBK-xxxx, GMB-xxxx
   citizenDocId?: string;
   // Branch & Multi-Account Banking fields
   branchCode?: string; // e.g. BR-MC01-MAIN
@@ -734,6 +780,10 @@ export interface FinanceRecord {
   creditInterestAccruedEmr?: number; // Unpaid accrued credit card interest
   lastInterestAppliedAt?: string;
   upiCreditEnabled?: boolean;
+  cardTierId?: string;
+  cardTierName?: string;
+  cardTierRank?: number;
+  claimedTierRewardIds?: string[];
   // Merchant fields (kind === 'merchant')
   businessName?: string;
   businessCategory?: string;
@@ -795,12 +845,27 @@ export interface FinanceRecord {
     | 'InterestPayout'
     | 'PaymentRequest'
     | 'AgentAccess'
-    | 'DepositMismatch';
+    | 'DepositMismatch'
+    | 'CardReward';
   severity?: 'info' | 'warning' | 'high';
   title?: string;
   message?: string;
   amountEmr?: number;
   read?: boolean;
+  // Card Cashback & Mastercard Gamble fields (kind === 'card_cashback' | 'card_gamble')
+  txId?: string;
+  txAmountEmr?: number;
+  ruleId?: string;
+  ruleTitle?: string;
+  rewardAmountEmr?: number;
+  earnedAt?: string;
+  payoutDueAt?: string;
+  paidAt?: string;
+  oddsPct?: number;
+  outcome?: 'Won' | 'Lost';
+  rollValue?: number;
+  wheelAngleDeg?: number;
+  refundTxId?: string;
   // Deposit Checker Chest -> Money Safe & Dual Mismatch Audit fields (kind === 'deposit_check')
   depositTxId?: string; // Matching teller DP- tag ID on physical bag / chest box
   chestStatus?: 'InChest' | 'InSafe' | 'HeldMismatch';
