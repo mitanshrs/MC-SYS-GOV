@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowLeftRight,
@@ -13,6 +13,7 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Star,
   UserCheck,
   Wallet,
 } from 'lucide-react';
@@ -133,13 +134,53 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   const [receipt, setReceipt] = useState<PaymentReceipt | null>(null);
   const [pinRequest, setPinRequest] = useState<PendingPinRequest | null>(null);
 
-  // Send Money & Payment Number Source (Own Bank Account or RuPay Credit UPI)
-  const defaultSourceKey = myBanks[0]
+  // Independent per-tab Payment Source defaults (Send, Pay #, Bills)
+  const isValidSourceKey = (key: string | undefined | null): key is string => {
+    if (!key) return false;
+    if (key.startsWith('bank:')) {
+      return myBanks.some((b) => b.id === key.slice(5));
+    }
+    if (key.startsWith('card:')) {
+      return myRupayCreditCards.some((c) => c.id === key.slice(5));
+    }
+    return false;
+  };
+
+  const fallbackSendSourceKey = myBanks[0]
     ? `bank:${myBanks[0].id}`
     : myRupayCreditCards[0]
       ? `card:${myRupayCreditCards[0].id}`
       : '';
-  const [sourceKey, setSourceKey] = useState<string>(defaultSourceKey);
+  const defaultBankForNonSend = resolveCitizenDefaultBank(myBanks, citizen);
+  const fallbackPayNumSourceKey = defaultBankForNonSend
+    ? `bank:${defaultBankForNonSend.id}`
+    : myRupayCreditCards[0]
+      ? `card:${myRupayCreditCards[0].id}`
+      : '';
+
+  const [sendSourceKey, setSendSourceKey] = useState<string>(
+    citizen.defaultSendSourceKey || fallbackSendSourceKey
+  );
+  const [payNumSourceKey, setPayNumSourceKey] = useState<string>(
+    citizen.defaultPayNumSourceKey || fallbackPayNumSourceKey
+  );
+  const [savingDefaultKey, setSavingDefaultKey] = useState<string>('');
+
+  // Keep local selections in sync when saved per-tab defaults change externally
+  useEffect(() => {
+    if (isValidSourceKey(citizen.defaultSendSourceKey)) {
+      setSendSourceKey(citizen.defaultSendSourceKey);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [citizen.defaultSendSourceKey, myBanks.length, myRupayCreditCards.length]);
+
+  useEffect(() => {
+    if (isValidSourceKey(citizen.defaultPayNumSourceKey)) {
+      setPayNumSourceKey(citizen.defaultPayNumSourceKey);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [citizen.defaultPayNumSourceKey, myBanks.length, myRupayCreditCards.length]);
+
   const [recipientQuery, setRecipientQuery] = useState('');
   const [sendAmount, setSendAmount] = useState('');
   const [sendNote, setSendNote] = useState('');
@@ -151,11 +192,34 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   const [pnCreateReceiveBankId, setPnCreateReceiveBankId] = useState(myBanks[0]?.id || '');
   const [pnCreateTargetUpi, setPnCreateTargetUpi] = useState('');
 
-  // Bills state (defaults to citizen's Default Bank & Default Pay Method when supported)
-  const [billPayBankId, setBillPayBankId] = useState<string>('');
+  // Bills state (uses Bills tab's own default bank/currency when set, otherwise global Default Bank)
+  const [billPayBankId, setBillPayBankId] = useState<string>(
+    citizen.defaultBillsBankAccountId || ''
+  );
   const [billFlexSelection, setBillFlexSelection] = useState<FlexibleChargeSelection>({
     mode: 'own_bank',
+    bankId:
+      citizen.defaultBillsBankAccountId ||
+      resolveCitizenDefaultBank(myBanks, citizen)?.id ||
+      undefined,
   });
+  useEffect(() => {
+    const preferredBillsBankId =
+      myBanks.find((b) => b.id === citizen.defaultBillsBankAccountId)?.id ||
+      resolveCitizenDefaultBank(myBanks, citizen)?.id;
+    if (preferredBillsBankId) {
+      setBillPayBankId((prev) => prev || preferredBillsBankId);
+      setBillFlexSelection((prev) => ({
+        ...prev,
+        bankId:
+          citizen.defaultBillsBankAccountId &&
+          myBanks.some((b) => b.id === citizen.defaultBillsBankAccountId)
+            ? citizen.defaultBillsBankAccountId
+            : prev.bankId || preferredBillsBankId,
+      }));
+    }
+  }, [citizen.defaultBillsBankAccountId, myBanks, citizen]);
+
   const [cardPayAmounts, setCardPayAmounts] = useState<Record<string, string>>({});
   const [taxPayCurrency, setTaxPayCurrency] = useState<Record<string, 'EMR' | 'MAT'>>({});
 
@@ -174,24 +238,59 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   const [historySearch, setHistorySearch] = useState('');
 
   // Ensure selected IDs stay valid if accounts load or change
-  const effectiveSourceKey = useMemo(() => {
-    if (sourceKey.startsWith('bank:')) {
-      const id = sourceKey.slice(5);
-      if (myBanks.some((b) => b.id === id)) return sourceKey;
-    } else if (sourceKey.startsWith('card:')) {
-      const id = sourceKey.slice(5);
-      if (myRupayCreditCards.some((c) => c.id === id)) return sourceKey;
+  const effectiveSendSourceKey = useMemo(() => {
+    if (isValidSourceKey(sendSourceKey)) return sendSourceKey;
+    if (isValidSourceKey(citizen.defaultSendSourceKey)) return citizen.defaultSendSourceKey;
+    return fallbackSendSourceKey;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sendSourceKey, citizen.defaultSendSourceKey, fallbackSendSourceKey, myBanks, myRupayCreditCards]);
+
+  const effectivePayNumSourceKey = useMemo(() => {
+    if (isValidSourceKey(payNumSourceKey)) return payNumSourceKey;
+    if (isValidSourceKey(citizen.defaultPayNumSourceKey)) return citizen.defaultPayNumSourceKey;
+    return fallbackPayNumSourceKey;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payNumSourceKey, citizen.defaultPayNumSourceKey, fallbackPayNumSourceKey, myBanks, myRupayCreditCards]);
+
+  const resolveBankFromSourceKey = (key: string): FinanceRecord | null => {
+    if (!key.startsWith('bank:')) return null;
+    return myBanks.find((b) => b.id === key.slice(5)) || null;
+  };
+
+  const resolveCardFromSourceKey = (key: string): FinanceRecord | null => {
+    if (!key.startsWith('card:')) return null;
+    return myRupayCreditCards.find((c) => c.id === key.slice(5)) || null;
+  };
+
+  const handleSaveTabDefault = async (
+    tabKey: string,
+    patch: {
+      defaultSendSourceKey?: string | null;
+      defaultPayNumSourceKey?: string | null;
+      defaultBillsBankAccountId?: string | null;
+      defaultBillsTaxCurrency?: 'EMR' | 'MAT';
+    },
+    successMsg: string
+  ) => {
+    if (savingDefaultKey) return;
+    setSavingDefaultKey(tabKey);
+    try {
+      await upsertDoc('citizens', citizen.id, patch, false);
+      notify(successMsg, 'success');
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Could not save tab default.',
+        'error'
+      );
+    } finally {
+      setSavingDefaultKey('');
     }
-    return myBanks[0]
-      ? `bank:${myBanks[0].id}`
-      : myRupayCreditCards[0]
-        ? `card:${myRupayCreditCards[0].id}`
-        : '';
-  }, [sourceKey, myBanks, myRupayCreditCards]);
+  };
 
   const effectiveBillBank = useMemo(
     () =>
       myBanks.find((b) => b.id === billPayBankId) ||
+      myBanks.find((b) => b.id === citizen.defaultBillsBankAccountId) ||
       resolveCitizenDefaultBank(myBanks, citizen) ||
       null,
     [myBanks, billPayBankId, citizen]
@@ -206,18 +305,6 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     const others = myBanks.filter((b) => b.id !== effectiveSelfFrom?.id);
     return others.find((b) => b.id === selfToId) || others[0] || null;
   }, [myBanks, effectiveSelfFrom, selfToId]);
-
-  const selectedSourceBank = useMemo(() => {
-    if (!effectiveSourceKey.startsWith('bank:')) return null;
-    return myBanks.find((b) => b.id === effectiveSourceKey.slice(5)) || null;
-  }, [effectiveSourceKey, myBanks]);
-
-  const selectedSourceCard = useMemo(() => {
-    if (!effectiveSourceKey.startsWith('card:')) return null;
-    return (
-      myRupayCreditCards.find((c) => c.id === effectiveSourceKey.slice(5)) || null
-    );
-  }, [effectiveSourceKey, myRupayCreditCards]);
 
   // Recipient lookup (by UPI ID, Merchant ID, MC username, or CZ ID)
   const resolvedRecipient = useMemo(() => {
@@ -613,8 +700,12 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     notify(`${label} copied: ${value}`, 'success');
   };
 
-  // Helper: Validate Own Bank Account or RuPay Credit UPI Source
-  const validateCitizenUpiSource = (amt: number) => {
+  // Helper: Validate Own Bank Account or RuPay Credit UPI Source (per-tab)
+  const validateCitizenUpiSource = (amt: number, tab: 'send' | 'paynum') => {
+    const key = tab === 'paynum' ? effectivePayNumSourceKey : effectiveSendSourceKey;
+    const selectedSourceCard = resolveCardFromSourceKey(key);
+    const selectedSourceBank = resolveBankFromSourceKey(key);
+
     if (selectedSourceCard) {
       if (selectedSourceCard.status !== 'Active') {
         return { ok: false as const, error: `Card ${selectedSourceCard.docId} is not Active.` };
@@ -726,7 +817,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     const recipientInput = recipientQuery.trim();
     const memoClean = sendNote.trim().slice(0, 100);
 
-    const sourceCheck = validateCitizenUpiSource(amt);
+    const sourceCheck = validateCitizenUpiSource(amt, 'send');
     if (!sourceCheck.ok) {
       notify(sourceCheck.error, 'error');
       return;
@@ -942,7 +1033,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             ) || null
         : null;
 
-    const sourceCheck = validateCitizenUpiSource(amt);
+    const sourceCheck = validateCitizenUpiSource(amt, 'paynum');
     if (!sourceCheck.ok) {
       notify(sourceCheck.error, 'error');
       return;
@@ -1371,7 +1462,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   const handlePayTax = async (tax: FinanceRecord) => {
     if (busy) return;
 
-    const currency = taxPayCurrency[tax.id] || 'EMR';
+    const currency = taxPayCurrency[tax.id] || citizen.defaultBillsTaxCurrency || 'EMR';
     const amountIon = tax.amountIon ?? 0;
     const amountEmr = ionToEmr(amountIon, emrPerIon);
 
@@ -1653,85 +1744,144 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   };
 
   const parsedSendAmount = Number(sendAmount) || 0;
-  const sendPreviewSource = validateCitizenUpiSource(Math.max(0, parsedSendAmount));
+  const sendPreviewSource = validateCitizenUpiSource(Math.max(0, parsedSendAmount), 'send');
   const pnPreviewSource = matchedPayRequest
-    ? validateCitizenUpiSource(Number(matchedPayRequest.amountEmr ?? 0))
+    ? validateCitizenUpiSource(Number(matchedPayRequest.amountEmr ?? 0), 'paynum')
     : null;
 
   const billsBadgeCount = totalBillsCount + myPendingApprovals.length;
 
-  const renderUpiSourcePicker = (heading: string) => (
-    <div className="space-y-2">
-      <label className="block text-xs font-semibold text-slate-700">{heading}</label>
-      {myBanks.length === 0 && myRupayCreditCards.length === 0 ? (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900">
-          Open a Civic Bank account or activate a RuPay Credit Card in the Accounts tab to send UPI payments.
+  const renderUpiSourcePicker = (heading: string, tab: 'send' | 'paynum') => {
+    const activeKey = tab === 'paynum' ? effectivePayNumSourceKey : effectiveSendSourceKey;
+    const savedDefaultKey =
+      tab === 'paynum' ? citizen.defaultPayNumSourceKey : citizen.defaultSendSourceKey;
+    const tabLabel = tab === 'paynum' ? 'Pay #' : 'Send';
+    const isCurrentDefault = Boolean(activeKey && savedDefaultKey === activeKey);
+    const setKey = (next: string) => {
+      if (tab === 'paynum') setPayNumSourceKey(next);
+      else setSendSourceKey(next);
+    };
+    const saveDefault = (keyToSave: string, label: string) => {
+      const patch =
+        tab === 'paynum'
+          ? { defaultPayNumSourceKey: keyToSave }
+          : { defaultSendSourceKey: keyToSave };
+      void handleSaveTabDefault(tab, patch, `${tabLabel} tab default set to ${label}.`);
+    };
+
+    return (
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="block text-xs font-semibold text-slate-700">{heading}</label>
+          {activeKey && (
+            <button
+              type="button"
+              disabled={savingDefaultKey === tab || isCurrentDefault}
+              onClick={() => {
+                const bank = resolveBankFromSourceKey(activeKey);
+                const card = resolveCardFromSourceKey(activeKey);
+                const label = bank
+                  ? `${bank.accountLabel || bank.docId}`
+                  : card
+                    ? `RuPay •••• ${card.cardLast4}`
+                    : activeKey;
+                saveDefault(activeKey, label);
+              }}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer disabled:cursor-default ${
+                isCurrentDefault
+                  ? 'bg-amber-50 border-amber-200 text-amber-800'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Star className={`w-3 h-3 ${isCurrentDefault ? 'fill-amber-500 text-amber-600' : ''}`} />
+              <span>
+                {isCurrentDefault
+                  ? `${tabLabel} Default`
+                  : savingDefaultKey === tab
+                    ? 'Saving...'
+                    : `Set as ${tabLabel} Default`}
+              </span>
+            </button>
+          )}
         </div>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {myBanks.map((b) => {
-            const key = `bank:${b.id}`;
-            const active = effectiveSourceKey === key;
-            return (
-              <button
-                key={b.id}
-                type="button"
-                onClick={() => setSourceKey(key)}
-                className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-emerald-50 border-emerald-700 text-emerald-950'
-                    : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold flex items-center gap-1.5">
-                    <Wallet className="w-3.5 h-3.5 text-emerald-700" />
-                    <span>{b.accountLabel || b.accountType || 'Bank Account'}</span>
-                  </span>
-                  <span className="text-[11px] font-mono text-slate-500">{b.docId}</span>
-                </div>
-                <p className="text-xs font-mono font-bold mt-1 tabular-nums">
-                  {(b.emeraldBalance ?? 0).toLocaleString()} EMR
-                </p>
-              </button>
-            );
-          })}
-          {myRupayCreditCards.map((c) => {
-            const key = `card:${c.id}`;
-            const active = effectiveSourceKey === key;
-            const limits = getCardLimits(c);
-            const avail = Math.max(
-              0,
-              (c.creditLimitEmr ?? limits.bankSpendingLimitEmr) - (c.creditUsedEmr ?? 0)
-            );
-            return (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => setSourceKey(key)}
-                className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-emerald-50 border-emerald-700 text-emerald-950'
-                    : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold flex items-center gap-1.5">
-                    <CreditCard className="w-3.5 h-3.5 text-emerald-700" />
-                    <span>RuPay Credit UPI •••• {c.cardLast4}</span>
-                  </span>
-                  <span className="text-[11px] font-mono text-slate-500">{c.docId}</span>
-                </div>
-                <p className="text-xs font-mono font-bold mt-1 tabular-nums">
-                  {avail.toLocaleString()} EMR credit avail.
-                </p>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
+        {myBanks.length === 0 && myRupayCreditCards.length === 0 ? (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900">
+            Open a Civic Bank account or activate a RuPay Credit Card in the Accounts tab to send UPI payments.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {myBanks.map((b) => {
+              const key = `bank:${b.id}`;
+              const active = activeKey === key;
+              const isDef = savedDefaultKey === key;
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => setKey(key)}
+                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-emerald-50 border-emerald-700 text-emerald-950'
+                      : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold flex items-center gap-1.5 min-w-0">
+                      <Wallet className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      <span className="truncate">{b.accountLabel || b.accountType || 'Bank Account'}</span>
+                      {isDef && (
+                        <Star className="w-3 h-3 fill-amber-500 text-amber-600 shrink-0" />
+                      )}
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-500 shrink-0">{b.docId}</span>
+                  </div>
+                  <p className="text-xs font-mono font-bold mt-1 tabular-nums">
+                    {(b.emeraldBalance ?? 0).toLocaleString()} EMR
+                  </p>
+                </button>
+              );
+            })}
+            {myRupayCreditCards.map((c) => {
+              const key = `card:${c.id}`;
+              const active = activeKey === key;
+              const isDef = savedDefaultKey === key;
+              const limits = getCardLimits(c);
+              const avail = Math.max(
+                0,
+                (c.creditLimitEmr ?? limits.bankSpendingLimitEmr) - (c.creditUsedEmr ?? 0)
+              );
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setKey(key)}
+                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-emerald-50 border-emerald-700 text-emerald-950'
+                      : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold flex items-center gap-1.5 min-w-0">
+                      <CreditCard className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      <span className="truncate">RuPay Credit UPI •••• {c.cardLast4}</span>
+                      {isDef && (
+                        <Star className="w-3 h-3 fill-amber-500 text-amber-600 shrink-0" />
+                      )}
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-500 shrink-0">{c.docId}</span>
+                  </div>
+                  <p className="text-xs font-mono font-bold mt-1 tabular-nums">
+                    {avail.toLocaleString()} EMR credit avail.
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-5">
@@ -1866,7 +2016,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
               onSubmit={(e) => void handleSendSubmit(e)}
               className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5 shadow-2xs"
             >
-              {renderUpiSourcePicker('Pay From (Your Bank Account or RuPay Credit UPI)')}
+              {renderUpiSourcePicker('Pay From (Your Bank Account or RuPay Credit UPI)', 'send')}
 
               {/* Recipient */}
               <div className="space-y-2">
@@ -2149,7 +2299,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
 
                     {matchedPayRequest.status === 'Pending' && (
                       <>
-                        {renderUpiSourcePicker('Pay Request From (Your Bank Account or RuPay Credit UPI)')}
+                        {renderUpiSourcePicker('Pay Request From (Your Bank Account or RuPay Credit UPI)', 'paynum')}
 
                         {pnPreviewSource && !pnPreviewSource.ok && (
                           <p className="text-xs font-mono text-red-700 font-medium">
@@ -2292,17 +2442,76 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           {mode === 'bills' && (
             <div className="space-y-5">
               {/* Flexible Payment Source for Card Bills, Taxes & Queue Priority */}
-              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5">
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
                 <FlexiblePaymentSelector
                   subjectCitizen={citizen}
                   amountEmr={0}
                   selection={billFlexSelection}
-                  onChange={setBillFlexSelection}
+                  onChange={(next) => {
+                    setBillFlexSelection(next);
+                    if (next.bankId) setBillPayBankId(next.bankId);
+                  }}
                   bankAccounts={bankAccounts}
                   allowCash={false}
                   allowMatVault={false}
                   title="Pay Bills & Queue Priority From (Your Bank Account)"
                 />
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="text-slate-600 font-medium">Default Tax Currency:</span>
+                    <select
+                      value={citizen.defaultBillsTaxCurrency || 'EMR'}
+                      onChange={(e) => {
+                        const val = e.target.value as 'EMR' | 'MAT';
+                        void handleSaveTabDefault(
+                          'bills_cur',
+                          { defaultBillsTaxCurrency: val },
+                          `Bills default tax currency set to ${val === 'MAT' ? 'MAT Vault' : 'EMR (Bank Account)'}.`
+                        );
+                      }}
+                      className="px-2 py-1 text-[11px] font-semibold bg-slate-50 border border-slate-300 rounded-lg"
+                    >
+                      <option value="EMR">EMR (Bank Account)</option>
+                      <option value="MAT">MAT Vault</option>
+                    </select>
+                  </div>
+                  {(() => {
+                    const currentBillsBankId =
+                      billFlexSelection.bankId || effectiveBillBank?.id || '';
+                    const isDefBills = Boolean(
+                      currentBillsBankId &&
+                        citizen.defaultBillsBankAccountId === currentBillsBankId
+                    );
+                    const bankObj = myBanks.find((b) => b.id === currentBillsBankId);
+                    return currentBillsBankId ? (
+                      <button
+                        type="button"
+                        disabled={savingDefaultKey === 'bills' || isDefBills}
+                        onClick={() =>
+                          void handleSaveTabDefault(
+                            'bills',
+                            { defaultBillsBankAccountId: currentBillsBankId },
+                            `Bills tab default bank set to ${bankObj?.accountLabel || bankObj?.docId || currentBillsBankId}.`
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer disabled:cursor-default ${
+                          isDefBills
+                            ? 'bg-amber-50 border-amber-200 text-amber-800'
+                            : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Star className={`w-3 h-3 ${isDefBills ? 'fill-amber-500 text-amber-600' : ''}`} />
+                        <span>
+                          {isDefBills
+                            ? 'Bills Default Bank'
+                            : savingDefaultKey === 'bills'
+                              ? 'Saving...'
+                              : 'Set as Bills Default Bank'}
+                        </span>
+                      </button>
+                    ) : null;
+                  })()}
+                </div>
               </div>
 
               {/* Priority Approval Queue Boost */}
@@ -2510,7 +2719,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                     {myUnpaidTaxes.map((tax) => {
                       const amountIon = tax.amountIon ?? 0;
                       const amountEmr = ionToEmr(amountIon, emrPerIon);
-                      const chosenCur = taxPayCurrency[tax.id] || 'EMR';
+                      const chosenCur =
+                        taxPayCurrency[tax.id] || citizen.defaultBillsTaxCurrency || 'EMR';
 
                       return (
                         <div

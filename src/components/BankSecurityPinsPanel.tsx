@@ -80,11 +80,27 @@ export function BankSecurityPinsPanel({
     [citizenCards]
   );
 
+  const rupayCreditCards = useMemo(
+    () =>
+      citizenCards.filter(
+        (c) =>
+          c.cardType === 'Credit' &&
+          c.cardNetwork === 'RuPay' &&
+          c.status === 'Active' &&
+          c.upiCreditEnabled !== false
+      ),
+    [citizenCards]
+  );
+
   const handleSaveDefaultPreference = async (
     patch: {
       defaultBankAccountId?: string | null;
       defaultPayMethod?: CitizenDefaultPayMethod;
       defaultQuickPayCardId?: string | null;
+      defaultSendSourceKey?: string | null;
+      defaultPayNumSourceKey?: string | null;
+      defaultBillsBankAccountId?: string | null;
+      defaultBillsTaxCurrency?: 'EMR' | 'MAT';
     },
     successMsg: string
   ) => {
@@ -480,6 +496,125 @@ export function BankSecurityPinsPanel({
                 </option>
               ))}
             </select>
+          </div>
+        </div>
+
+        {/* Per-Tab Defaults for Civic Bank Pay Menu (Send · Pay # · Bills) */}
+        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+          <div>
+            <p className="text-xs font-bold text-slate-900">
+              Pay Menu Tab Defaults
+            </p>
+            <p className="text-[11px] text-slate-500">
+              Pick the exact default payment source for each tab inside Pay &amp; Transfer (Quick Pay uses Default Quick Pay Card above).
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Send Tab Default
+              </label>
+              <select
+                disabled={prefBusy || (citizenBanks.length === 0 && rupayCreditCards.length === 0)}
+                value={citizen.defaultSendSourceKey || ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  void handleSaveDefaultPreference(
+                    { defaultSendSourceKey: val || null },
+                    val ? 'Send tab default payment updated.' : 'Send tab default cleared.'
+                  );
+                }}
+                className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg disabled:opacity-50"
+              >
+                <option value="">Auto (First Account)</option>
+                {citizenBanks.map((b) => (
+                  <option key={b.id} value={`bank:${b.id}`}>
+                    Bank · {b.accountLabel || b.docId}
+                  </option>
+                ))}
+                {rupayCreditCards.map((c) => (
+                  <option key={c.id} value={`card:${c.id}`}>
+                    RuPay UPI •••• {c.cardLast4}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Pay # Tab Default
+              </label>
+              <select
+                disabled={prefBusy || (citizenBanks.length === 0 && rupayCreditCards.length === 0)}
+                value={citizen.defaultPayNumSourceKey || ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  void handleSaveDefaultPreference(
+                    { defaultPayNumSourceKey: val || null },
+                    val ? 'Pay # tab default payment updated.' : 'Pay # tab default cleared.'
+                  );
+                }}
+                className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg disabled:opacity-50"
+              >
+                <option value="">Auto (Default Bank)</option>
+                {citizenBanks.map((b) => (
+                  <option key={b.id} value={`bank:${b.id}`}>
+                    Bank · {b.accountLabel || b.docId}
+                  </option>
+                ))}
+                {rupayCreditCards.map((c) => (
+                  <option key={c.id} value={`card:${c.id}`}>
+                    RuPay UPI •••• {c.cardLast4}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Bills Tab Bank
+              </label>
+              <select
+                disabled={prefBusy || citizenBanks.length === 0}
+                value={citizen.defaultBillsBankAccountId || ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  void handleSaveDefaultPreference(
+                    { defaultBillsBankAccountId: val || null },
+                    val ? 'Bills tab default bank updated.' : 'Bills tab default bank cleared.'
+                  );
+                }}
+                className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg disabled:opacity-50"
+              >
+                <option value="">Auto (Default Bank)</option>
+                {citizenBanks.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.docId} · {b.accountLabel || b.accountType || 'Savings'}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Bills Tax Currency
+              </label>
+              <select
+                disabled={prefBusy}
+                value={citizen.defaultBillsTaxCurrency || 'EMR'}
+                onChange={(e) => {
+                  const val = e.target.value as 'EMR' | 'MAT';
+                  void handleSaveDefaultPreference(
+                    { defaultBillsTaxCurrency: val },
+                    `Bills default tax currency set to ${val === 'MAT' ? 'MAT Vault' : 'EMR (Bank Account)'}.`
+                  );
+                }}
+                className="w-full min-h-[38px] px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg disabled:opacity-50"
+              >
+                <option value="EMR">EMR (Bank Account)</option>
+                <option value="MAT">MAT Vault</option>
+              </select>
+            </div>
           </div>
         </div>
       </div>

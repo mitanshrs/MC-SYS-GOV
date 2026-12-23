@@ -168,7 +168,7 @@ service cloud.firestore {
 
     function isValidCitizen(data) {
       return data.keys().hasAll(['docId', 'username', 'setupCode', 'setupClaimed', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'defaultSendSourceKey', 'defaultPayNumSourceKey', 'defaultBillsBankAccountId', 'defaultBillsTaxCurrency', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
         && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
         && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
         && data.setupCode is string && data.setupCode.size() >= 4 && data.setupCode.size() <= 32
@@ -184,6 +184,10 @@ service cloud.firestore {
         && (!('defaultBankAccountId' in data) || data.defaultBankAccountId == null || (data.defaultBankAccountId is string && data.defaultBankAccountId.size() <= 128))
         && (!('defaultPayMethod' in data) || data.defaultPayMethod == null || data.defaultPayMethod in ['own_bank', 'mat_vault', 'quick_pay', 'charge_card', 'payment_number'])
         && (!('defaultQuickPayCardId' in data) || data.defaultQuickPayCardId == null || (data.defaultQuickPayCardId is string && data.defaultQuickPayCardId.size() <= 128))
+        && (!('defaultSendSourceKey' in data) || data.defaultSendSourceKey == null || (data.defaultSendSourceKey is string && data.defaultSendSourceKey.size() <= 160))
+        && (!('defaultPayNumSourceKey' in data) || data.defaultPayNumSourceKey == null || (data.defaultPayNumSourceKey is string && data.defaultPayNumSourceKey.size() <= 160))
+        && (!('defaultBillsBankAccountId' in data) || data.defaultBillsBankAccountId == null || (data.defaultBillsBankAccountId is string && data.defaultBillsBankAccountId.size() <= 128))
+        && (!('defaultBillsTaxCurrency' in data) || data.defaultBillsTaxCurrency == null || data.defaultBillsTaxCurrency in ['EMR', 'MAT'])
         && data.homeAreaCode is string && data.homeAreaCode.size() >= 1 && data.homeAreaCode.size() <= 40
         && data.standing in ['Good Standing', 'Flagged', 'Restricted']
         && data.bannedCityCodes is list && data.bannedCityCodes.size() <= 50
@@ -769,7 +773,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'cardLast4', 8)
         && isValidOptionalString(data, 'cardNetwork', 24)
         && isValidOptionalString(data, 'quickPayCode', 16)
-        && isValidOptionalEnum(data, 'codeType', ['OneTime', 'Recurring'])
+        && isValidOptionalEnum(data, 'codeType', ['OneTime', 'Fixed', 'Recurring'])
         && isValidOptionalNonNegNumber(data, 'maxAmountEmr')
         && isValidOptionalNonNegNumber(data, 'usesCount')
         && isValidOptionalString(data, 'lastUsedAt', 40)
@@ -962,9 +966,10 @@ service cloud.firestore {
           (data.kind == 'quick_pay'
             && isValidQuickPayFields(data)
             && diffKeys.hasOnly([
-              'citizenDocId', 'maxAmountEmr', 'usesCount', 'lastUsedAt',
-              'lastMerchantName', 'status', 'approvedByMark', 'approvalStatus',
-              'createdAt', 'updatedAt'
+              'citizenDocId', 'bankAccountId', 'bankDocId', 'cardId',
+              'cardLast4', 'cardNetwork', 'quickPayCode', 'maxAmountEmr',
+              'usesCount', 'lastUsedAt', 'lastMerchantName', 'status',
+              'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
             ])) ||
           (data.kind == 'payment_request'
             && isValidPaymentRequestFields(data)
@@ -1120,7 +1125,7 @@ service cloud.firestore {
           && incoming().docId == existing().docId
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'defaultSendSourceKey', 'defaultPayNumSourceKey', 'defaultBillsBankAccountId', 'defaultBillsTaxCurrency', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(citizenId) && (isRegistryMember(registryId) || isAdmin());
       }

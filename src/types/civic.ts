@@ -184,6 +184,10 @@ export interface Citizen {
   defaultBankAccountId?: string; // Default Civic Bank FinanceRecord.id (opens in Bank & pre-selected on non-Send bank payments)
   defaultPayMethod?: 'own_bank' | 'mat_vault' | 'quick_pay' | 'charge_card' | 'payment_number'; // Default payment method when supported
   defaultQuickPayCardId?: string; // Default Visa/Mastercard FinanceRecord.id for Quick Pay
+  defaultSendSourceKey?: string; // Default Send tab source: 'bank:<id>' | 'card:<id>' (RuPay Credit UPI)
+  defaultPayNumSourceKey?: string; // Default Pay # tab source: 'bank:<id>' | 'card:<id>' (RuPay Credit UPI)
+  defaultBillsBankAccountId?: string; // Default Bills tab Civic Bank FinanceRecord.id
+  defaultBillsTaxCurrency?: 'EMR' | 'MAT'; // Default Bills tab tax currency (EMR Bank or MAT Vault)
   homeAreaCode: string;
   standing: 'Good Standing' | 'Flagged' | 'Restricted';
   bannedCityCodes: string[];
