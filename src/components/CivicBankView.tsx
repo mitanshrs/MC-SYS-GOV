@@ -88,11 +88,15 @@ import { DenominationCounterPanel } from './DenominationCounterPanel';
 import { resolveCitizenDefaultBank } from '../lib/flexiblePayment';
 import { CardRewardsAndGamblePanel, RewardsPanelTab } from './CardRewardsAndGamblePanel';
 import {
+  getCardTierIssuedCount,
   getEffectiveCardTiers,
+  getEffectiveRewardTiers,
+  getRarityMeta,
   getTierBadgeClasses,
   isMastercard,
   isVisaOrMastercard,
   queueCardCashbackIfEligible,
+  resolveCardRewardTier,
   resolveCardTier,
 } from '../lib/cardRewards';
 
@@ -395,6 +399,7 @@ export function CivicBankView({
   const [newCardDebitLimit, setNewCardDebitLimit] = useState(DEFAULT_DEBIT_WITHDRAWAL_LIMIT_EMR);
   const [newCardCreditLimit, setNewCardCreditLimit] = useState(1000);
   const [newCardTierId, setNewCardTierId] = useState<string>('');
+  const [newCardRewardTierId, setNewCardRewardTierId] = useState<string>('');
   const [cardSpendTargetId, setCardSpendTargetId] = useState<string>('');
   const [cardSpendAmt, setCardSpendAmt] = useState(50);
   const [cardSpendMemo, setCardSpendMemo] = useState('');
@@ -413,6 +418,7 @@ export function CivicBankView({
     DEFAULT_CARD_EXP_THRESHOLD_PCT
   );
   const [editCardTierId, setEditCardTierId] = useState<string>('');
+  const [editCardRewardTierId, setEditCardRewardTierId] = useState<string>('');
 
   // Card Rewards & Gamble Wheel focus state
   const rewardsSectionRef = useRef<HTMLDivElement | null>(null);
@@ -420,6 +426,7 @@ export function CivicBankView({
   const [rewardsFocusCardId, setRewardsFocusCardId] = useState<string | undefined>(undefined);
   const [rewardsFocusNonce, setRewardsFocusNonce] = useState<number>(0);
   const cardTiersList = useMemo(() => getEffectiveCardTiers(registry), [registry]);
+  const rewardTiersList = useMemo(() => getEffectiveRewardTiers(registry), [registry]);
   const jumpToRewards = (tab: RewardsPanelTab, cardId?: string) => {
     setRewardsFocusTab(tab);
     setRewardsFocusCardId(cardId);
@@ -2025,6 +2032,31 @@ export function CivicBankView({
       ? Math.max(1, Math.floor(initTxLimit * QPAY_MAX_PCT_OF_TX_LIMIT))
       : undefined;
 
+    const pickedCardTier = qPayEligible
+      ? cardTiersList.find((t) => t.id === newCardTierId && t.networks.includes(newCardNetwork)) ||
+        cardTiersList.find((t) => t.networks.includes(newCardNetwork)) ||
+        cardTiersList[0]
+      : undefined;
+
+    if (pickedCardTier && typeof pickedCardTier.maxSupply === 'number' && pickedCardTier.maxSupply > 0) {
+      const issued = getCardTierIssuedCount(pickedCardTier.id, bankCards);
+      if (issued >= pickedCardTier.maxSupply) {
+        notify(
+          `Limited card "${pickedCardTier.name}" is sold out (${issued}/${pickedCardTier.maxSupply} issued).`,
+          'error'
+        );
+        return;
+      }
+    }
+
+    const pickedRewardTier = qPayEligible
+      ? (newCardRewardTierId ? rewardTiersList.find((r) => r.id === newCardRewardTierId) : undefined) ||
+        (pickedCardTier?.defaultRewardTierId
+          ? rewardTiersList.find((r) => r.id === pickedCardTier.defaultRewardTierId)
+          : undefined) ||
+        rewardTiersList[0]
+      : undefined;
+
     await runSafe(async () => {
       await upsertDoc(
         'finance',
@@ -2056,18 +2088,19 @@ export function CivicBankView({
               }
             : {}),
           upiCreditEnabled: isUpiCredit,
-          ...(qPayEligible
-            ? (() => {
-                const picked =
-                  cardTiersList.find((t) => t.id === newCardTierId) || cardTiersList[0];
-                return picked
-                  ? {
-                      cardTierId: picked.id,
-                      cardTierName: picked.name,
-                      cardTierRank: picked.rank,
-                    }
-                  : {};
-              })()
+          ...(pickedCardTier
+            ? {
+                cardTierId: pickedCardTier.id,
+                cardTierName: pickedCardTier.name,
+                cardTierRank: pickedCardTier.rank,
+              }
+            : {}),
+          ...(pickedRewardTier
+            ? {
+                rewardTierId: pickedRewardTier.id,
+                rewardTierName: pickedRewardTier.name,
+                rewardTierRank: pickedRewardTier.rank,
+              }
             : {}),
           status: 'Active',
           madeByMark: mark,
@@ -2152,6 +2185,9 @@ export function CivicBankView({
     setEditCardTierId(
       isVisaOrMastercard(card) ? resolveCardTier(card, registry).id : ''
     );
+    setEditCardRewardTierId(
+      isVisaOrMastercard(card) ? resolveCardRewardTier(card, registry).id : ''
+    );
   };
 
   const handleSaveCardLimits = async (card: FinanceRecord) => {
@@ -2213,9 +2249,27 @@ export function CivicBankView({
     if (qPayEligible && isBankTeller && isAccountAtActiveBranch && editCardTierId) {
       const picked = cardTiersList.find((t) => t.id === editCardTierId);
       if (picked) {
+        if (
+          picked.id !== card.cardTierId &&
+          typeof picked.maxSupply === 'number' &&
+          picked.maxSupply > 0 &&
+          getCardTierIssuedCount(picked.id, bankCards) >= picked.maxSupply
+        ) {
+          notify(
+            `Limited card "${picked.name}" is sold out (${picked.maxSupply}/${picked.maxSupply} issued).`,
+            'error'
+          );
+          return;
+        }
         patch.cardTierId = picked.id;
         patch.cardTierName = picked.name;
         patch.cardTierRank = picked.rank;
+      }
+      const pickedReward = rewardTiersList.find((r) => r.id === editCardRewardTierId);
+      if (pickedReward) {
+        patch.rewardTierId = pickedReward.id;
+        patch.rewardTierName = pickedReward.name;
+        patch.rewardTierRank = pickedReward.rank;
       }
     }
 
@@ -4872,24 +4926,61 @@ export function CivicBankView({
                       </button>
                     </div>
                     {(newCardNetwork === 'Visa' || newCardNetwork === 'Mastercard') && (
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        <label className="text-[11px] font-medium text-slate-600">
-                          Card Tier ({newCardNetwork}):
-                        </label>
-                        <select
-                          value={newCardTierId || cardTiersList[0]?.id || ''}
-                          onChange={(e) => setNewCardTierId(e.target.value)}
-                          className="px-2.5 py-1 text-xs bg-white border border-slate-300 rounded-lg"
-                        >
-                          {cardTiersList.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.name} (Rank {t.rank})
-                            </option>
-                          ))}
-                        </select>
-                        <span className="text-[10px] text-slate-500">
-                          Unlocks fixed rewards &amp; tier-gated cashback rules.
-                        </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                            Card Tier ({newCardNetwork})
+                          </label>
+                          <select
+                            value={newCardTierId || cardTiersList.find((t) => t.networks.includes(newCardNetwork))?.id || ''}
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              setNewCardTierId(nextId);
+                              const match = cardTiersList.find((t) => t.id === nextId);
+                              if (match?.defaultRewardTierId) {
+                                setNewCardRewardTierId(match.defaultRewardTierId);
+                              }
+                            }}
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                          >
+                            {cardTiersList
+                              .filter((t) => t.networks.includes(newCardNetwork))
+                              .map((t) => {
+                                const rm = getRarityMeta(t.rarity);
+                                const issued = getCardTierIssuedCount(t.id, bankCards);
+                                const capTxt =
+                                  typeof t.maxSupply === 'number' && t.maxSupply > 0
+                                    ? ` · ${issued}/${t.maxSupply}`
+                                    : '';
+                                return (
+                                  <option key={t.id} value={t.id}>
+                                    [{rm.shortLabel}] {t.name} (R{t.rank}){capTxt}
+                                  </option>
+                                );
+                              })}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                            Reward Tier (Offers Access)
+                          </label>
+                          <select
+                            value={
+                              newCardRewardTierId ||
+                              cardTiersList.find((t) => t.id === newCardTierId)?.defaultRewardTierId ||
+                              rewardTiersList[0]?.id ||
+                              ''
+                            }
+                            onChange={(e) => setNewCardRewardTierId(e.target.value)}
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                          >
+                            {rewardTiersList.map((rt) => (
+                              <option key={rt.id} value={rt.id}>
+                                {rt.name} (R{rt.rank} · {getRarityMeta(rt.rarity).shortLabel})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
                     )}
                     <p className="text-[11px] text-slate-500">
@@ -5009,6 +5100,8 @@ export function CivicBankView({
                                 )}
                                 {isVisaOrMastercard(card) && (() => {
                                   const t = resolveCardTier(card, registry);
+                                  const rt = resolveCardRewardTier(card, registry);
+                                  const rm = getRarityMeta(t.rarity);
                                   const pendingCb = cardCashbacks
                                     .filter((cb) => cb.cardId === card.id && cb.status === 'Pending')
                                     .reduce((s, cb) => s + (cb.rewardAmountEmr ?? 0), 0);
@@ -5019,8 +5112,19 @@ export function CivicBankView({
                                           t.colorHint,
                                           isCredit && !isFrozen
                                         )}`}
+                                        title={`Card Tier: ${t.name} (${rm.label})`}
                                       >
-                                        {t.name} · R{t.rank}
+                                        {t.name} · {rm.shortLabel}
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0.5 text-[10px] font-mono font-medium rounded ${
+                                          isCredit && !isFrozen
+                                            ? 'bg-emerald-500/15 text-emerald-200 border border-emerald-400/30'
+                                            : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                        }`}
+                                        title={`Reward Offer Tier: ${rt.name} (Rank ${rt.rank})`}
+                                      >
+                                        Offers: {rt.name}
                                       </span>
                                       {pendingCb > 0 && (
                                         <span className="text-[10px] font-mono text-emerald-500 font-semibold">
@@ -5305,25 +5409,56 @@ export function CivicBankView({
                                 )}
 
                                 {lim.qPayEligible && isBankTeller && isAccountAtActiveBranch && (
-                                  <div className="pt-2 border-t border-slate-500/20">
-                                    <label className="block text-[10px] opacity-80 mb-0.5">
-                                      Card Rewards Tier (Bank Teller)
-                                    </label>
-                                    <select
-                                      value={editCardTierId}
-                                      onChange={(e) => setEditCardTierId(e.target.value)}
-                                      className={`w-full px-2 py-1 text-xs border rounded ${
-                                        isCredit && !isFrozen
-                                          ? 'bg-slate-900 text-white border-slate-600'
-                                          : 'bg-slate-50 text-slate-900 border-slate-300'
-                                      }`}
-                                    >
-                                      {cardTiersList.map((t) => (
-                                        <option key={t.id} value={t.id}>
-                                          {t.name} (Rank {t.rank})
-                                        </option>
-                                      ))}
-                                    </select>
+                                  <div className="pt-2 border-t border-slate-500/20 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    <div>
+                                      <label className="block text-[10px] opacity-80 mb-0.5">
+                                        Card Tier (Bank Teller)
+                                      </label>
+                                      <select
+                                        value={editCardTierId}
+                                        onChange={(e) => {
+                                          const nextId = e.target.value;
+                                          setEditCardTierId(nextId);
+                                          const match = cardTiersList.find((t) => t.id === nextId);
+                                          if (match?.defaultRewardTierId) {
+                                            setEditCardRewardTierId(match.defaultRewardTierId);
+                                          }
+                                        }}
+                                        className={`w-full px-2 py-1 text-xs border rounded ${
+                                          isCredit && !isFrozen
+                                            ? 'bg-slate-900 text-white border-slate-600'
+                                            : 'bg-slate-50 text-slate-900 border-slate-300'
+                                        }`}
+                                      >
+                                        {cardTiersList
+                                          .filter((t) => !card.cardNetwork || t.networks.includes(card.cardNetwork as 'Visa' | 'Mastercard'))
+                                          .map((t) => (
+                                            <option key={t.id} value={t.id}>
+                                              [{getRarityMeta(t.rarity).shortLabel}] {t.name} (R{t.rank})
+                                            </option>
+                                          ))}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <label className="block text-[10px] opacity-80 mb-0.5">
+                                        Reward Tier (Offers)
+                                      </label>
+                                      <select
+                                        value={editCardRewardTierId}
+                                        onChange={(e) => setEditCardRewardTierId(e.target.value)}
+                                        className={`w-full px-2 py-1 text-xs border rounded ${
+                                          isCredit && !isFrozen
+                                            ? 'bg-slate-900 text-white border-slate-600'
+                                            : 'bg-slate-50 text-slate-900 border-slate-300'
+                                        }`}
+                                      >
+                                        {rewardTiersList.map((rt) => (
+                                          <option key={rt.id} value={rt.id}>
+                                            {rt.name} (R{rt.rank})
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
                                   </div>
                                 )}
 
@@ -5513,7 +5648,7 @@ export function CivicBankView({
                 <CardRewardsAndGamblePanel
                   activeBank={activeBank}
                   activeBankCards={activeBankCards}
-                  canManageRewards={isBankTeller || isRegistryOwner}
+                  canManageRewards={isBankTeller}
                   isGovTeller={isBankTeller}
                   actorMark={
                     operatorSession?.officialMark ||

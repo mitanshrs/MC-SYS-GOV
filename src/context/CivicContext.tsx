@@ -445,6 +445,7 @@ export interface CivicContextValue {
         | 'renderOriginChunkX'
         | 'renderOriginChunkZ'
         | 'cardTiers'
+        | 'rewardTiers'
         | 'cardRewardRules'
         | 'cardTierRewards'
       >
@@ -1251,6 +1252,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           | 'renderOriginChunkX'
           | 'renderOriginChunkZ'
           | 'cardTiers'
+          | 'rewardTiers'
           | 'cardRewardRules'
           | 'cardTierRewards'
         >

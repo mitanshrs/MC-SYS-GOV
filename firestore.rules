@@ -99,7 +99,7 @@ service cloud.firestore {
           'name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig',
           'adminPasscodeHash', 'worldSeed', 'worldVersion', 'worldEdition', 'disableSeedViewForEveryone',
           'nonRenderCutoffChunks', 'nonRenderChunkKeys', 'renderOriginChunkX', 'renderOriginChunkZ',
-          'cardTiers', 'cardRewardRules', 'cardTierRewards',
+          'cardTiers', 'rewardTiers', 'cardRewardRules', 'cardTierRewards',
           'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -119,6 +119,7 @@ service cloud.firestore {
         && (!('renderOriginChunkX' in data) || data.renderOriginChunkX == null || data.renderOriginChunkX is number)
         && (!('renderOriginChunkZ' in data) || data.renderOriginChunkZ == null || data.renderOriginChunkZ is number)
         && (!('cardTiers' in data) || data.cardTiers == null || (data.cardTiers is list && data.cardTiers.size() <= 30))
+        && (!('rewardTiers' in data) || data.rewardTiers == null || (data.rewardTiers is list && data.rewardTiers.size() <= 30))
         && (!('cardRewardRules' in data) || data.cardRewardRules == null || (data.cardRewardRules is list && data.cardRewardRules.size() <= 60))
         && (!('cardTierRewards' in data) || data.cardTierRewards == null || (data.cardTierRewards is list && data.cardTierRewards.size() <= 60))
         && data.createdAt is timestamp
@@ -573,6 +574,9 @@ service cloud.firestore {
         && (!('cardTierId' in data) || data.cardTierId == null || (data.cardTierId is string && data.cardTierId.size() <= 64))
         && (!('cardTierName' in data) || data.cardTierName == null || (data.cardTierName is string && data.cardTierName.size() <= 48))
         && (!('cardTierRank' in data) || data.cardTierRank == null || (data.cardTierRank is number && data.cardTierRank >= 0))
+        && (!('rewardTierId' in data) || data.rewardTierId == null || (data.rewardTierId is string && data.rewardTierId.size() <= 64))
+        && (!('rewardTierName' in data) || data.rewardTierName == null || (data.rewardTierName is string && data.rewardTierName.size() <= 48))
+        && (!('rewardTierRank' in data) || data.rewardTierRank == null || (data.rewardTierRank is number && data.rewardTierRank >= 0))
         && (!('claimedTierRewardIds' in data) || data.claimedTierRewardIds == null || (data.claimedTierRewardIds is list && data.claimedTierRewardIds.size() <= 40))
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'madeByMark', 80)
@@ -588,7 +592,7 @@ service cloud.firestore {
           'transactionLimitEmr', 'quickPayEnabled', 'quickPayLimitEmr', 'upiPayLimitEmr',
           'creditLimitEmr', 'creditUsedEmr', 'interestRatePct', 'creditInterestAccruedEmr',
           'lastInterestAppliedAt', 'upiCreditEnabled', 'cardTierId', 'cardTierName',
-          'cardTierRank', 'claimedTierRewardIds', 'status',
+          'cardTierRank', 'rewardTierId', 'rewardTierName', 'rewardTierRank', 'claimedTierRewardIds', 'status',
           'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
         ])
         && isValidCardFields(data);
@@ -936,7 +940,7 @@ service cloud.firestore {
               'quickPayEnabled', 'quickPayLimitEmr', 'upiPayLimitEmr',
               'creditLimitEmr', 'creditUsedEmr', 'interestRatePct',
               'creditInterestAccruedEmr', 'lastInterestAppliedAt', 'upiCreditEnabled',
-              'cardTierId', 'cardTierName', 'cardTierRank', 'claimedTierRewardIds',
+              'cardTierId', 'cardTierName', 'cardTierRank', 'rewardTierId', 'rewardTierName', 'rewardTierRank', 'claimedTierRewardIds',
               'status', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
             ])) ||
           (data.kind == 'bank_request'
@@ -1036,7 +1040,7 @@ service cloud.firestore {
             'name', 'emrPerIon', 'seeded', 'tierConfigs', 'discountConfig',
             'worldSeed', 'worldVersion', 'worldEdition', 'disableSeedViewForEveryone',
             'nonRenderCutoffChunks', 'nonRenderChunkKeys', 'renderOriginChunkX', 'renderOriginChunkZ',
-            'cardTiers', 'cardRewardRules', 'cardTierRewards',
+            'cardTiers', 'rewardTiers', 'cardRewardRules', 'cardTierRewards',
             'updatedAt'
           ]))
         );

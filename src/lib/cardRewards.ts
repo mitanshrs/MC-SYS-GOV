@@ -5,50 +5,168 @@ import {
   CardTierFixedReward,
   FinanceRecord,
   RegistryMeta,
+  RewardTierDef,
+  TierRarity,
 } from '../types/civic';
 import { generateBankTxId, generateDocId } from './currency';
 
 export const DEFAULT_CASHBACK_PAYOUT_DAYS = 7;
 
+export const GAMBLE_COOLDOWN_DEBIT_MS = 24 * 60 * 60 * 1000; // Once per day (24h) for Debit
+export const GAMBLE_COOLDOWN_CREDIT_MS = 12 * 60 * 60 * 1000; // Once per 12h for Credit
+
+export const DEFAULT_REWARD_TIERS: RewardTierDef[] = [
+  {
+    id: 'rtier_starter',
+    name: 'Starter Offers',
+    rank: 1,
+    rarity: 'basic',
+    colorHint: 'slate',
+    perkSummary: 'Open everyday merchant cashback',
+    description: 'Entry offer tier available to all basic Visa & Mastercard holders.',
+  },
+  {
+    id: 'rtier_bronze',
+    name: 'Bronze Perks',
+    rank: 2,
+    rarity: 'basic',
+    colorHint: 'sky',
+    perkSummary: 'Standard spend bonuses',
+    description: 'Unlocks recurring store deals and modest spend-threshold offers.',
+  },
+  {
+    id: 'rtier_silver',
+    name: 'Silver Rewards',
+    rank: 3,
+    rarity: 'hard_to_get',
+    colorHint: 'amber',
+    perkSummary: 'Boosted cashback & partner offers',
+    description: 'Reserved for Gold Select and above — higher cashback caps and bonuses.',
+  },
+  {
+    id: 'rtier_gold_elite',
+    name: 'Gold Elite Offers',
+    rank: 4,
+    rarity: 'hard_to_get',
+    colorHint: 'emerald',
+    perkSummary: 'Premium merchant & transit perks',
+    description: 'Unlocked by Platinum, Signature, and World Elite cards.',
+  },
+  {
+    id: 'rtier_mythic',
+    name: 'Mythic VIP Offers',
+    rank: 5,
+    rarity: 'unique_limited',
+    colorHint: 'violet',
+    perkSummary: 'Ultra-rare founder & crown exclusives',
+    description: 'Top reward tier exclusively for Unique / Limited Edition cardholders.',
+  },
+];
+
 export const DEFAULT_CARD_TIERS: CardTierDef[] = [
+  // Basic Tiers
   {
     id: 'tier_classic',
     name: 'Classic',
     rank: 1,
+    rarity: 'basic',
     colorHint: 'slate',
-    description: 'Standard Visa & Mastercard tier.',
+    description: 'Essential Visa & Mastercard for everyday payments.',
+    unlockRequirement: 'Open to all citizens',
+    defaultRewardTierId: 'rtier_starter',
     networks: ['Visa', 'Mastercard'],
   },
   {
-    id: 'tier_silver',
-    name: 'Silver',
+    id: 'tier_plus',
+    name: 'Plus',
     rank: 2,
+    rarity: 'basic',
     colorHint: 'sky',
-    description: 'Everyday perks and store cashback access.',
+    description: 'Everyday upgrade with broader merchant cashback access.',
+    unlockRequirement: 'Open account in good standing',
+    defaultRewardTierId: 'rtier_bronze',
     networks: ['Visa', 'Mastercard'],
   },
+  // Hard to Get Tiers
   {
     id: 'tier_gold',
-    name: 'Gold',
+    name: 'Gold Select',
     rank: 3,
+    rarity: 'hard_to_get',
     colorHint: 'amber',
-    description: 'Boosted cashback limits and tier bonus EMR.',
+    description: 'Higher spend perks, partner store offers, and tier bonus EMR.',
+    unlockRequirement: '1,500+ EMR balance or credit review',
+    defaultRewardTierId: 'rtier_silver',
     networks: ['Visa', 'Mastercard'],
   },
   {
     id: 'tier_platinum',
     name: 'Platinum',
     rank: 4,
+    rarity: 'hard_to_get',
     colorHint: 'emerald',
-    description: 'Premium rewards across featured merchants.',
+    description: 'High-limit prestige card with elevated rewards and lower friction.',
+    unlockRequirement: '5,000+ EMR balance & branch approval',
+    defaultRewardTierId: 'rtier_gold_elite',
     networks: ['Visa', 'Mastercard'],
   },
   {
-    id: 'tier_black',
-    name: 'Black',
+    id: 'tier_signature',
+    name: 'Signature',
     rank: 5,
+    rarity: 'hard_to_get',
+    colorHint: 'rose',
+    description: 'Visa high-tier flagship for established merchants & civic members.',
+    unlockRequirement: '10,000+ EMR credit/balance · Manager approval',
+    defaultRewardTierId: 'rtier_gold_elite',
+    networks: ['Visa'],
+  },
+  {
+    id: 'tier_world_elite',
+    name: 'World Elite',
+    rank: 5,
+    rarity: 'hard_to_get',
+    colorHint: 'rose',
+    description: 'Mastercard flagship card pairing elite offers with the 12h/24h Gamble Wheel.',
+    unlockRequirement: '10,000+ EMR credit/balance · Manager approval',
+    defaultRewardTierId: 'rtier_gold_elite',
+    networks: ['Mastercard'],
+  },
+  // Unique / Limited Edition Tiers
+  {
+    id: 'tier_obsidian_ltd',
+    name: 'Obsidian Founders',
+    rank: 6,
+    rarity: 'unique_limited',
+    maxSupply: 10,
     colorHint: 'violet',
-    description: 'Top-tier fixed perks and VIP privileges.',
+    description: 'Limited founding-era edition minted strictly in small numbers.',
+    unlockRequirement: 'Limited edition · Only 10 cards worldwide',
+    defaultRewardTierId: 'rtier_mythic',
+    networks: ['Visa', 'Mastercard'],
+  },
+  {
+    id: 'tier_sovereign_emerald',
+    name: 'Sovereign Emerald',
+    rank: 7,
+    rarity: 'unique_limited',
+    maxSupply: 5,
+    colorHint: 'emerald',
+    description: 'Ultra-rare emerald reserve edition with Mythic VIP offer access.',
+    unlockRequirement: 'Unique limited · Only 5 cards worldwide',
+    defaultRewardTierId: 'rtier_mythic',
+    networks: ['Visa', 'Mastercard'],
+  },
+  {
+    id: 'tier_civic_crown',
+    name: 'Civic Crown',
+    rank: 8,
+    rarity: 'unique_limited',
+    maxSupply: 3,
+    colorHint: 'amber',
+    description: 'One-of-a-kind civic honor card issued solely by government decree.',
+    unlockRequirement: 'Invite-only · Strictly 3 cards ever',
+    defaultRewardTierId: 'rtier_mythic',
     networks: ['Visa', 'Mastercard'],
   },
 ];
@@ -63,11 +181,54 @@ export type UpsertDocFn = (
   isCreate?: boolean
 ) => Promise<void>;
 
+export function getRarityMeta(rarity?: TierRarity): {
+  key: TierRarity;
+  label: string;
+  shortLabel: string;
+  badgeClass: string;
+  darkBadgeClass: string;
+} {
+  switch (rarity) {
+    case 'unique_limited':
+      return {
+        key: 'unique_limited',
+        label: 'Unique · Limited',
+        shortLabel: 'LIMITED',
+        badgeClass: 'bg-violet-100 text-violet-800 border border-violet-300',
+        darkBadgeClass: 'bg-violet-500/25 text-violet-200 border border-violet-400/50',
+      };
+    case 'hard_to_get':
+      return {
+        key: 'hard_to_get',
+        label: 'Hard to Get',
+        shortLabel: 'RARE',
+        badgeClass: 'bg-amber-100 text-amber-800 border border-amber-300',
+        darkBadgeClass: 'bg-amber-500/25 text-amber-200 border border-amber-400/50',
+      };
+    default:
+      return {
+        key: 'basic',
+        label: 'Basic',
+        shortLabel: 'BASIC',
+        badgeClass: 'bg-slate-100 text-slate-700 border border-slate-300',
+        darkBadgeClass: 'bg-white/10 text-slate-200 border border-white/25',
+      };
+  }
+}
+
 export function getEffectiveCardTiers(registry?: RegistryMeta | null): CardTierDef[] {
   const raw =
     registry?.cardTiers && registry.cardTiers.length > 0
       ? registry.cardTiers
       : DEFAULT_CARD_TIERS;
+  return [...raw].sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
+}
+
+export function getEffectiveRewardTiers(registry?: RegistryMeta | null): RewardTierDef[] {
+  const raw =
+    registry?.rewardTiers && registry.rewardTiers.length > 0
+      ? registry.rewardTiers
+      : DEFAULT_REWARD_TIERS;
   return [...raw].sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
 }
 
@@ -81,6 +242,13 @@ export function getEffectiveTierRewards(registry?: RegistryMeta | null): CardTie
   );
 }
 
+export function getCardTierIssuedCount(
+  tierId: string,
+  allCards: FinanceRecord[]
+): number {
+  return allCards.filter((c) => c.kind === 'card' && c.cardTierId === tierId).length;
+}
+
 export function isVisaOrMastercard(card?: Pick<FinanceRecord, 'cardNetwork'> | null): boolean {
   return card?.cardNetwork === 'Visa' || card?.cardNetwork === 'Mastercard';
 }
@@ -92,7 +260,15 @@ export function isMastercard(card?: Pick<FinanceRecord, 'cardNetwork'> | null): 
 export function resolveCardTier(
   card: Pick<FinanceRecord, 'cardNetwork' | 'cardTierId' | 'cardTierName' | 'cardTierRank'>,
   registry?: RegistryMeta | null
-): { id: string; name: string; rank: number; colorHint: NonNullable<CardTierDef['colorHint']> } {
+): {
+  id: string;
+  name: string;
+  rank: number;
+  rarity: TierRarity;
+  colorHint: NonNullable<CardTierDef['colorHint']>;
+  defaultRewardTierId?: string;
+  maxSupply?: number;
+} {
   const tiers = getEffectiveCardTiers(registry);
   if (card.cardTierId) {
     const exact = tiers.find((t) => t.id === card.cardTierId);
@@ -101,7 +277,10 @@ export function resolveCardTier(
         id: exact.id,
         name: exact.name,
         rank: exact.rank,
+        rarity: exact.rarity || 'basic',
         colorHint: exact.colorHint || 'slate',
+        defaultRewardTierId: exact.defaultRewardTierId,
+        maxSupply: exact.maxSupply,
       };
     }
   }
@@ -111,7 +290,10 @@ export function resolveCardTier(
       id: card.cardTierId || matched?.id || 'tier_custom',
       name: card.cardTierName,
       rank: card.cardTierRank,
+      rarity: matched?.rarity || 'basic',
       colorHint: matched?.colorHint || 'slate',
+      defaultRewardTierId: matched?.defaultRewardTierId,
+      maxSupply: matched?.maxSupply,
     };
   }
   const fallback =
@@ -126,7 +308,75 @@ export function resolveCardTier(
     id: fallback.id,
     name: fallback.name,
     rank: fallback.rank,
+    rarity: fallback.rarity || 'basic',
     colorHint: fallback.colorHint || 'slate',
+    defaultRewardTierId: fallback.defaultRewardTierId,
+    maxSupply: fallback.maxSupply,
+  };
+}
+
+export function resolveCardRewardTier(
+  card: Pick<
+    FinanceRecord,
+    'cardNetwork' | 'cardTierId' | 'cardTierName' | 'cardTierRank' | 'rewardTierId' | 'rewardTierName' | 'rewardTierRank'
+  >,
+  registry?: RegistryMeta | null
+): {
+  id: string;
+  name: string;
+  rank: number;
+  rarity: TierRarity;
+  colorHint: NonNullable<RewardTierDef['colorHint']>;
+} {
+  const rTiers = getEffectiveRewardTiers(registry);
+  // 1. Explicit override stored on the card
+  if (card.rewardTierId) {
+    const exact = rTiers.find((r) => r.id === card.rewardTierId);
+    if (exact) {
+      return {
+        id: exact.id,
+        name: exact.name,
+        rank: exact.rank,
+        rarity: exact.rarity || 'basic',
+        colorHint: exact.colorHint || 'slate',
+      };
+    }
+  }
+  if (card.rewardTierName && typeof card.rewardTierRank === 'number') {
+    const matched = rTiers.find((r) => r.rank === card.rewardTierRank);
+    return {
+      id: card.rewardTierId || matched?.id || 'rtier_custom',
+      name: card.rewardTierName,
+      rank: card.rewardTierRank,
+      rarity: matched?.rarity || 'basic',
+      colorHint: matched?.colorHint || 'slate',
+    };
+  }
+  // 2. Card Tier's defaultRewardTierId link
+  const cTier = resolveCardTier(card, registry);
+  if (cTier.defaultRewardTierId) {
+    const linked = rTiers.find((r) => r.id === cTier.defaultRewardTierId);
+    if (linked) {
+      return {
+        id: linked.id,
+        name: linked.name,
+        rank: linked.rank,
+        rarity: linked.rarity || 'basic',
+        colorHint: linked.colorHint || 'slate',
+      };
+    }
+  }
+  // 3. Fallback based on card tier rank mapped across reward tiers
+  const bestMatch =
+    [...rTiers].reverse().find((r) => r.rank <= Math.min(rTiers[rTiers.length - 1]?.rank || 1, cTier.rank)) ||
+    rTiers[0] ||
+    DEFAULT_REWARD_TIERS[0];
+  return {
+    id: bestMatch.id,
+    name: bestMatch.name,
+    rank: bestMatch.rank,
+    rarity: bestMatch.rarity || 'basic',
+    colorHint: bestMatch.colorHint || 'slate',
   };
 }
 
@@ -187,6 +437,8 @@ export function evaluateCardCashbackRules(params: {
 
   const net = card.cardNetwork as 'Visa' | 'Mastercard';
   const tier = resolveCardTier(card, registry);
+  const rewardTier = resolveCardRewardTier(card, registry);
+  const rTiers = getEffectiveRewardTiers(registry);
   const normMerchant = (merchantDocId || '').trim().toUpperCase();
 
   const matches: EvaluatedCashbackMatch[] = [];
@@ -194,6 +446,13 @@ export function evaluateCardCashbackRules(params: {
     if (!rule.enabled) continue;
     if (!rule.networks.includes(net)) continue;
     if (typeof rule.minTierRank === 'number' && tier.rank < rule.minTierRank) continue;
+    if (typeof rule.minRewardTierRank === 'number' && rewardTier.rank < rule.minRewardTierRank) {
+      continue;
+    }
+    if (rule.rewardTierId) {
+      const ruleRTier = rTiers.find((rt) => rt.id === rule.rewardTierId);
+      if (ruleRTier && rewardTier.rank < ruleRTier.rank) continue;
+    }
     if (typeof rule.minSpendEmr === 'number' && rule.minSpendEmr > 0 && amountEmr < rule.minSpendEmr) {
       continue;
     }
@@ -315,9 +574,22 @@ export function getEligibleTierRewardsForCard(
   if (!isVisaOrMastercard(card)) return [];
   const net = card.cardNetwork as 'Visa' | 'Mastercard';
   const tier = resolveCardTier(card, registry);
+  const rewardTier = resolveCardRewardTier(card, registry);
+  const rTiers = getEffectiveRewardTiers(registry);
   const claimedSet = new Set(card.claimedTierRewardIds || []);
   return getEffectiveTierRewards(registry)
-    .filter((r) => r.enabled && r.networks.includes(net) && tier.rank >= r.minTierRank)
+    .filter((r) => {
+      if (!r.enabled || !r.networks.includes(net)) return false;
+      if (tier.rank < r.minTierRank) return false;
+      if (typeof r.minRewardTierRank === 'number' && rewardTier.rank < r.minRewardTierRank) {
+        return false;
+      }
+      if (r.rewardTierId) {
+        const linked = rTiers.find((rt) => rt.id === r.rewardTierId);
+        if (linked && rewardTier.rank < linked.rank) return false;
+      }
+      return true;
+    })
     .map((r) => ({ ...r, claimed: claimedSet.has(r.id) }));
 }
 
@@ -656,6 +928,92 @@ export function rollMastercardGamble(winChancePct: number): GambleRollResult {
   };
 }
 
+export interface GambleCooldownStatus {
+  canGambleNow: boolean;
+  cooldownHours: 12 | 24;
+  cooldownMs: number;
+  lastGambleAt?: string;
+  lastGambleTxId?: string;
+  lastGambleOutcome?: 'Won' | 'Lost';
+  nextAvailableAt?: string;
+  remainingMs: number;
+}
+
+/**
+ * Enforces:
+ * - Mastercard Debit: 1 gamble per 24 hours (once per day)
+ * - Mastercard Credit: 1 gamble per 12 hours
+ * - 1 transaction per period
+ */
+export function getMastercardGambleCooldownStatus(
+  card: FinanceRecord,
+  existingGambles: FinanceRecord[],
+  nowMs: number = Date.now()
+): GambleCooldownStatus {
+  const isCredit = card.cardType === 'Credit';
+  const cooldownMs = isCredit ? GAMBLE_COOLDOWN_CREDIT_MS : GAMBLE_COOLDOWN_DEBIT_MS;
+  const cooldownHours: 12 | 24 = isCredit ? 12 : 24;
+
+  const matching = existingGambles
+    .filter((g) => {
+      if (g.kind !== 'card_gamble') return false;
+      if (g.cardId && g.cardId === card.id) return true;
+      return Boolean(
+        !g.cardId &&
+          card.cardLast4 &&
+          g.cardLast4 === card.cardLast4 &&
+          g.bankAccountId === card.bankAccountId
+      );
+    })
+    .filter((g) => Boolean(g.earnedAt))
+    .sort((a, b) => (b.earnedAt || '').localeCompare(a.earnedAt || ''));
+
+  const latest = matching[0];
+  if (!latest || !latest.earnedAt) {
+    return {
+      canGambleNow: true,
+      cooldownHours,
+      cooldownMs,
+      remainingMs: 0,
+    };
+  }
+
+  const lastMs = Date.parse(latest.earnedAt);
+  if (!Number.isFinite(lastMs)) {
+    return {
+      canGambleNow: true,
+      cooldownHours,
+      cooldownMs,
+      remainingMs: 0,
+    };
+  }
+
+  const nextMs = lastMs + cooldownMs;
+  const remainingMs = Math.max(0, nextMs - nowMs);
+
+  return {
+    canGambleNow: remainingMs <= 0,
+    cooldownHours,
+    cooldownMs,
+    lastGambleAt: latest.earnedAt,
+    lastGambleTxId: latest.txId,
+    lastGambleOutcome: latest.outcome,
+    nextAvailableAt: new Date(nextMs).toISOString(),
+    remainingMs,
+  };
+}
+
+export function formatGambleCooldown(remainingMs: number): string {
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return 'Ready now';
+  const totalSec = Math.ceil(remainingMs / 1000);
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  if (hours > 0) return `${hours}h ${String(minutes).padStart(2, '0')}m`;
+  if (minutes > 0) return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
+  return `${seconds}s`;
+}
+
 export function getEligibleGambleTransactionsForCard(
   card: FinanceRecord,
   bankAccount: FinanceRecord | undefined,
@@ -712,9 +1070,27 @@ export async function recordMastercardGambleOutcome(params: {
   odds: GambleOddsBreakdown;
   roll: GambleRollResult;
   actorMark: string;
+  existingGambles?: FinanceRecord[];
 }): Promise<{ gambleDocId: string; refundTxId?: string }> {
-  const { upsertDoc, card, bankAccount, tx, odds, roll, actorMark } = params;
+  const { upsertDoc, card, bankAccount, tx, odds, roll, actorMark, existingGambles = [] } = params;
   const txKey = tx.txId || tx.id;
+
+  // Hard guard 1: Once a transaction is gambled (Won or Lost), it can NEVER be retried
+  const alreadyInHistory = existingGambles.some(
+    (g) => g.kind === 'card_gamble' && (g.txId === txKey || g.txId === tx.id)
+  );
+  if (alreadyInHistory || tx.gambledStatus === 'Won' || tx.gambledStatus === 'Lost') {
+    throw new Error('This transaction has already been gambled and cannot be retried.');
+  }
+
+  // Hard guard 2: Debit = 1 gamble per 24h, Credit = 1 gamble per 12h
+  const cooldown = getMastercardGambleCooldownStatus(card, existingGambles);
+  if (!cooldown.canGambleNow) {
+    throw new Error(
+      `Gamble cooldown active for Mastercard ${card.cardType} (${cooldown.cooldownHours}h limit). Next spin in ${formatGambleCooldown(cooldown.remainingMs)}.`
+    );
+  }
+
   const timestamp = new Date().toISOString();
   const gambleDocId = generateDocId('GMB', bankAccount.branchCode || 'MC');
   const won = roll.outcome === 'Won';

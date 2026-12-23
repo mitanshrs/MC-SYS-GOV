@@ -70,12 +70,28 @@ export interface DiscountConfig {
   maxDiscountPct: number;
 }
 
+export type TierRarity = 'basic' | 'hard_to_get' | 'unique_limited';
+
+export interface RewardTierDef {
+  id: string;
+  name: string;
+  rank: number; // Higher rank = stronger offers & perks
+  rarity?: TierRarity;
+  colorHint?: 'slate' | 'sky' | 'amber' | 'emerald' | 'violet' | 'rose';
+  description?: string;
+  perkSummary?: string; // e.g. "Everyday merchant cashback"
+}
+
 export interface CardTierDef {
   id: string;
   name: string;
   rank: number; // Higher rank = higher tier (for "on or above that tier" rewards)
+  rarity?: TierRarity; // basic | hard_to_get | unique_limited
   colorHint?: 'slate' | 'sky' | 'amber' | 'emerald' | 'violet' | 'rose';
   description?: string;
+  unlockRequirement?: string; // e.g. "Min 5,000 EMR balance & branch approval"
+  maxSupply?: number; // Optional cap for Unique / Limited cards
+  defaultRewardTierId?: string; // Linked Reward Tier unlocked by this card tier
   networks: ('Visa' | 'Mastercard')[];
 }
 
@@ -87,6 +103,8 @@ export interface CardRewardRule {
   merchantDocIds?: string[]; // empty/undefined = all stores & card spends
   minSpendEmr?: number;
   minTierRank?: number;
+  rewardTierId?: string; // Categorizes this offer into a Reward Tier
+  minRewardTierRank?: number; // Optional Reward Tier rank gate
   cashbackPct?: number;
   fixedBonusEmr?: number;
   maxCashbackEmr?: number;
@@ -98,6 +116,8 @@ export interface CardTierFixedReward {
   id: string;
   title: string;
   minTierRank: number;
+  rewardTierId?: string;
+  minRewardTierRank?: number;
   networks: ('Visa' | 'Mastercard')[];
   bonusEmr?: number;
   perkLabel?: string;
@@ -123,6 +143,7 @@ export interface RegistryMeta {
   tierConfigs: TierConfig[];
   discountConfig: DiscountConfig;
   cardTiers?: CardTierDef[];
+  rewardTiers?: RewardTierDef[];
   cardRewardRules?: CardRewardRule[];
   cardTierRewards?: CardTierFixedReward[];
 }
@@ -787,6 +808,9 @@ export interface FinanceRecord {
   cardTierId?: string;
   cardTierName?: string;
   cardTierRank?: number;
+  rewardTierId?: string;
+  rewardTierName?: string;
+  rewardTierRank?: number;
   claimedTierRewardIds?: string[];
   // Merchant fields (kind === 'merchant')
   businessName?: string;
