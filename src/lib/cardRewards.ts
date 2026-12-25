@@ -835,68 +835,154 @@ export function formatCashbackCountdown(payoutDueAt?: string): string {
 
 export interface GambleOddsBreakdown {
   amountEmr: number;
-  winChancePct: number; // 0.1% floor to 75.0% ceiling (anchored at 50.0% for 10 EMR)
+  winChancePct: number; // Calibrated to official lottery tier odds (Powerball, Mega Millions & Scratch-Offs)
   missChancePct: number;
-  oddsLabel: string; // e.g. "1 in 2.0"
+  oneIn: number; // Exact 1-in-N odds
+  oddsLabel: string; // e.g. "1 in 35"
+  winChanceLabel: string; // Precision-formatted %, e.g. "2.86%" or "0.0069%"
+  realWorldRef: string; // Nearest official lottery benchmark
   payoutEmr: number; // Full 100% transaction coverage on win
   bracketLabel: string;
-  curveSamples: Array<{ amountEmr: number; winChancePct: number }>;
+  curveSamples: Array<{ amountEmr: number; winChancePct: number; winChanceLabel: string; oneIn: number }>;
 }
+
+// Official real-world lottery prize-tier benchmarks (Powerball, Mega Millions & State Scratch-Offs)
+const LOTTERY_ANCHORS: Array<{ amountEmr: number; oneIn: number; refLabel: string }> = [
+  { amountEmr: 1, oneIn: 2, refLabel: 'Coin Flip Cap (1 in 2)' },
+  { amountEmr: 5, oneIn: 3, refLabel: 'Scratch-Off Entry (1 in 3)' },
+  { amountEmr: 10, oneIn: 4, refLabel: 'Scratch-Off Overall (1 in 4)' },
+  { amountEmr: 50, oneIn: 35, refLabel: 'Mega Millions Tier 9 (1 in 35)' },
+  { amountEmr: 100, oneIn: 86, refLabel: 'Mega Millions Tier 8 (1 in 86)' },
+  { amountEmr: 250, oneIn: 317, refLabel: 'Powerball Tiers 6+7 (1 in 317)' },
+  { amountEmr: 500, oneIn: 701, refLabel: 'Powerball Tier 7 (1 in 701)' },
+  { amountEmr: 1000, oneIn: 2000, refLabel: 'Scratch-Off Mid Tier (1 in 2,000)' },
+  { amountEmr: 2500, oneIn: 14494, refLabel: 'Powerball Tier 5 (1 in 14,494)' },
+  { amountEmr: 5000, oneIn: 38859, refLabel: 'Mega Millions Tier 4 (1 in 38,859)' },
+  { amountEmr: 25000, oneIn: 913129, refLabel: 'Powerball Tier 3 (1 in 913,129)' },
+  { amountEmr: 100000, oneIn: 11688053, refLabel: 'Powerball Tier 2 (1 in 11.7M)' },
+];
+
+const MIN_LOTTERY_ONE_IN = 2; // 50.0% ceiling
+const MAX_LOTTERY_ONE_IN = 292201338; // Official Powerball Jackpot odds ceiling
 
 const SAMPLE_AMOUNTS = [10, 50, 100, 250, 500, 1000, 2500, 5000];
 
+export function formatOddsPct(pct: number): string {
+  if (!Number.isFinite(pct) || pct <= 0) return '0%';
+  if (pct >= 10) return `${pct.toFixed(1)}%`;
+  if (pct >= 1) return `${pct.toFixed(2)}%`;
+  if (pct >= 0.01) return `${pct.toFixed(3)}%`;
+  if (pct >= 0.001) return `${pct.toFixed(4)}%`;
+  return `${pct.toFixed(5)}%`;
+}
+
+function interpolateLotteryOneIn(amountEmr: number): number {
+  const amt = Math.max(1, amountEmr);
+  if (amt <= LOTTERY_ANCHORS[0].amountEmr) return LOTTERY_ANCHORS[0].oneIn;
+  const last = LOTTERY_ANCHORS[LOTTERY_ANCHORS.length - 1];
+  if (amt >= last.amountEmr) {
+    // Log-log extrapolation past $100k toward Powerball Jackpot floor
+    const prev = LOTTERY_ANCHORS[LOTTERY_ANCHORS.length - 2];
+    const slope =
+      (Math.log(last.oneIn) - Math.log(prev.oneIn)) /
+      (Math.log(last.amountEmr) - Math.log(prev.amountEmr));
+    const extrapolated = Math.exp(Math.log(last.oneIn) + slope * (Math.log(amt) - Math.log(last.amountEmr)));
+    return Math.min(MAX_LOTTERY_ONE_IN, Math.max(MIN_LOTTERY_ONE_IN, extrapolated));
+  }
+  for (let i = 0; i < LOTTERY_ANCHORS.length - 1; i++) {
+    const a0 = LOTTERY_ANCHORS[i];
+    const a1 = LOTTERY_ANCHORS[i + 1];
+    if (amt >= a0.amountEmr && amt <= a1.amountEmr) {
+      const t = (Math.log(amt) - Math.log(a0.amountEmr)) / (Math.log(a1.amountEmr) - Math.log(a0.amountEmr));
+      const interpolated = Math.exp(Math.log(a0.oneIn) + t * (Math.log(a1.oneIn) - Math.log(a0.oneIn)));
+      return Math.min(MAX_LOTTERY_ONE_IN, Math.max(MIN_LOTTERY_ONE_IN, interpolated));
+    }
+  }
+  return LOTTERY_ANCHORS[0].oneIn;
+}
+
+function findNearestLotteryRef(oneIn: number): string {
+  let best = LOTTERY_ANCHORS[0];
+  let bestDiff = Math.abs(Math.log(oneIn) - Math.log(best.oneIn));
+  for (const anchor of LOTTERY_ANCHORS) {
+    const diff = Math.abs(Math.log(oneIn) - Math.log(anchor.oneIn));
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = anchor;
+    }
+  }
+  return best.refLabel;
+}
+
 export function calculateMastercardGambleOdds(rawAmountEmr: number): GambleOddsBreakdown {
   const amount = Math.max(0, Number(Math.abs(rawAmountEmr)) || 0);
-  const computePct = (amt: number): number => {
-    const safe = Math.max(1, amt);
-    // Steep inverse curve anchored at 10 EMR => 50.0% (expected value stays near ~5 EMR)
-    const raw = 100 / (1 + safe / 10);
-    const clamped = Math.min(75, Math.max(0.1, raw));
-    return Number(clamped.toFixed(clamped < 1 ? 2 : 1));
+  const compute = (amt: number) => {
+    const rawOneIn = interpolateLotteryOneIn(amt);
+    const pct = 100 / rawOneIn;
+    const roundedPct =
+      pct >= 10
+        ? Number(pct.toFixed(1))
+        : pct >= 1
+        ? Number(pct.toFixed(2))
+        : pct >= 0.01
+        ? Number(pct.toFixed(3))
+        : Number(pct.toFixed(5));
+    return { oneIn: rawOneIn, winChancePct: roundedPct };
   };
 
-  const winChancePct = computePct(amount);
-  const missChancePct = Number((100 - winChancePct).toFixed(winChancePct < 1 ? 2 : 1));
-  const rawOneIn = winChancePct > 0 ? 100 / winChancePct : 0;
-  const oneIn =
-    winChancePct > 0
-      ? rawOneIn >= 10
-        ? Math.round(rawOneIn).toString()
-        : rawOneIn.toFixed(1)
-      : '—';
+  const main = compute(amount);
+  const winChancePct = main.winChancePct;
+  const missChancePct = Number((100 - winChancePct).toFixed(winChancePct < 1 ? 4 : 2));
+  const oneInRounded =
+    main.oneIn >= 10 ? Math.round(main.oneIn) : Number(main.oneIn.toFixed(1));
+  const oddsLabel =
+    main.oneIn >= 1_000_000
+      ? `1 in ${(main.oneIn / 1_000_000).toFixed(2)}M`
+      : `1 in ${oneInRounded.toLocaleString()}`;
   const bracketLabel =
-    winChancePct >= 45
-      ? 'High Odds'
-      : winChancePct >= 15
-      ? 'Balanced Odds'
-      : winChancePct >= 3
-      ? 'High Risk'
-      : 'Jackpot Longshot';
+    winChancePct >= 15
+      ? 'Scratch-Off Tier'
+      : winChancePct >= 1
+      ? 'Low Draw Tier'
+      : winChancePct >= 0.05
+      ? 'Mid Draw Tier'
+      : 'Major Jackpot Tier';
 
   return {
     amountEmr: Number(amount.toFixed(2)),
     winChancePct,
     missChancePct,
-    oddsLabel: `~1 in ${oneIn}`,
+    oneIn: oneInRounded,
+    oddsLabel,
+    winChanceLabel: formatOddsPct(winChancePct),
+    realWorldRef: findNearestLotteryRef(main.oneIn),
     payoutEmr: Number(amount.toFixed(2)),
     bracketLabel,
-    curveSamples: SAMPLE_AMOUNTS.map((a) => ({ amountEmr: a, winChancePct: computePct(a) })),
+    curveSamples: SAMPLE_AMOUNTS.map((a) => {
+      const s = compute(a);
+      return {
+        amountEmr: a,
+        winChancePct: s.winChancePct,
+        winChanceLabel: formatOddsPct(s.winChancePct),
+        oneIn: s.oneIn >= 10 ? Math.round(s.oneIn) : Number(s.oneIn.toFixed(1)),
+      };
+    }),
   };
 }
 
 export interface GambleRollResult {
   outcome: 'Won' | 'Lost';
-  rollValue: number; // 0.00 - 99.99 (< winChancePct means WIN)
+  rollValue: number; // 0.00 - 99.99999 (< winChancePct means WIN)
   targetRotationDeg: number; // Total degrees to spin wheel clockwise so pointer at 12 o'clock lands inside WIN or MISS arc
 }
 
 /**
- * Generates an unbiased random roll using crypto.getRandomValues when available,
- * and computes the exact wheel rotation angle so the top pointer lands strictly
- * inside the emerald WIN sector (0° .. winSweepDeg) or the slate MISS sector.
+ * Generates an unbiased 32-bit random roll (granularity ~1 in 4.29B, finer than Powerball jackpot)
+ * and computes the exact wheel rotation angle so the top pointer lands strictly inside WIN or MISS.
  */
 export function rollMastercardGamble(winChancePct: number): GambleRollResult {
-  const clampedWin = Math.min(99, Math.max(0.1, winChancePct));
+  const minFloorPct = 100 / MAX_LOTTERY_ONE_IN;
+  const clampedWin = Math.min(99, Math.max(minFloorPct, winChancePct));
   let rand = Math.random();
   try {
     if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
@@ -908,15 +994,17 @@ export function rollMastercardGamble(winChancePct: number): GambleRollResult {
     // Fallback to Math.random
   }
 
-  const rollValue = Number((rand * 100).toFixed(2));
-  const won = rollValue < clampedWin;
+  const rawPctRoll = rand * 100;
+  const won = rawPctRoll < clampedWin;
+  const precision = clampedWin < 0.01 ? 5 : clampedWin < 0.1 ? 4 : clampedWin < 1 ? 3 : 2;
+  const rollValue = Number(rawPctRoll.toFixed(precision));
 
   // Wheel SVG draws WIN wedge starting at 0° (12 o'clock) clockwise to winSweepDeg
   const winSweepDeg = (clampedWin / 100) * 360;
   const edgePad = Math.min(4, winSweepDeg * 0.15, (360 - winSweepDeg) * 0.15);
   let targetAngleOnWheel: number;
   if (won) {
-    targetAngleOnWheel = edgePad + Math.random() * Math.max(0.05, winSweepDeg - edgePad * 2);
+    targetAngleOnWheel = edgePad + Math.random() * Math.max(0.01, winSweepDeg - edgePad * 2);
   } else {
     targetAngleOnWheel =
       winSweepDeg + edgePad + Math.random() * Math.max(0.5, 360 - winSweepDeg - edgePad * 2);

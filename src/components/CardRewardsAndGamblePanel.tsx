@@ -732,7 +732,7 @@ export function CardRewardsAndGamblePanel({
           notify(
             roll.outcome === 'Won'
               ? `JACKPOT! Won ${selectedOdds.payoutEmr.toLocaleString()} EMR full payment coverage!`
-              : `Missed the wheel (${selectedOdds.winChancePct}% odds). This transaction is locked and cannot be retried.`,
+              : `Missed the wheel (${selectedOdds.winChanceLabel} · ${selectedOdds.oddsLabel}). This transaction is locked and cannot be retried.`,
             roll.outcome === 'Won' ? 'success' : 'info'
           );
         } catch (err) {
@@ -1407,7 +1407,7 @@ export function CardRewardsAndGamblePanel({
                                 </p>
                               ) : (
                                 <p className="text-[10px] font-mono text-emerald-700">
-                                  {txOdds.winChancePct}% win
+                                  {txOdds.winChanceLabel} · {txOdds.oddsLabel}
                                 </p>
                               )}
                             </div>
@@ -1419,20 +1419,22 @@ export function CardRewardsAndGamblePanel({
                 </div>
 
                 <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2">
-                  <div className="flex items-center justify-between text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
                     <span className="font-semibold text-slate-700">
-                      Amount-Scaled Odds Curve
+                      Real-World Lottery Odds Curve
                     </span>
-                    <span className="text-slate-500">Ref: 50% @ 10 EMR · bigger → lower</span>
+                    <span className="text-slate-500">Powerball · Mega Millions · Scratch-Offs</span>
                   </div>
                   <div className="grid grid-cols-4 sm:grid-cols-8 gap-1 text-center font-mono">
                     {selectedOdds.curveSamples.map((s) => (
                       <div
                         key={s.amountEmr}
                         className="bg-white border border-slate-200 rounded px-1 py-1"
+                        title={`1 in ${s.oneIn.toLocaleString()}`}
                       >
                         <p className="text-[9px] text-slate-500">{s.amountEmr}</p>
-                        <p className="text-[10px] font-bold text-emerald-700">{s.winChancePct}%</p>
+                        <p className="text-[10px] font-bold text-emerald-700">{s.winChanceLabel}</p>
+                        <p className="text-[8px] text-slate-400">1/{s.oneIn >= 1000 ? `${(s.oneIn / 1000).toFixed(s.oneIn >= 10000 ? 0 : 1)}k` : s.oneIn}</p>
                       </div>
                     ))}
                   </div>
@@ -1544,7 +1546,7 @@ export function CardRewardsAndGamblePanel({
                   <div className="bg-slate-800 rounded-lg p-2">
                     <p className="text-[10px] text-slate-400">Win Chance</p>
                     <p className="text-sm font-bold text-emerald-400">
-                      {selectedTx ? `${selectedOdds.winChancePct}%` : '—'}
+                      {selectedTx ? selectedOdds.winChanceLabel : '—'}
                     </p>
                   </div>
                   <div className="bg-slate-800 rounded-lg p-2">
@@ -1560,6 +1562,11 @@ export function CardRewardsAndGamblePanel({
                     </p>
                   </div>
                 </div>
+                {selectedTx && (
+                  <p className="text-[10px] text-slate-400 font-mono text-center -mt-2">
+                    Nearest real-world tier: <span className="text-amber-300">{selectedOdds.realWorldRef}</span>
+                  </p>
+                )}
 
                 <button
                   type="button"
