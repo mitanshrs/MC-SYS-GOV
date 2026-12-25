@@ -747,7 +747,7 @@ export function CardRewardsAndGamblePanel({
     }, 4500);
   };
 
-  const winSweepDeg = (selectedOdds.winChancePct / 100) * 360;
+  const winSweepDeg = Math.max(0.8, (selectedOdds.winChancePct / 100) * 360);
   const merchantNameByDoc = useMemo(() => {
     const m = new Map<string, string>();
     for (const merch of merchants) {
@@ -1423,7 +1423,7 @@ export function CardRewardsAndGamblePanel({
                     <span className="font-semibold text-slate-700">
                       Amount-Scaled Odds Curve
                     </span>
-                    <span className="text-slate-500">Bigger amount → lower odds</span>
+                    <span className="text-slate-500">Ref: 50% @ 10 EMR · bigger → lower</span>
                   </div>
                   <div className="grid grid-cols-4 sm:grid-cols-8 gap-1 text-center font-mono">
                     {selectedOdds.curveSamples.map((s) => (

@@ -835,9 +835,9 @@ export function formatCashbackCountdown(payoutDueAt?: string): string {
 
 export interface GambleOddsBreakdown {
   amountEmr: number;
-  winChancePct: number; // 5.0% floor to 65.0% ceiling
+  winChancePct: number; // 0.1% floor to 75.0% ceiling (anchored at 50.0% for 10 EMR)
   missChancePct: number;
-  oddsLabel: string; // e.g. "1 in 2.5"
+  oddsLabel: string; // e.g. "1 in 2.0"
   payoutEmr: number; // Full 100% transaction coverage on win
   bracketLabel: string;
   curveSamples: Array<{ amountEmr: number; winChancePct: number }>;
@@ -849,20 +849,27 @@ export function calculateMastercardGambleOdds(rawAmountEmr: number): GambleOddsB
   const amount = Math.max(0, Number(Math.abs(rawAmountEmr)) || 0);
   const computePct = (amt: number): number => {
     const safe = Math.max(1, amt);
-    // Smooth inverse power curve: small transactions have generous odds, big transactions drop sharply
-    const raw = 70 / (1 + Math.pow(safe / 140, 0.8));
-    return Number(Math.min(65, Math.max(5, raw)).toFixed(1));
+    // Steep inverse curve anchored at 10 EMR => 50.0% (expected value stays near ~5 EMR)
+    const raw = 100 / (1 + safe / 10);
+    const clamped = Math.min(75, Math.max(0.1, raw));
+    return Number(clamped.toFixed(clamped < 1 ? 2 : 1));
   };
 
   const winChancePct = computePct(amount);
-  const missChancePct = Number((100 - winChancePct).toFixed(1));
-  const oneIn = winChancePct > 0 ? (100 / winChancePct).toFixed(winChancePct >= 20 ? 1 : 1) : '—';
+  const missChancePct = Number((100 - winChancePct).toFixed(winChancePct < 1 ? 2 : 1));
+  const rawOneIn = winChancePct > 0 ? 100 / winChancePct : 0;
+  const oneIn =
+    winChancePct > 0
+      ? rawOneIn >= 10
+        ? Math.round(rawOneIn).toString()
+        : rawOneIn.toFixed(1)
+      : '—';
   const bracketLabel =
     winChancePct >= 45
       ? 'High Odds'
-      : winChancePct >= 25
+      : winChancePct >= 15
       ? 'Balanced Odds'
-      : winChancePct >= 12
+      : winChancePct >= 3
       ? 'High Risk'
       : 'Jackpot Longshot';
 
@@ -889,7 +896,7 @@ export interface GambleRollResult {
  * inside the emerald WIN sector (0° .. winSweepDeg) or the slate MISS sector.
  */
 export function rollMastercardGamble(winChancePct: number): GambleRollResult {
-  const clampedWin = Math.min(99, Math.max(1, winChancePct));
+  const clampedWin = Math.min(99, Math.max(0.1, winChancePct));
   let rand = Math.random();
   try {
     if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
@@ -909,10 +916,10 @@ export function rollMastercardGamble(winChancePct: number): GambleRollResult {
   const edgePad = Math.min(4, winSweepDeg * 0.15, (360 - winSweepDeg) * 0.15);
   let targetAngleOnWheel: number;
   if (won) {
-    targetAngleOnWheel = edgePad + Math.random() * Math.max(1, winSweepDeg - edgePad * 2);
+    targetAngleOnWheel = edgePad + Math.random() * Math.max(0.05, winSweepDeg - edgePad * 2);
   } else {
     targetAngleOnWheel =
-      winSweepDeg + edgePad + Math.random() * Math.max(1, 360 - winSweepDeg - edgePad * 2);
+      winSweepDeg + edgePad + Math.random() * Math.max(0.5, 360 - winSweepDeg - edgePad * 2);
   }
 
   // Rotating wheel clockwise by `R` moves wheel point `theta` to `(theta + R) mod 360`.
