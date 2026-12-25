@@ -30,6 +30,9 @@ import {
 } from '../lib/firebase';
 import {
   ApprovalRequest,
+  CardRewardRule,
+  CardTierDef,
+  CardTierFixedReward,
   Citizen,
   CivicRole,
   DiscountConfig,
@@ -42,6 +45,7 @@ import {
   Plot,
   RailLine,
   RegistryMeta,
+  RewardTierDef,
   StaffRecord,
   Station,
   Territory,
@@ -873,6 +877,18 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
                 typeof d.renderOriginChunkZ === 'number' ? d.renderOriginChunkZ : undefined,
               tierConfigs: (d.tierConfigs as TierConfig[]) || DEFAULT_TIER_CONFIGS,
               discountConfig: (d.discountConfig as DiscountConfig) || DEFAULT_DISCOUNT_CONFIG,
+              cardTiers: Array.isArray(d.cardTiers)
+                ? (d.cardTiers as CardTierDef[])
+                : undefined,
+              rewardTiers: Array.isArray(d.rewardTiers)
+                ? (d.rewardTiers as RewardTierDef[])
+                : undefined,
+              cardRewardRules: Array.isArray(d.cardRewardRules)
+                ? (d.cardRewardRules as CardRewardRule[])
+                : undefined,
+              cardTierRewards: Array.isArray(d.cardTierRewards)
+                ? (d.cardTierRewards as CardTierFixedReward[])
+                : undefined,
             });
           }
         },

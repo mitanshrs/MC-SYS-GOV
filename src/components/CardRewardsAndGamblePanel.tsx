@@ -357,8 +357,8 @@ export function CardRewardsAndGamblePanel({
       setNewTierMaxSupply(0);
       setNewTierRank(Math.max(1, ...next.map((t) => t.rank)) + 1);
       notify(`Added card tier "${entry.name}"`, 'success');
-    } catch {
-      notify('Could not save card tier.', 'error');
+    } catch (err) {
+      notify(err instanceof Error ? `Could not save card tier: ${err.message}` : 'Could not save card tier.', 'error');
     } finally {
       setBusy(false);
     }
@@ -372,8 +372,8 @@ export function CardRewardsAndGamblePanel({
         cardTiers: cardTiers.filter((t) => t.id !== tierId),
       });
       notify('Card tier removed', 'info');
-    } catch {
-      notify('Could not remove card tier.', 'error');
+    } catch (err) {
+      notify(err instanceof Error ? `Could not remove card tier: ${err.message}` : 'Could not remove card tier.', 'error');
     } finally {
       setBusy(false);
     }
@@ -400,8 +400,8 @@ export function CardRewardsAndGamblePanel({
       setNewRTierDesc('');
       setNewRTierRank(Math.max(1, ...next.map((t) => t.rank)) + 1);
       notify(`Added reward tier "${entry.name}"`, 'success');
-    } catch {
-      notify('Could not save reward tier.', 'error');
+    } catch (err) {
+      notify(err instanceof Error ? `Could not save reward tier: ${err.message}` : 'Could not save reward tier.', 'error');
     } finally {
       setBusy(false);
     }
@@ -415,8 +415,8 @@ export function CardRewardsAndGamblePanel({
         rewardTiers: rewardTiers.filter((t) => t.id !== id),
       });
       notify('Reward tier removed', 'info');
-    } catch {
-      notify('Could not remove reward tier.', 'error');
+    } catch (err) {
+      notify(err instanceof Error ? `Could not remove reward tier: ${err.message}` : 'Could not remove reward tier.', 'error');
     } finally {
       setBusy(false);
     }
@@ -468,6 +468,8 @@ export function CardRewardsAndGamblePanel({
         r.id === ruleId ? { ...r, enabled: !r.enabled } : r
       );
       await updateRegistrySettings({ cardRewardRules: next });
+    } catch (err) {
+      notify(err instanceof Error ? `Could not update cashback offer: ${err.message}` : 'Could not update cashback offer.', 'error');
     } finally {
       setBusy(false);
     }
@@ -481,6 +483,8 @@ export function CardRewardsAndGamblePanel({
         cardRewardRules: rewardRules.filter((r) => r.id !== ruleId),
       });
       notify('Cashback offer deleted', 'info');
+    } catch (err) {
+      notify(err instanceof Error ? `Could not delete cashback offer: ${err.message}` : 'Could not delete cashback offer.', 'error');
     } finally {
       setBusy(false);
     }
@@ -510,8 +514,8 @@ export function CardRewardsAndGamblePanel({
       setNewFixedTitle('');
       setNewFixedPerk('');
       notify(`Added fixed tier reward "${item.title}"`, 'success');
-    } catch {
-      notify('Could not save fixed tier reward.', 'error');
+    } catch (err) {
+      notify(err instanceof Error ? `Could not save fixed tier reward: ${err.message}` : 'Could not save fixed tier reward.', 'error');
     } finally {
       setBusy(false);
     }
@@ -525,6 +529,8 @@ export function CardRewardsAndGamblePanel({
         cardTierRewards: tierRewards.filter((r) => r.id !== rewardId),
       });
       notify('Fixed tier reward removed', 'info');
+    } catch (err) {
+      notify(err instanceof Error ? `Could not remove fixed tier reward: ${err.message}` : 'Could not remove fixed tier reward.', 'error');
     } finally {
       setBusy(false);
     }
@@ -2145,9 +2151,11 @@ export function CardRewardsAndGamblePanel({
                     {cardTiers.length > 1 && (
                       <button
                         type="button"
+                        disabled={busy}
                         onClick={() => void handleDeleteCardTier(t.id)}
-                        className="text-slate-400 hover:text-red-600 cursor-pointer"
+                        className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
                         title="Delete card tier"
+                        aria-label={`Delete card tier ${t.name}`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -2180,9 +2188,11 @@ export function CardRewardsAndGamblePanel({
                     {rewardTiers.length > 1 && (
                       <button
                         type="button"
+                        disabled={busy}
                         onClick={() => void handleDeleteRewardTier(rt.id)}
-                        className="text-slate-400 hover:text-red-600 cursor-pointer"
+                        className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
                         title="Delete reward tier"
+                        aria-label={`Delete reward tier ${rt.name}`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -2214,8 +2224,11 @@ export function CardRewardsAndGamblePanel({
                     </div>
                     <button
                       type="button"
+                      disabled={busy}
                       onClick={() => void handleDeleteFixedReward(r.id)}
-                      className="text-slate-400 hover:text-red-600 cursor-pointer"
+                      className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                      title="Delete fixed tier reward"
+                      aria-label={`Delete fixed tier reward ${r.title}`}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -2247,15 +2260,19 @@ export function CardRewardsAndGamblePanel({
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
+                        disabled={busy}
                         onClick={() => void handleToggleRule(r.id)}
-                        className="px-1.5 py-0.5 text-[10px] border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                        className="px-1.5 py-0.5 text-[10px] border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                       >
                         {r.enabled ? 'Pause' : 'Enable'}
                       </button>
                       <button
                         type="button"
+                        disabled={busy}
                         onClick={() => void handleDeleteRule(r.id)}
-                        className="text-slate-400 hover:text-red-600 cursor-pointer"
+                        className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                        title="Delete cashback offer"
+                        aria-label={`Delete cashback offer ${r.title}`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
