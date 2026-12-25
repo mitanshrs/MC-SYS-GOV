@@ -416,6 +416,216 @@ export function getTierBadgeClasses(
   }
 }
 
+export const MERCHANT_REWARD_CATEGORIES = [
+  'Food & Tavern',
+  'Retail',
+  'Services',
+  'Logistics',
+  'Real Estate',
+  'Manufacturing',
+  'Other',
+] as const;
+
+const FOOD_KEYWORDS = [
+  'food',
+  'tavern',
+  'cafe',
+  'coffee',
+  'bakery',
+  'pizza',
+  'burger',
+  'diner',
+  'restaurant',
+  'meal',
+  'snack',
+  'bistro',
+  'kitchen',
+  'noodle',
+  'sushi',
+  'ramen',
+  'bar ',
+  'steak',
+  'taco',
+  'deli',
+];
+
+export function isRewardScheduleActive(
+  item: { isFixed?: boolean; startsAt?: string; endsAt?: string },
+  nowMs: number = Date.now()
+): { active: boolean; status: 'fixed' | 'live' | 'upcoming' | 'expired'; label: string } {
+  const isFixed = item.isFixed !== false && !item.endsAt;
+  if (isFixed) {
+    return { active: true, status: 'fixed', label: 'Fixed' };
+  }
+  const startMs = item.startsAt ? Date.parse(item.startsAt) : NaN;
+  const endMs = item.endsAt ? Date.parse(item.endsAt) : NaN;
+  if (Number.isFinite(startMs) && nowMs < startMs) {
+    return {
+      active: false,
+      status: 'upcoming',
+      label: `Starts ${new Date(startMs).toLocaleDateString()}`,
+    };
+  }
+  if (Number.isFinite(endMs) && nowMs > endMs) {
+    return {
+      active: false,
+      status: 'expired',
+      label: `Ended ${new Date(endMs).toLocaleDateString()}`,
+    };
+  }
+  if (Number.isFinite(endMs)) {
+    const diffMs = Math.max(0, endMs - nowMs);
+    const days = Math.floor(diffMs / 86400000);
+    const hours = Math.floor((diffMs % 86400000) / 3600000);
+    return {
+      active: true,
+      status: 'live',
+      label: days > 0 ? `${days}d ${hours}h left` : `${Math.max(1, hours)}h left`,
+    };
+  }
+  return { active: true, status: 'live', label: 'Limited-Time' };
+}
+
+export function matchesMerchantOrCategory(params: {
+  rule: Pick<CardRewardRule, 'merchantDocIds' | 'merchantCategories'>;
+  merchantDocId?: string;
+  merchantName?: string;
+  merchantCategory?: string;
+}): boolean {
+  const { rule, merchantDocId, merchantName, merchantCategory } = params;
+  const docIds = (rule.merchantDocIds || []).map((m) => m.trim().toUpperCase()).filter(Boolean);
+  const categories = (rule.merchantCategories || []).map((c) => c.trim().toLowerCase()).filter(Boolean);
+
+  // If neither specific stores nor categories are set, offer matches all spends
+  if (docIds.length === 0 && categories.length === 0) return true;
+
+  const normMerchant = (merchantDocId || '').trim().toUpperCase();
+  if (normMerchant && docIds.includes(normMerchant)) return true;
+
+  if (categories.length > 0) {
+    const normCat = (merchantCategory || '').trim().toLowerCase();
+    const normName = (merchantName || '').trim().toLowerCase();
+    for (const cat of categories) {
+      const catToken = cat.split('&')[0].trim(); // e.g. "food & tavern" -> "food"
+      if (normCat && (normCat === cat || normCat.includes(catToken) || cat.includes(normCat))) {
+        return true;
+      }
+      if (catToken === 'food') {
+        const hay = `${normCat} ${normName}`;
+        if (FOOD_KEYWORDS.some((kw) => hay.includes(kw))) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+export function getFirstPaymentMarkerId(ruleId: string): string {
+  return `cbk_first:${ruleId}`;
+}
+
+export function calculateRewardTierUpgradeFeeEmr(
+  currentRank: number,
+  targetRank: number
+): number {
+  const delta = Math.max(0, targetRank - currentRank);
+  return delta * 250;
+}
+
+export async function upgradeCardRewardSettings(params: {
+  upsertDoc: UpsertDocFn;
+  card: FinanceRecord;
+  bankAccount: FinanceRecord;
+  targetRewardTier: RewardTierDef;
+  rewardBoostPct?: number;
+  feeEmr?: number;
+  actorMark: string;
+}): Promise<{ feeChargedEmr: number; receiptTxId?: string }> {
+  const { upsertDoc, card, bankAccount, targetRewardTier, rewardBoostPct, feeEmr = 0, actorMark } = params;
+  const cleanFee = Math.max(0, Number(feeEmr.toFixed(2)));
+  if (cleanFee > 0 && (bankAccount.emeraldBalance ?? 0) < cleanFee) {
+    throw new Error(
+      `Insufficient balance on ${bankAccount.docId}. Need ${cleanFee.toLocaleString()} EMR to upgrade rewards.`
+    );
+  }
+
+  const patch: Record<string, unknown> = {
+    rewardTierId: targetRewardTier.id.slice(0, 64),
+    rewardTierName: targetRewardTier.name.slice(0, 48),
+    rewardTierRank: targetRewardTier.rank,
+  };
+  if (typeof rewardBoostPct === 'number' && Number.isFinite(rewardBoostPct)) {
+    patch.rewardBoostPct = Math.max(0, Math.min(25, Number(rewardBoostPct.toFixed(2))));
+  }
+
+  await upsertDoc('finance', card.id, patch, false);
+
+  const timestamp = new Date().toISOString();
+  let receiptTxId: string | undefined;
+  if (cleanFee > 0) {
+    receiptTxId = generateBankTxId('RW', bankAccount.branchCode || 'CRD');
+    const tx: BankTransaction = {
+      id: `tx_${Date.now()}_rup`,
+      txId: receiptTxId,
+      timestamp,
+      type: 'TierReward',
+      amountEmr: -cleanFee,
+      counterparty: `Card Reward Upgrade (${targetRewardTier.name})`,
+      branchCode: bankAccount.branchCode,
+      cardId: card.id,
+      cardLast4: card.cardLast4,
+      cardNetwork: card.cardNetwork,
+      note: `Upgraded ${card.cardNetwork} •••• ${card.cardLast4} rewards to ${targetRewardTier.name}${
+        typeof patch.rewardBoostPct === 'number' && (patch.rewardBoostPct as number) > 0
+          ? ` (+${patch.rewardBoostPct}% cashback boost)`
+          : ''
+      }`,
+    };
+    await upsertDoc(
+      'finance',
+      bankAccount.id,
+      {
+        emeraldBalance: Number(((bankAccount.emeraldBalance ?? 0) - cleanFee).toFixed(2)),
+        lastMovementAt: timestamp,
+        transactions: [tx, ...(bankAccount.transactions || [])].slice(0, 100),
+      },
+      false
+    );
+  }
+
+  const alrDocId = generateDocId('ALR', bankAccount.branchCode || 'RWD');
+  await upsertDoc(
+    'finance',
+    `fin_alr_${Date.now()}_rupg`,
+    {
+      kind: 'bank_alert',
+      docId: alrDocId.slice(0, 40),
+      citizenDocId: (card.citizenDocId || bankAccount.citizenDocId || '').slice(0, 40),
+      bankAccountId: bankAccount.id.slice(0, 128),
+      bankDocId: bankAccount.docId.slice(0, 40),
+      branchCode: (bankAccount.branchCode || 'BR-MC01-MAIN').slice(0, 32),
+      alertType: 'CardReward',
+      severity: 'info',
+      title: `Rewards Upgraded: ${card.cardNetwork} •••• ${card.cardLast4}`.slice(0, 120),
+      message: `Reward tier set to ${targetRewardTier.name} (R${targetRewardTier.rank})${
+        typeof patch.rewardBoostPct === 'number' && (patch.rewardBoostPct as number) > 0
+          ? ` · +${patch.rewardBoostPct}% boost`
+          : ''
+      }${cleanFee > 0 ? ` · Fee ${cleanFee.toLocaleString()} EMR (${receiptTxId})` : ' · Free upgrade'}.`.slice(
+        0,
+        320
+      ),
+      ...(cleanFee > 0 ? { amountEmr: cleanFee } : {}),
+      read: false,
+      status: 'Active',
+      madeByMark: actorMark.slice(0, 80),
+    },
+    true
+  );
+
+  return { feeChargedEmr: cleanFee, receiptTxId };
+}
+
 export interface EvaluatedCashbackMatch {
   rule: CardRewardRule;
   rewardAmountEmr: number;
@@ -426,9 +636,24 @@ export function evaluateCardCashbackRules(params: {
   card: FinanceRecord;
   amountEmr: number;
   merchantDocId?: string;
+  merchantName?: string;
+  merchantCategory?: string;
+  bankAccount?: FinanceRecord | null;
+  currentTxId?: string;
   registry?: RegistryMeta | null;
+  nowMs?: number;
 }): EvaluatedCashbackMatch[] {
-  const { card, amountEmr, merchantDocId, registry } = params;
+  const {
+    card,
+    amountEmr,
+    merchantDocId,
+    merchantName,
+    merchantCategory,
+    bankAccount,
+    currentTxId,
+    registry,
+    nowMs = Date.now(),
+  } = params;
   if (!isVisaOrMastercard(card)) return [];
   if (!Number.isFinite(amountEmr) || amountEmr <= 0) return [];
 
@@ -439,11 +664,23 @@ export function evaluateCardCashbackRules(params: {
   const tier = resolveCardTier(card, registry);
   const rewardTier = resolveCardRewardTier(card, registry);
   const rTiers = getEffectiveRewardTiers(registry);
-  const normMerchant = (merchantDocId || '').trim().toUpperCase();
+  const claimedSet = new Set(card.claimedTierRewardIds || []);
+  const cardBoostPct = Math.max(0, Math.min(25, Number(card.rewardBoostPct ?? 0)));
+  const hasPriorCardSpend = Boolean(
+    bankAccount?.transactions?.some(
+      (t) =>
+        t.cardId === card.id &&
+        t.txId !== currentTxId &&
+        typeof t.amountEmr === 'number' &&
+        t.amountEmr < 0
+    )
+  );
 
   const matches: EvaluatedCashbackMatch[] = [];
   for (const rule of rules) {
     if (!rule.enabled) continue;
+    if (rule.rewardMode === 'claimable_bonus') continue;
+    if (!isRewardScheduleActive(rule, nowMs).active) continue;
     if (!rule.networks.includes(net)) continue;
     if (typeof rule.minTierRank === 'number' && tier.rank < rule.minTierRank) continue;
     if (typeof rule.minRewardTierRank === 'number' && rewardTier.rank < rule.minRewardTierRank) {
@@ -453,19 +690,27 @@ export function evaluateCardCashbackRules(params: {
       const ruleRTier = rTiers.find((rt) => rt.id === rule.rewardTierId);
       if (ruleRTier && rewardTier.rank < ruleRTier.rank) continue;
     }
+    if (rule.firstPaymentOnly) {
+      if (claimedSet.has(getFirstPaymentMarkerId(rule.id))) continue;
+      if (rule.firstPaymentScope === 'first_ever_tx' && hasPriorCardSpend) continue;
+    }
     if (typeof rule.minSpendEmr === 'number' && rule.minSpendEmr > 0 && amountEmr < rule.minSpendEmr) {
       continue;
     }
-    if (rule.merchantDocIds && rule.merchantDocIds.length > 0) {
-      if (!normMerchant) continue;
-      const allowed = rule.merchantDocIds.map((m) => m.trim().toUpperCase());
-      if (!allowed.includes(normMerchant)) continue;
+    if (
+      !matchesMerchantOrCategory({
+        rule,
+        merchantDocId,
+        merchantName,
+        merchantCategory,
+      })
+    ) {
+      continue;
     }
 
-    const pctAmt =
-      typeof rule.cashbackPct === 'number' && rule.cashbackPct > 0
-        ? (amountEmr * rule.cashbackPct) / 100
-        : 0;
+    const basePct = typeof rule.cashbackPct === 'number' && rule.cashbackPct > 0 ? rule.cashbackPct : 0;
+    const effectivePct = basePct > 0 ? basePct + cardBoostPct : 0;
+    const pctAmt = effectivePct > 0 ? (amountEmr * effectivePct) / 100 : 0;
     const fixedAmt =
       typeof rule.fixedBonusEmr === 'number' && rule.fixedBonusEmr > 0
         ? rule.fixedBonusEmr
@@ -495,6 +740,7 @@ export async function queueCardCashbackIfEligible(params: {
   amountEmr: number;
   merchantDocId?: string;
   merchantName?: string;
+  merchantCategory?: string;
   registry?: RegistryMeta | null;
   earnedAtIso?: string;
 }): Promise<{ queuedCount: number; totalRewardEmr: number }> {
@@ -506,6 +752,7 @@ export async function queueCardCashbackIfEligible(params: {
     amountEmr,
     merchantDocId,
     merchantName,
+    merchantCategory,
     registry,
     earnedAtIso,
   } = params;
@@ -515,6 +762,10 @@ export async function queueCardCashbackIfEligible(params: {
     card,
     amountEmr,
     merchantDocId,
+    merchantName,
+    merchantCategory,
+    bankAccount,
+    currentTxId: txId,
     registry,
   });
   if (matches.length === 0) return { queuedCount: 0, totalRewardEmr: 0 };
@@ -522,6 +773,7 @@ export async function queueCardCashbackIfEligible(params: {
   const earnedAt = earnedAtIso || new Date().toISOString();
   const earnedMs = Date.parse(earnedAt) || Date.now();
   let totalRewardEmr = 0;
+  const newFirstMarkers: string[] = [];
 
   for (let i = 0; i < matches.length; i++) {
     const m = matches[i];
@@ -559,8 +811,22 @@ export async function queueCardCashbackIfEligible(params: {
         true
       );
       totalRewardEmr = Number((totalRewardEmr + m.rewardAmountEmr).toFixed(2));
+      if (m.rule.firstPaymentOnly) {
+        newFirstMarkers.push(getFirstPaymentMarkerId(m.rule.id));
+      }
     } catch {
       // Non-fatal cashback queue error so checkout succeeds
+    }
+  }
+
+  if (newFirstMarkers.length > 0) {
+    try {
+      const merged = Array.from(
+        new Set([...(card.claimedTierRewardIds || []), ...newFirstMarkers])
+      ).slice(-40);
+      await upsertDoc('finance', card.id, { claimedTierRewardIds: merged }, false);
+    } catch {
+      // Non-fatal marker update
     }
   }
 
@@ -569,7 +835,8 @@ export async function queueCardCashbackIfEligible(params: {
 
 export function getEligibleTierRewardsForCard(
   card: FinanceRecord,
-  registry?: RegistryMeta | null
+  registry?: RegistryMeta | null,
+  nowMs: number = Date.now()
 ): Array<CardTierFixedReward & { claimed: boolean }> {
   if (!isVisaOrMastercard(card)) return [];
   const net = card.cardNetwork as 'Visa' | 'Mastercard';
@@ -577,9 +844,38 @@ export function getEligibleTierRewardsForCard(
   const rewardTier = resolveCardRewardTier(card, registry);
   const rTiers = getEffectiveRewardTiers(registry);
   const claimedSet = new Set(card.claimedTierRewardIds || []);
-  return getEffectiveTierRewards(registry)
+
+  // Merge legacy cardTierRewards + unified claimable_bonus rules from cardRewardRules
+  const legacyItems: CardTierFixedReward[] = getEffectiveTierRewards(registry);
+  const unifiedItems: CardTierFixedReward[] = getEffectiveRewardRules(registry)
+    .filter((rule) => rule.rewardMode === 'claimable_bonus')
+    .map((rule) => ({
+      id: rule.id,
+      title: rule.title,
+      minTierRank: rule.minTierRank ?? 1,
+      rewardTierId: rule.rewardTierId,
+      minRewardTierRank: rule.minRewardTierRank,
+      networks: rule.networks,
+      bonusEmr: rule.fixedBonusEmr,
+      perkLabel: rule.perkLabel,
+      enabled: rule.enabled,
+      isFixed: rule.isFixed,
+      startsAt: rule.startsAt,
+      endsAt: rule.endsAt,
+    }));
+
+  const seen = new Set<string>();
+  const combined: CardTierFixedReward[] = [];
+  for (const item of [...unifiedItems, ...legacyItems]) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    combined.push(item);
+  }
+
+  return combined
     .filter((r) => {
       if (!r.enabled || !r.networks.includes(net)) return false;
+      if (!isRewardScheduleActive(r, nowMs).active) return false;
       if (tier.rank < r.minTierRank) return false;
       if (typeof r.minRewardTierRank === 'number' && rewardTier.rank < r.minRewardTierRank) {
         return false;

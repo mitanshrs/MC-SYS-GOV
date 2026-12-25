@@ -1075,6 +1075,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
           amountEmr: customerChargeEmr,
           merchantDocId: activeMerchant.docId,
           merchantName: activeMerchant.businessName,
+          merchantCategory: activeMerchant.businessCategory,
           registry,
           earnedAtIso: timestamp,
         });
@@ -1363,6 +1364,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
           amountEmr: customerChargeEmr,
           merchantDocId: activeMerchant.docId,
           merchantName: activeMerchant.businessName,
+          merchantCategory: activeMerchant.businessCategory,
           registry,
           earnedAtIso: timestamp,
         });

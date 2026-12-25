@@ -419,6 +419,7 @@ export function CivicBankView({
   );
   const [editCardTierId, setEditCardTierId] = useState<string>('');
   const [editCardRewardTierId, setEditCardRewardTierId] = useState<string>('');
+  const [editCardRewardBoostPct, setEditCardRewardBoostPct] = useState<number>(0);
 
   // Card Rewards & Gamble Wheel focus state
   const rewardsSectionRef = useRef<HTMLDivElement | null>(null);
@@ -2188,6 +2189,7 @@ export function CivicBankView({
     setEditCardRewardTierId(
       isVisaOrMastercard(card) ? resolveCardRewardTier(card, registry).id : ''
     );
+    setEditCardRewardBoostPct(Math.max(0, Math.min(25, Number(card.rewardBoostPct ?? 0))));
   };
 
   const handleSaveCardLimits = async (card: FinanceRecord) => {
@@ -2271,6 +2273,7 @@ export function CivicBankView({
         patch.rewardTierName = pickedReward.name;
         patch.rewardTierRank = pickedReward.rank;
       }
+      patch.rewardBoostPct = Math.max(0, Math.min(25, Number(editCardRewardBoostPct) || 0));
     }
 
     await runSafe(async () => {
@@ -5126,6 +5129,18 @@ export function CivicBankView({
                                       >
                                         Offers: {rt.name}
                                       </span>
+                                      {(card.rewardBoostPct ?? 0) > 0 && (
+                                        <span
+                                          className={`px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded ${
+                                            isCredit && !isFrozen
+                                              ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
+                                              : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                          }`}
+                                          title="Card Cashback Boost"
+                                        >
+                                          +{card.rewardBoostPct}% Boost
+                                        </span>
+                                      )}
                                       {pendingCb > 0 && (
                                         <span className="text-[10px] font-mono text-emerald-500 font-semibold">
                                           +{Number(pendingCb.toFixed(2))} CB pending
@@ -5458,6 +5473,26 @@ export function CivicBankView({
                                           </option>
                                         ))}
                                       </select>
+                                    </div>
+                                    <div className="sm:col-span-2">
+                                      <label className="block text-[10px] opacity-80 mb-0.5">
+                                        Extra Cashback Boost % (0–25% · Bank Teller)
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={25}
+                                        step="0.5"
+                                        value={editCardRewardBoostPct}
+                                        onChange={(e) =>
+                                          setEditCardRewardBoostPct(Number(e.target.value))
+                                        }
+                                        className={`w-28 px-2 py-1 text-xs font-mono border rounded ${
+                                          isCredit && !isFrozen
+                                            ? 'bg-slate-900 text-white border-slate-600'
+                                            : 'bg-slate-50 text-slate-900 border-slate-300'
+                                        }`}
+                                      />
                                     </div>
                                   </div>
                                 )}

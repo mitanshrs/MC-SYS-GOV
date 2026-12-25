@@ -577,6 +577,7 @@ service cloud.firestore {
         && (!('rewardTierId' in data) || data.rewardTierId == null || (data.rewardTierId is string && data.rewardTierId.size() <= 64))
         && (!('rewardTierName' in data) || data.rewardTierName == null || (data.rewardTierName is string && data.rewardTierName.size() <= 48))
         && (!('rewardTierRank' in data) || data.rewardTierRank == null || (data.rewardTierRank is number && data.rewardTierRank >= 0))
+        && (!('rewardBoostPct' in data) || data.rewardBoostPct == null || (data.rewardBoostPct is number && data.rewardBoostPct >= 0 && data.rewardBoostPct <= 25))
         && (!('claimedTierRewardIds' in data) || data.claimedTierRewardIds == null || (data.claimedTierRewardIds is list && data.claimedTierRewardIds.size() <= 40))
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'madeByMark', 80)
@@ -592,7 +593,7 @@ service cloud.firestore {
           'transactionLimitEmr', 'quickPayEnabled', 'quickPayLimitEmr', 'upiPayLimitEmr',
           'creditLimitEmr', 'creditUsedEmr', 'interestRatePct', 'creditInterestAccruedEmr',
           'lastInterestAppliedAt', 'upiCreditEnabled', 'cardTierId', 'cardTierName',
-          'cardTierRank', 'rewardTierId', 'rewardTierName', 'rewardTierRank', 'claimedTierRewardIds', 'status',
+          'cardTierRank', 'rewardTierId', 'rewardTierName', 'rewardTierRank', 'rewardBoostPct', 'claimedTierRewardIds', 'status',
           'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
         ])
         && isValidCardFields(data);
@@ -940,7 +941,7 @@ service cloud.firestore {
               'quickPayEnabled', 'quickPayLimitEmr', 'upiPayLimitEmr',
               'creditLimitEmr', 'creditUsedEmr', 'interestRatePct',
               'creditInterestAccruedEmr', 'lastInterestAppliedAt', 'upiCreditEnabled',
-              'cardTierId', 'cardTierName', 'cardTierRank', 'rewardTierId', 'rewardTierName', 'rewardTierRank', 'claimedTierRewardIds',
+              'cardTierId', 'cardTierName', 'cardTierRank', 'rewardTierId', 'rewardTierName', 'rewardTierRank', 'rewardBoostPct', 'claimedTierRewardIds',
               'status', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
             ])) ||
           (data.kind == 'bank_request'

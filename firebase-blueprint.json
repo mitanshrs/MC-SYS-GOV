@@ -403,6 +403,7 @@
         "rewardTierId": { "type": "string", "maxLength": 64 },
         "rewardTierName": { "type": "string", "maxLength": 48 },
         "rewardTierRank": { "type": "number" },
+        "rewardBoostPct": { "type": "number" },
         "claimedTierRewardIds": { "type": "array" },
         "businessName": { "type": "string", "maxLength": 100 },
         "businessCategory": { "type": "string", "maxLength": 40 },

@@ -100,8 +100,16 @@ export interface CardRewardRule {
   title: string;
   enabled: boolean;
   networks: ('Visa' | 'Mastercard')[];
-  merchantDocIds?: string[]; // empty/undefined = all stores & card spends
+  isFixed?: boolean; // true = Fixed (permanent), false = Limited-Time
+  startsAt?: string; // Optional ISO start date for limited-time offers
+  endsAt?: string; // Optional ISO end/expiry date for limited-time offers
+  rewardMode?: 'cashback' | 'claimable_bonus'; // 'cashback' = auto on spend, 'claimable_bonus' = one-time card perk/EMR claim
+  perkLabel?: string; // Optional perk label for claimable bonuses
+  merchantDocIds?: string[]; // Multiple specific stores (OR matched with merchantCategories)
+  merchantCategories?: string[]; // e.g. ['Food & Tavern', 'Retail'] (OR matched with merchantDocIds)
   minSpendEmr?: number;
+  firstPaymentOnly?: boolean; // Triggers only once (e.g. first 100+ EMR payment for 5% cashback)
+  firstPaymentScope?: 'first_ever_tx' | 'first_qualifying_tx'; // Default 'first_qualifying_tx'
   minTierRank?: number;
   rewardTierId?: string; // Categorizes this offer into a Reward Tier
   minRewardTierRank?: number; // Optional Reward Tier rank gate
@@ -122,6 +130,9 @@ export interface CardTierFixedReward {
   bonusEmr?: number;
   perkLabel?: string;
   enabled: boolean;
+  isFixed?: boolean;
+  startsAt?: string;
+  endsAt?: string;
 }
 
 export interface RegistryMeta {
@@ -811,6 +822,7 @@ export interface FinanceRecord {
   rewardTierId?: string;
   rewardTierName?: string;
   rewardTierRank?: number;
+  rewardBoostPct?: number; // Extra cashback boost % (0-25) from card reward settings upgrade
   claimedTierRewardIds?: string[];
   // Merchant fields (kind === 'merchant')
   businessName?: string;

@@ -15,6 +15,7 @@ import {
   Store,
   Trash2,
   Trophy,
+  TrendingUp,
   XCircle,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
@@ -30,7 +31,9 @@ import {
   DEFAULT_CARD_TIERS,
   DEFAULT_CASHBACK_PAYOUT_DAYS,
   DEFAULT_REWARD_TIERS,
+  MERCHANT_REWARD_CATEGORIES,
   calculateMastercardGambleOdds,
+  calculateRewardTierUpgradeFeeEmr,
   claimFixedTierRewardForCard,
   formatCashbackCountdown,
   formatGambleCooldown,
@@ -45,6 +48,7 @@ import {
   getRarityMeta,
   getTierBadgeClasses,
   isMastercard,
+  isRewardScheduleActive,
   isVisaOrMastercard,
   payoutSingleCashbackRecord,
   processDueCardCashbacks,
@@ -52,6 +56,7 @@ import {
   resolveCardRewardTier,
   resolveCardTier,
   rollMastercardGamble,
+  upgradeCardRewardSettings,
 } from '../lib/cardRewards';
 
 export type RewardsPanelTab = 'cashback' | 'tiers' | 'gamble' | 'manage';
@@ -267,13 +272,24 @@ export function CardRewardsAndGamblePanel({
   const [newRTierPerk, setNewRTierPerk] = useState('');
   const [newRTierDesc, setNewRTierDesc] = useState('');
 
+  // Unified Reward / Offer Form State (merges Fixed & Limited-Time + Claimable & Cashback)
   const [newRuleTitle, setNewRuleTitle] = useState('');
   const [newRuleNets, setNewRuleNets] = useState<('Visa' | 'Mastercard')[]>([
     'Visa',
     'Mastercard',
   ]);
-  const [newRuleMerchantDocId, setNewRuleMerchantDocId] = useState<string>('');
+  const [newRuleIsFixed, setNewRuleIsFixed] = useState<boolean>(true);
+  const [newRuleStartsAt, setNewRuleStartsAt] = useState<string>('');
+  const [newRuleEndsAt, setNewRuleEndsAt] = useState<string>('');
+  const [newRuleMode, setNewRuleMode] = useState<'cashback' | 'claimable_bonus'>('cashback');
+  const [newRulePerkLabel, setNewRulePerkLabel] = useState<string>('');
+  const [newRuleMerchantDocIds, setNewRuleMerchantDocIds] = useState<string[]>([]);
+  const [newRuleMerchantCategories, setNewRuleMerchantCategories] = useState<string[]>([]);
   const [newRuleMinSpend, setNewRuleMinSpend] = useState<number>(100);
+  const [newRuleFirstPaymentOnly, setNewRuleFirstPaymentOnly] = useState<boolean>(false);
+  const [newRuleFirstPaymentScope, setNewRuleFirstPaymentScope] = useState<
+    'first_qualifying_tx' | 'first_ever_tx'
+  >('first_qualifying_tx');
   const [newRuleMinTierRank, setNewRuleMinTierRank] = useState<number>(0);
   const [newRuleRewardTierId, setNewRuleRewardTierId] = useState<string>('');
   const [newRuleCashbackPct, setNewRuleCashbackPct] = useState<number>(5);
@@ -283,17 +299,10 @@ export function CardRewardsAndGamblePanel({
     DEFAULT_CASHBACK_PAYOUT_DAYS
   );
 
-  const [newFixedTitle, setNewFixedTitle] = useState('');
-  const [newFixedMinRank, setNewFixedMinRank] = useState<number>(
-    cardTiers[1]?.rank ?? 2
-  );
-  const [newFixedRewardTierId, setNewFixedRewardTierId] = useState<string>('');
-  const [newFixedNets, setNewFixedNets] = useState<('Visa' | 'Mastercard')[]>([
-    'Visa',
-    'Mastercard',
-  ]);
-  const [newFixedBonusEmr, setNewFixedBonusEmr] = useState<number>(100);
-  const [newFixedPerk, setNewFixedPerk] = useState('');
+  // Per-card Upgrade Rewards UI State
+  const [upgradingCardId, setUpgradingCardId] = useState<string | null>(null);
+  const [upgradeTargetRTierId, setUpgradeTargetRTierId] = useState<string>('');
+  const [upgradeBoostPct, setUpgradeBoostPct] = useState<number>(0);
 
   const toggleNet = (
     list: ('Visa' | 'Mastercard')[],
@@ -422,13 +431,75 @@ export function CardRewardsAndGamblePanel({
     }
   };
 
+  const toggleStringItem = (
+    list: string[],
+    value: string,
+    setter: (next: string[]) => void
+  ) => {
+    if (list.includes(value)) {
+      setter(list.filter((item) => item !== value));
+    } else {
+      setter([...list, value]);
+    }
+  };
+
+  const applyRewardPreset = (preset: 'first_100_5pct' | 'food_5pct_14d') => {
+    if (preset === 'first_100_5pct') {
+      setNewRuleTitle('First 100+ EMR Payment · 5% Back');
+      setNewRuleMode('cashback');
+      setNewRuleIsFixed(true);
+      setNewRuleStartsAt('');
+      setNewRuleEndsAt('');
+      setNewRuleMinSpend(100);
+      setNewRuleCashbackPct(5);
+      setNewRuleFixedBonus(0);
+      setNewRuleFirstPaymentOnly(true);
+      setNewRuleFirstPaymentScope('first_qualifying_tx');
+      setNewRuleMerchantDocIds([]);
+      setNewRuleMerchantCategories([]);
+      setNewRuleDelayDays(7);
+      return;
+    }
+    const endIso = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 16);
+    setNewRuleTitle('Food & Tavern 5% Back');
+    setNewRuleMode('cashback');
+    setNewRuleIsFixed(false);
+    setNewRuleStartsAt('');
+    setNewRuleEndsAt(endIso);
+    setNewRuleMinSpend(0);
+    setNewRuleCashbackPct(5);
+    setNewRuleFixedBonus(0);
+    setNewRuleFirstPaymentOnly(false);
+    setNewRuleMerchantCategories(['Food & Tavern']);
+    setNewRuleDelayDays(7);
+  };
+
   const handleAddRewardRule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManageRewards || !newRuleTitle.trim()) return;
-    if ((Number(newRuleCashbackPct) || 0) <= 0 && (Number(newRuleFixedBonus) || 0) <= 0) {
-      notify('Set a cashback % or fixed bonus EMR for the rule.', 'error');
-      return;
+    if (newRuleMode === 'cashback') {
+      if ((Number(newRuleCashbackPct) || 0) <= 0 && (Number(newRuleFixedBonus) || 0) <= 0) {
+        notify('Set a cashback % or bonus EMR for this cashback offer.', 'error');
+        return;
+      }
+    } else {
+      if ((Number(newRuleFixedBonus) || 0) <= 0 && !newRulePerkLabel.trim()) {
+        notify('Set a bonus EMR amount or perk label for this claimable reward.', 'error');
+        return;
+      }
     }
+    if (!newRuleIsFixed && newRuleEndsAt) {
+      const endMs = Date.parse(newRuleEndsAt);
+      if (!Number.isFinite(endMs)) {
+        notify('Pick a valid end date for a limited-time reward.', 'error');
+        return;
+      }
+      if (newRuleStartsAt && Date.parse(newRuleStartsAt) >= endMs) {
+        notify('Start date must be before the end date.', 'error');
+        return;
+      }
+    }
+
     setBusy(true);
     try {
       const selectedRTier = newRuleRewardTierId
@@ -439,22 +510,60 @@ export function CardRewardsAndGamblePanel({
         title: newRuleTitle.trim().slice(0, 80),
         enabled: true,
         networks: newRuleNets,
-        ...(newRuleMerchantDocId ? { merchantDocIds: [newRuleMerchantDocId] } : {}),
-        ...(Number(newRuleMinSpend) > 0 ? { minSpendEmr: Number(newRuleMinSpend) } : {}),
+        isFixed: newRuleIsFixed,
+        ...(!newRuleIsFixed && newRuleStartsAt
+          ? { startsAt: new Date(newRuleStartsAt).toISOString() }
+          : {}),
+        ...(!newRuleIsFixed && newRuleEndsAt
+          ? { endsAt: new Date(newRuleEndsAt).toISOString() }
+          : {}),
+        rewardMode: newRuleMode,
+        ...(newRuleMode === 'claimable_bonus' && newRulePerkLabel.trim()
+          ? { perkLabel: newRulePerkLabel.trim().slice(0, 80) }
+          : {}),
+        ...(newRuleMode === 'cashback' && newRuleMerchantDocIds.length > 0
+          ? { merchantDocIds: newRuleMerchantDocIds }
+          : {}),
+        ...(newRuleMode === 'cashback' && newRuleMerchantCategories.length > 0
+          ? { merchantCategories: newRuleMerchantCategories }
+          : {}),
+        ...(newRuleMode === 'cashback' && Number(newRuleMinSpend) > 0
+          ? { minSpendEmr: Number(newRuleMinSpend) }
+          : {}),
+        ...(newRuleMode === 'cashback' && newRuleFirstPaymentOnly
+          ? { firstPaymentOnly: true, firstPaymentScope: newRuleFirstPaymentScope }
+          : {}),
         ...(Number(newRuleMinTierRank) > 0 ? { minTierRank: Math.round(Number(newRuleMinTierRank)) } : {}),
         ...(selectedRTier
           ? { rewardTierId: selectedRTier.id, minRewardTierRank: selectedRTier.rank }
           : {}),
-        ...(Number(newRuleCashbackPct) > 0 ? { cashbackPct: Math.min(100, Number(newRuleCashbackPct)) } : {}),
+        ...(newRuleMode === 'cashback' && Number(newRuleCashbackPct) > 0
+          ? { cashbackPct: Math.min(100, Number(newRuleCashbackPct)) }
+          : {}),
         ...(Number(newRuleFixedBonus) > 0 ? { fixedBonusEmr: Number(newRuleFixedBonus) } : {}),
-        ...(Number(newRuleMaxCap) > 0 ? { maxCashbackEmr: Number(newRuleMaxCap) } : {}),
-        payoutDelayDays: Math.min(30, Math.max(0, Math.round(Number(newRuleDelayDays) ?? 7))),
+        ...(newRuleMode === 'cashback' && Number(newRuleMaxCap) > 0
+          ? { maxCashbackEmr: Number(newRuleMaxCap) }
+          : {}),
+        payoutDelayDays:
+          newRuleMode === 'cashback'
+            ? Math.min(30, Math.max(0, Math.round(Number(newRuleDelayDays) ?? 7)))
+            : 0,
       };
       await updateRegistrySettings({ cardRewardRules: [rule, ...rewardRules] });
       setNewRuleTitle('');
-      notify(`Added cashback offer "${rule.title}"`, 'success');
-    } catch {
-      notify('Could not save cashback offer.', 'error');
+      setNewRulePerkLabel('');
+      setNewRuleMerchantDocIds([]);
+      setNewRuleMerchantCategories([]);
+      setNewRuleFirstPaymentOnly(false);
+      notify(
+        `Added ${newRuleIsFixed ? 'fixed' : 'limited-time'} reward "${rule.title}"`,
+        'success'
+      );
+    } catch (err) {
+      notify(
+        err instanceof Error ? `Could not save reward: ${err.message}` : 'Could not save reward.',
+        'error'
+      );
     } finally {
       setBusy(false);
     }
@@ -469,7 +578,7 @@ export function CardRewardsAndGamblePanel({
       );
       await updateRegistrySettings({ cardRewardRules: next });
     } catch (err) {
-      notify(err instanceof Error ? `Could not update cashback offer: ${err.message}` : 'Could not update cashback offer.', 'error');
+      notify(err instanceof Error ? `Could not update reward: ${err.message}` : 'Could not update reward.', 'error');
     } finally {
       setBusy(false);
     }
@@ -482,40 +591,9 @@ export function CardRewardsAndGamblePanel({
       await updateRegistrySettings({
         cardRewardRules: rewardRules.filter((r) => r.id !== ruleId),
       });
-      notify('Cashback offer deleted', 'info');
+      notify('Reward deleted', 'info');
     } catch (err) {
-      notify(err instanceof Error ? `Could not delete cashback offer: ${err.message}` : 'Could not delete cashback offer.', 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleAddFixedReward = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canManageRewards || !newFixedTitle.trim()) return;
-    setBusy(true);
-    try {
-      const selectedRTier = newFixedRewardTierId
-        ? rewardTiers.find((rt) => rt.id === newFixedRewardTierId)
-        : undefined;
-      const item: CardTierFixedReward = {
-        id: `frw_${Date.now().toString(36)}`,
-        title: newFixedTitle.trim().slice(0, 80),
-        minTierRank: Math.max(1, Math.round(Number(newFixedMinRank) || 1)),
-        ...(selectedRTier
-          ? { rewardTierId: selectedRTier.id, minRewardTierRank: selectedRTier.rank }
-          : {}),
-        networks: newFixedNets,
-        ...(Number(newFixedBonusEmr) > 0 ? { bonusEmr: Number(newFixedBonusEmr) } : {}),
-        ...(newFixedPerk.trim() ? { perkLabel: newFixedPerk.trim().slice(0, 80) } : {}),
-        enabled: true,
-      };
-      await updateRegistrySettings({ cardTierRewards: [...tierRewards, item] });
-      setNewFixedTitle('');
-      setNewFixedPerk('');
-      notify(`Added fixed tier reward "${item.title}"`, 'success');
-    } catch (err) {
-      notify(err instanceof Error ? `Could not save fixed tier reward: ${err.message}` : 'Could not save fixed tier reward.', 'error');
+      notify(err instanceof Error ? `Could not delete reward: ${err.message}` : 'Could not delete reward.', 'error');
     } finally {
       setBusy(false);
     }
@@ -528,9 +606,67 @@ export function CardRewardsAndGamblePanel({
       await updateRegistrySettings({
         cardTierRewards: tierRewards.filter((r) => r.id !== rewardId),
       });
-      notify('Fixed tier reward removed', 'info');
+      notify('Reward removed', 'info');
     } catch (err) {
-      notify(err instanceof Error ? `Could not remove fixed tier reward: ${err.message}` : 'Could not remove fixed tier reward.', 'error');
+      notify(err instanceof Error ? `Could not remove reward: ${err.message}` : 'Could not remove reward.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOpenUpgradeRewards = (card: FinanceRecord) => {
+    if (upgradingCardId === card.id) {
+      setUpgradingCardId(null);
+      return;
+    }
+    const curRT = resolveCardRewardTier(card, registry);
+    const nextHigher = rewardTiers.find((rt) => rt.rank > curRT.rank) || rewardTiers.find((rt) => rt.id === curRT.id) || rewardTiers[0];
+    setUpgradingCardId(card.id);
+    setUpgradeTargetRTierId(nextHigher?.id || '');
+    setUpgradeBoostPct(Math.max(0, Math.min(25, Number(card.rewardBoostPct ?? 0))));
+  };
+
+  const handleConfirmUpgradeRewards = async (card: FinanceRecord) => {
+    const targetRT = rewardTiers.find((rt) => rt.id === upgradeTargetRTierId);
+    if (!targetRT) return;
+    const curRT = resolveCardRewardTier(card, registry);
+    const cTier = resolveCardTier(card, registry);
+    const cardDefaultRT = cTier.defaultRewardTierId
+      ? rewardTiers.find((rt) => rt.id === cTier.defaultRewardTierId)
+      : undefined;
+    const unlockedRank = Math.max(curRT.rank, cardDefaultRT?.rank ?? 1);
+    const feeEmr =
+      isGovTeller || canManageRewards
+        ? 0
+        : targetRT.rank <= unlockedRank
+        ? 0
+        : calculateRewardTierUpgradeFeeEmr(unlockedRank, targetRT.rank);
+
+    setBusy(true);
+    try {
+      const res = await upgradeCardRewardSettings({
+        upsertDoc,
+        card,
+        bankAccount: activeBank,
+        targetRewardTier: targetRT,
+        rewardBoostPct: canManageRewards || isGovTeller ? upgradeBoostPct : undefined,
+        feeEmr,
+        actorMark,
+      });
+      setUpgradingCardId(null);
+      notify(
+        `Upgraded ${card.cardNetwork} •••• ${card.cardLast4} to ${targetRT.name}${
+          res.feeChargedEmr > 0
+            ? ` (Fee ${res.feeChargedEmr.toLocaleString()} EMR · ${res.receiptTxId})`
+            : ' (Free)'
+        }`,
+        'success'
+      );
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Could not upgrade card rewards.',
+        'error'
+      );
     } finally {
       setBusy(false);
     }
@@ -872,9 +1008,10 @@ export function CardRewardsAndGamblePanel({
             </div>
             <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-col justify-between gap-2">
               <div>
-                <p className="text-[11px] font-medium text-slate-600">Active Cashback Offers</p>
+                <p className="text-[11px] font-medium text-slate-600">Active Offers</p>
                 <p className="text-sm font-mono font-semibold text-slate-900 mt-0.5">
-                  {rewardRules.filter((r) => r.enabled).length} live offer{rewardRules.filter((r) => r.enabled).length === 1 ? '' : 's'}
+                  {rewardRules.filter((r) => r.enabled && r.rewardMode !== 'claimable_bonus' && isRewardScheduleActive(r, nowMs).active).length} live offer
+                  {rewardRules.filter((r) => r.enabled && r.rewardMode !== 'claimable_bonus' && isRewardScheduleActive(r, nowMs).active).length === 1 ? '' : 's'}
                 </p>
               </div>
               <button
@@ -888,35 +1025,58 @@ export function CardRewardsAndGamblePanel({
             </div>
           </div>
 
-          {rewardRules.filter((r) => r.enabled).length > 0 && (
+          {rewardRules.filter((r) => r.enabled && r.rewardMode !== 'claimable_bonus' && isRewardScheduleActive(r, nowMs).active).length > 0 && (
             <div className="space-y-1.5">
               <p className="text-[11px] font-semibold text-slate-700 uppercase tracking-wide">
-                Live Store &amp; Spend Cashback Offers
+                Live Store, Category &amp; First-Payment Offers
               </p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                 {rewardRules
-                  .filter((r) => r.enabled)
+                  .filter((r) => r.enabled && r.rewardMode !== 'claimable_bonus' && isRewardScheduleActive(r, nowMs).active)
                   .map((rule) => {
+                    const sched = isRewardScheduleActive(rule, nowMs);
                     const cardTierObj = rule.minTierRank
                       ? cardTiers.find((t) => t.rank === rule.minTierRank)
                       : null;
                     const rewardTierObj = rule.rewardTierId
                       ? rewardTiers.find((rt) => rt.id === rule.rewardTierId)
                       : null;
+                    const hasStores = Boolean(rule.merchantDocIds && rule.merchantDocIds.length > 0);
+                    const hasCats = Boolean(rule.merchantCategories && rule.merchantCategories.length > 0);
                     return (
                       <div
                         key={rule.id}
-                        className="border border-emerald-200 bg-emerald-50/30 rounded-lg p-2.5 text-xs space-y-1"
+                        className={`border rounded-lg p-2.5 text-xs space-y-1 ${
+                          sched.status === 'live'
+                            ? 'border-amber-200 bg-amber-50/40'
+                            : 'border-emerald-200 bg-emerald-50/30'
+                        }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-semibold text-slate-900">{rule.title}</span>
-                          <span className="text-[10px] font-mono font-semibold text-emerald-700">
+                          <span className="text-[10px] font-mono font-semibold text-emerald-700 shrink-0">
                             {rule.cashbackPct ? `${rule.cashbackPct}%` : ''}
                             {rule.cashbackPct && rule.fixedBonusEmr ? ' + ' : ''}
                             {rule.fixedBonusEmr ? `${rule.fixedBonusEmr} EMR` : ''}
                           </span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                          <span
+                            className={`px-1.5 py-0.5 text-[9px] font-mono font-bold uppercase rounded border ${
+                              sched.status === 'live'
+                                ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                : 'bg-slate-100 text-slate-700 border-slate-300'
+                            }`}
+                          >
+                            {sched.status === 'live' ? `Limited · ${sched.label}` : 'Fixed'}
+                          </span>
+                          {rule.firstPaymentOnly && (
+                            <span className="px-1.5 py-0.5 text-[9px] font-mono font-bold uppercase rounded bg-indigo-100 text-indigo-800 border border-indigo-300">
+                              {rule.firstPaymentScope === 'first_ever_tx'
+                                ? '1st Ever Payment'
+                                : '1st Qualifying Payment'}
+                            </span>
+                          )}
                           {rewardTierObj && (
                             <span
                               className={`px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded ${getTierBadgeClasses(
@@ -937,12 +1097,13 @@ export function CardRewardsAndGamblePanel({
                           {rule.minSpendEmr ? (
                             <span>· Min {rule.minSpendEmr.toLocaleString()} EMR</span>
                           ) : null}
-                          {rule.merchantDocIds && rule.merchantDocIds.length > 0 ? (
-                            <span className="inline-flex items-center gap-0.5 text-amber-800">
-                              <Store className="w-3 h-3" />
-                              {rule.merchantDocIds
-                                .map((d) => merchantNameByDoc.get(d) || d)
-                                .join(', ')}
+                          {hasStores || hasCats ? (
+                            <span className="inline-flex flex-wrap items-center gap-1 text-amber-800">
+                              <Store className="w-3 h-3 shrink-0" />
+                              {[
+                                ...(rule.merchantDocIds || []).map((d) => merchantNameByDoc.get(d) || d),
+                                ...(rule.merchantCategories || []).map((c) => c),
+                              ].join(' OR ')}
                             </span>
                           ) : (
                             <span>· All stores</span>
@@ -1049,7 +1210,19 @@ export function CardRewardsAndGamblePanel({
                   const tier = resolveCardTier(card, registry);
                   const rTier = resolveCardRewardTier(card, registry);
                   const rm = getRarityMeta(tier.rarity);
-                  const eligible = getEligibleTierRewardsForCard(card, registry);
+                  const eligible = getEligibleTierRewardsForCard(card, registry, nowMs);
+                  const cardBoost = Math.max(0, Number(card.rewardBoostPct ?? 0));
+                  const isUpgrading = upgradingCardId === card.id;
+                  const targetRTObj = rewardTiers.find((rt) => rt.id === upgradeTargetRTierId);
+                  const cardDefaultRT = tier.defaultRewardTierId
+                    ? rewardTiers.find((rt) => rt.id === tier.defaultRewardTierId)
+                    : undefined;
+                  const unlockedRank = Math.max(rTier.rank, cardDefaultRT?.rank ?? 1);
+                  const estFee =
+                    !targetRTObj || isGovTeller || canManageRewards || targetRTObj.rank <= unlockedRank
+                      ? 0
+                      : calculateRewardTierUpgradeFeeEmr(unlockedRank, targetRTObj.rank);
+
                   return (
                     <div
                       key={card.id}
@@ -1070,46 +1243,140 @@ export function CardRewardsAndGamblePanel({
                           <span className="px-1.5 py-0.5 text-[10px] font-mono bg-emerald-50 text-emerald-800 border border-emerald-200 rounded">
                             {rTier.name}
                           </span>
+                          {cardBoost > 0 && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-amber-100 text-amber-800 border border-amber-300 rounded">
+                              +{cardBoost}% Boost
+                            </span>
+                          )}
                         </div>
                       </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <span className="text-[10px] text-slate-500">
+                          Reward Tier R{rTier.rank}
+                          {cardBoost > 0 ? ` · +${cardBoost}% extra cashback` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenUpgradeRewards(card)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded hover:bg-indigo-100 cursor-pointer"
+                        >
+                          <TrendingUp className="w-3 h-3" />
+                          {isUpgrading ? 'Close' : 'Upgrade Rewards'}
+                        </button>
+                      </div>
+
+                      {isUpgrading && (
+                        <div className="bg-white border border-indigo-200 rounded-md p-2.5 space-y-2 text-[11px]">
+                          <p className="font-semibold text-indigo-950">
+                            Upgrade Rewards Settings
+                          </p>
+                          <div className={`grid gap-2 ${canManageRewards || isGovTeller ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                            <div>
+                              <label className="block text-[10px] text-slate-500 mb-0.5">
+                                Target Reward Tier
+                              </label>
+                              <select
+                                value={upgradeTargetRTierId}
+                                onChange={(e) => setUpgradeTargetRTierId(e.target.value)}
+                                className="w-full px-2 py-1 text-xs bg-slate-50 border border-slate-300 rounded"
+                              >
+                                {rewardTiers.map((rt) => {
+                                  const f =
+                                    isGovTeller || canManageRewards || rt.rank <= unlockedRank
+                                      ? 'Free'
+                                      : `${calculateRewardTierUpgradeFeeEmr(unlockedRank, rt.rank).toLocaleString()} EMR`;
+                                  return (
+                                    <option key={rt.id} value={rt.id}>
+                                      {rt.name} (R{rt.rank}) — {f}
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            </div>
+                            {(canManageRewards || isGovTeller) && (
+                              <div>
+                                <label className="block text-[10px] text-slate-500 mb-0.5">
+                                  Cashback Boost % (0–25)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={25}
+                                  step="0.5"
+                                  value={upgradeBoostPct}
+                                  onChange={(e) => setUpgradeBoostPct(Number(e.target.value))}
+                                  className="w-full px-2 py-1 text-xs font-mono bg-slate-50 border border-slate-300 rounded"
+                                />
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-mono text-slate-600">
+                              {estFee > 0 ? `Fee: ${estFee.toLocaleString()} EMR` : 'Free upgrade'}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={busy || !targetRTObj}
+                              onClick={() => void handleConfirmUpgradeRewards(card)}
+                              className="px-2.5 py-1 text-[10px] font-semibold bg-indigo-700 text-white rounded hover:bg-indigo-800 disabled:opacity-45 cursor-pointer"
+                            >
+                              {estFee > 0 ? `Pay ${estFee.toLocaleString()} & Upgrade` : 'Apply Upgrade'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       {eligible.length === 0 ? (
                         <p className="text-[11px] text-slate-500">
-                          No fixed rewards active for {tier.name} (R{tier.rank}) / {rTier.name} yet.
+                          No claimable rewards active for {tier.name} (R{tier.rank}) / {rTier.name} yet.
                         </p>
                       ) : (
                         <div className="space-y-1.5">
-                          {eligible.map((r) => (
-                            <div
-                              key={r.id}
-                              className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-md px-2.5 py-1.5 text-[11px]"
-                            >
-                              <div className="min-w-0">
-                                <p className="font-medium text-slate-900 truncate flex items-center gap-1">
-                                  <Gift className="w-3 h-3 text-amber-600 shrink-0" />
-                                  {r.title}
-                                </p>
-                                <p className="text-[10px] text-slate-500">
-                                  Card ≥ R{r.minTierRank}
-                                  {r.bonusEmr ? ` · +${r.bonusEmr.toLocaleString()} EMR` : ''}
-                                  {r.perkLabel ? ` · ${r.perkLabel}` : ''}
-                                </p>
+                          {eligible.map((r) => {
+                            const sched = isRewardScheduleActive(r, nowMs);
+                            return (
+                              <div
+                                key={r.id}
+                                className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-md px-2.5 py-1.5 text-[11px]"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-medium text-slate-900 truncate flex items-center gap-1">
+                                    <Gift className="w-3 h-3 text-amber-600 shrink-0" />
+                                    {r.title}
+                                  </p>
+                                  <p className="text-[10px] text-slate-500 flex flex-wrap items-center gap-1">
+                                    <span
+                                      className={`px-1 py-0.2 rounded font-mono text-[9px] font-bold ${
+                                        sched.status === 'live'
+                                          ? 'bg-amber-100 text-amber-800'
+                                          : 'bg-slate-100 text-slate-600'
+                                      }`}
+                                    >
+                                      {sched.status === 'live' ? sched.label : 'FIXED'}
+                                    </span>
+                                    <span>Card ≥ R{r.minTierRank}</span>
+                                    {r.bonusEmr ? <span>· +{r.bonusEmr.toLocaleString()} EMR</span> : null}
+                                    {r.perkLabel ? <span>· {r.perkLabel}</span> : null}
+                                  </p>
+                                </div>
+                                {r.claimed ? (
+                                  <span className="text-[10px] font-mono text-emerald-700 shrink-0">
+                                    Claimed
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleClaimTierReward(card, r)}
+                                    className="px-2.5 py-1 text-[10px] font-semibold bg-amber-600 text-white rounded hover:bg-amber-700 cursor-pointer shrink-0"
+                                  >
+                                    Claim
+                                  </button>
+                                )}
                               </div>
-                              {r.claimed ? (
-                                <span className="text-[10px] font-mono text-emerald-700 shrink-0">
-                                  Claimed
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => void handleClaimTierReward(card, r)}
-                                  className="px-2.5 py-1 text-[10px] font-semibold bg-amber-600 text-white rounded hover:bg-amber-700 cursor-pointer shrink-0"
-                                >
-                                  Claim
-                                </button>
-                              )}
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -1895,214 +2162,369 @@ export function CardRewardsAndGamblePanel({
               </button>
             </form>
 
-            {/* 3. Create Fixed Reward for Tier (On or Above) */}
-            <form
-              onSubmit={(e) => void handleAddFixedReward(e)}
-              className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2"
-            >
-              <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
-                <Award className="w-3.5 h-3.5 text-amber-600" />
-                Add Fixed Tier Reward
-              </p>
-              <input
-                type="text"
-                required
-                value={newFixedTitle}
-                onChange={(e) => setNewFixedTitle(e.target.value)}
-                placeholder="e.g. Platinum Welcome Bonus"
-                className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
-              />
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-[10px] text-slate-500">Min Card Tier</label>
-                  <select
-                    value={newFixedMinRank}
-                    onChange={(e) => setNewFixedMinRank(Number(e.target.value))}
-                    className="w-full px-1.5 py-1 text-xs bg-white border border-slate-300 rounded"
-                  >
-                    {cardTiers.map((t) => (
-                      <option key={t.id} value={t.rank}>
-                        {t.name} (R{t.rank})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-500">Offer Tier Gate</label>
-                  <select
-                    value={newFixedRewardTierId}
-                    onChange={(e) => setNewFixedRewardTierId(e.target.value)}
-                    className="w-full px-1.5 py-1 text-xs bg-white border border-slate-300 rounded"
-                  >
-                    <option value="">Any</option>
-                    {rewardTiers.map((rt) => (
-                      <option key={rt.id} value={rt.id}>
-                        {rt.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-500">Bonus EMR</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={newFixedBonusEmr}
-                    onChange={(e) => setNewFixedBonusEmr(Number(e.target.value))}
-                    className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                  />
-                </div>
-              </div>
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-slate-600">Cards:</span>
-                <div className="flex items-center gap-2">
-                  {(['Visa', 'Mastercard'] as const).map((n) => (
-                    <label key={n} className="inline-flex items-center gap-1 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={newFixedNets.includes(n)}
-                        onChange={() => toggleNet(newFixedNets, n, setNewFixedNets)}
-                      />
-                      {n === 'Mastercard' ? 'MC' : 'Visa'}
-                    </label>
-                  ))}
-                </div>
-              </div>
-              <input
-                type="text"
-                value={newFixedPerk}
-                onChange={(e) => setNewFixedPerk(e.target.value)}
-                placeholder="Optional perk label (e.g. Free Rail Pass)"
-                className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
-              />
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full py-1.5 text-xs font-medium bg-amber-600 text-white rounded hover:bg-amber-700 cursor-pointer"
-              >
-                Save Fixed Reward
-              </button>
-            </form>
-
-            {/* 4. Create Store / Spend Cashback Rule (Auto 7 Days) */}
+            {/* 3. Merged Reward & Offer Creator (Fixed OR Limited-Time + Claimable OR Cashback + Multi-Store & Categories + First Payment) */}
             <form
               onSubmit={(e) => void handleAddRewardRule(e)}
-              className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2"
+              className="lg:col-span-2 bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3"
             >
-              <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
-                <Percent className="w-3.5 h-3.5 text-emerald-700" />
-                Add Cashback Offer Rule
-              </p>
-              <input
-                type="text"
-                required
-                value={newRuleTitle}
-                onChange={(e) => setNewRuleTitle(e.target.value)}
-                placeholder="e.g. 5% Back over 200 EMR"
-                className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <select
-                  value={newRuleMerchantDocId}
-                  onChange={(e) => setNewRuleMerchantDocId(e.target.value)}
-                  className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded"
-                >
-                  <option value="">All Stores &amp; Card Spends</option>
-                  {merchants.map((m) => (
-                    <option key={m.id} value={m.docId}>
-                      Store: {m.businessName || m.docId}
-                    </option>
-                  ))}
-                </select>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                  <Gift className="w-3.5 h-3.5 text-emerald-700" />
+                  Add Reward / Offer (Fixed or Limited-Time)
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => applyRewardPreset('first_100_5pct')}
+                    className="px-2 py-1 text-[10px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200 rounded hover:bg-indigo-100 cursor-pointer"
+                  >
+                    Preset: 1st 100+ EMR → 5%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyRewardPreset('food_5pct_14d')}
+                    className="px-2 py-1 text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 rounded hover:bg-amber-100 cursor-pointer"
+                  >
+                    Preset: Food 5% (14d)
+                  </button>
+                </div>
+              </div>
+
+              {/* Fixed vs Limited-Time Toggle + Mode Toggle */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-md p-1">
+                  <button
+                    type="button"
+                    onClick={() => setNewRuleIsFixed(true)}
+                    className={`flex-1 py-1 text-[11px] font-semibold rounded cursor-pointer ${
+                      newRuleIsFixed
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    Fixed (Permanent)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewRuleIsFixed(false)}
+                    className={`flex-1 py-1 text-[11px] font-semibold rounded cursor-pointer ${
+                      !newRuleIsFixed
+                        ? 'bg-amber-600 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    Limited-Time
+                  </button>
+                </div>
+                <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-md p-1">
+                  <button
+                    type="button"
+                    onClick={() => setNewRuleMode('cashback')}
+                    className={`flex-1 py-1 text-[11px] font-semibold rounded cursor-pointer ${
+                      newRuleMode === 'cashback'
+                        ? 'bg-emerald-700 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    Cashback Offer (Spend)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewRuleMode('claimable_bonus')}
+                    className={`flex-1 py-1 text-[11px] font-semibold rounded cursor-pointer ${
+                      newRuleMode === 'claimable_bonus'
+                        ? 'bg-amber-600 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    Claimable Bonus (Perk)
+                  </button>
+                </div>
+              </div>
+
+              {/* Limited-time schedule inputs */}
+              {!newRuleIsFixed && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-amber-50/70 border border-amber-200 rounded-md p-2.5">
+                  <div>
+                    <label className="block text-[10px] text-amber-900 font-medium mb-0.5">
+                      Start (optional)
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={newRuleStartsAt}
+                      onChange={(e) => setNewRuleStartsAt(e.target.value)}
+                      className="w-full px-2 py-1 text-[11px] bg-white border border-amber-300 rounded"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-amber-900 font-medium mb-0.5">
+                      End / Expires
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={newRuleEndsAt}
+                      onChange={(e) => setNewRuleEndsAt(e.target.value)}
+                      className="w-full px-2 py-1 text-[11px] bg-white border border-amber-300 rounded"
+                    />
+                  </div>
+                  <div className="flex items-end gap-1">
+                    {[7, 14, 30].map((days) => (
+                      <button
+                        key={days}
+                        type="button"
+                        onClick={() =>
+                          setNewRuleEndsAt(
+                            new Date(Date.now() + days * 86400000).toISOString().slice(0, 16)
+                          )
+                        }
+                        className="flex-1 py-1 text-[10px] font-mono font-semibold bg-white border border-amber-300 text-amber-900 rounded hover:bg-amber-100 cursor-pointer"
+                      >
+                        +{days}d
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  required
+                  value={newRuleTitle}
+                  onChange={(e) => setNewRuleTitle(e.target.value)}
+                  placeholder={
+                    newRuleMode === 'cashback'
+                      ? 'e.g. First 100+ EMR Payment · 5% Back'
+                      : 'e.g. Platinum Welcome Bonus'
+                  }
+                  className="sm:col-span-2 px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                />
                 <select
                   value={newRuleRewardTierId}
                   onChange={(e) => setNewRuleRewardTierId(e.target.value)}
-                  className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                  className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
                 >
                   <option value="">Any Reward Tier</option>
                   {rewardTiers.map((rt) => (
                     <option key={rt.id} value={rt.id}>
-                      Tier: {rt.name} (R{rt.rank})
+                      Offer Tier: {rt.name} (R{rt.rank})
                     </option>
                   ))}
                 </select>
               </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                <div>
-                  <label className="block text-[9px] text-slate-500">Min EMR</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={newRuleMinSpend}
-                    onChange={(e) => setNewRuleMinSpend(Number(e.target.value))}
-                    className="w-full px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded"
-                  />
+
+              {/* Numeric / Value controls */}
+              {newRuleMode === 'cashback' ? (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5">
+                    <div>
+                      <label className="block text-[9px] text-slate-500">Min EMR</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={newRuleMinSpend}
+                        onChange={(e) => setNewRuleMinSpend(Number(e.target.value))}
+                        className="w-full px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[9px] text-slate-500">CB %</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.5"
+                        value={newRuleCashbackPct}
+                        onChange={(e) => setNewRuleCashbackPct(Number(e.target.value))}
+                        className="w-full px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[9px] text-slate-500">+Flat EMR</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={newRuleFixedBonus}
+                        onChange={(e) => setNewRuleFixedBonus(Number(e.target.value))}
+                        className="w-full px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[9px] text-slate-500">Max Cap</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={newRuleMaxCap}
+                        onChange={(e) => setNewRuleMaxCap(Number(e.target.value))}
+                        placeholder="0=none"
+                        className="w-full px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[9px] text-slate-500">Pay Days</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={30}
+                        value={newRuleDelayDays}
+                        onChange={(e) => setNewRuleDelayDays(Number(e.target.value))}
+                        className="w-full px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[9px] text-slate-500">Min Card Tier</label>
+                      <select
+                        value={newRuleMinTierRank}
+                        onChange={(e) => setNewRuleMinTierRank(Number(e.target.value))}
+                        className="w-full px-1 py-1 text-[10px] bg-white border border-slate-300 rounded"
+                      >
+                        <option value={0}>Any</option>
+                        {cardTiers.map((t) => (
+                          <option key={t.id} value={t.rank}>
+                            R{t.rank}+
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* First Payment Only option */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-indigo-50/70 border border-indigo-200 rounded-md px-2.5 py-1.5 text-[11px]">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-indigo-950">
+                      <input
+                        type="checkbox"
+                        checked={newRuleFirstPaymentOnly}
+                        onChange={(e) => setNewRuleFirstPaymentOnly(e.target.checked)}
+                      />
+                      First payment only (one-time per card)
+                    </label>
+                    {newRuleFirstPaymentOnly && (
+                      <select
+                        value={newRuleFirstPaymentScope}
+                        onChange={(e) =>
+                          setNewRuleFirstPaymentScope(
+                            e.target.value as 'first_qualifying_tx' | 'first_ever_tx'
+                          )
+                        }
+                        className="px-2 py-0.5 text-[10px] bg-white border border-indigo-300 rounded"
+                      >
+                        <option value="first_qualifying_tx">First qualifying payment (≥ Min EMR)</option>
+                        <option value="first_ever_tx">Card&apos;s first-ever payment only</option>
+                      </select>
+                    )}
+                  </div>
+
+                  {/* Multi-Store & Category OR Matcher */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
+                    <div className="space-y-1">
+                      <p className="text-[10px] font-semibold text-slate-600 uppercase">
+                        Categories (OR matched · {newRuleMerchantCategories.length === 0 ? 'All' : newRuleMerchantCategories.length})
+                      </p>
+                      <div className="flex flex-wrap gap-1">
+                        {MERCHANT_REWARD_CATEGORIES.map((cat) => {
+                          const active = newRuleMerchantCategories.includes(cat);
+                          return (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() =>
+                                toggleStringItem(
+                                  newRuleMerchantCategories,
+                                  cat,
+                                  setNewRuleMerchantCategories
+                                )
+                              }
+                              className={`px-2 py-1 text-[10px] font-medium rounded border cursor-pointer ${
+                                active
+                                  ? 'bg-emerald-700 text-white border-emerald-700'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                              }`}
+                            >
+                              {cat}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-[10px] font-semibold text-slate-600 uppercase">
+                        Specific Stores (Multi-select · {newRuleMerchantDocIds.length === 0 ? 'All' : newRuleMerchantDocIds.length})
+                      </p>
+                      {merchants.length === 0 ? (
+                        <p className="text-[10px] text-slate-400 italic">No registered stores yet.</p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto bg-white border border-slate-200 rounded p-1.5">
+                          {merchants.map((m) => {
+                            const active = newRuleMerchantDocIds.includes(m.docId);
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() =>
+                                  toggleStringItem(
+                                    newRuleMerchantDocIds,
+                                    m.docId,
+                                    setNewRuleMerchantDocIds
+                                  )
+                                }
+                                className={`px-2 py-0.5 text-[10px] rounded border cursor-pointer ${
+                                  active
+                                    ? 'bg-amber-600 text-white border-amber-600 font-semibold'
+                                    : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                                }`}
+                              >
+                                {m.businessName || m.docId}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-slate-500">Min Card Tier</label>
+                    <select
+                      value={newRuleMinTierRank}
+                      onChange={(e) => setNewRuleMinTierRank(Number(e.target.value))}
+                      className="w-full px-1.5 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                    >
+                      <option value={0}>Any (R1+)</option>
+                      {cardTiers.map((t) => (
+                        <option key={t.id} value={t.rank}>
+                          {t.name} (R{t.rank})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-500">Bonus EMR</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={newRuleFixedBonus}
+                      onChange={(e) => setNewRuleFixedBonus(Number(e.target.value))}
+                      className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-500">Perk Label</label>
+                    <input
+                      type="text"
+                      value={newRulePerkLabel}
+                      onChange={(e) => setNewRulePerkLabel(e.target.value)}
+                      placeholder="e.g. Free Rail Pass"
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-[9px] text-slate-500">CB %</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    step="0.5"
-                    value={newRuleCashbackPct}
-                    onChange={(e) => setNewRuleCashbackPct(Number(e.target.value))}
-                    className="w-full px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[9px] text-slate-500">+Flat EMR</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={newRuleFixedBonus}
-                    onChange={(e) => setNewRuleFixedBonus(Number(e.target.value))}
-                    className="w-full px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                <div>
-                  <label className="block text-[9px] text-slate-500">Min Card Tier</label>
-                  <select
-                    value={newRuleMinTierRank}
-                    onChange={(e) => setNewRuleMinTierRank(Number(e.target.value))}
-                    className="w-full px-1 py-1 text-[10px] bg-white border border-slate-300 rounded"
-                  >
-                    <option value={0}>Any</option>
-                    {cardTiers.map((t) => (
-                      <option key={t.id} value={t.rank}>
-                        R{t.rank}+
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[9px] text-slate-500">Max Cap</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={newRuleMaxCap}
-                    onChange={(e) => setNewRuleMaxCap(Number(e.target.value))}
-                    placeholder="0=none"
-                    className="w-full px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[9px] text-slate-500">Pay Days</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={30}
-                    value={newRuleDelayDays}
-                    onChange={(e) => setNewRuleDelayDays(Number(e.target.value))}
-                    className="w-full px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded"
-                  />
-                </div>
-              </div>
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-slate-600">Cards:</span>
-                <div className="flex items-center gap-2">
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex items-center gap-3 text-[11px]">
+                  <span className="text-slate-600">Cards:</span>
                   {(['Visa', 'Mastercard'] as const).map((n) => (
                     <label key={n} className="inline-flex items-center gap-1 cursor-pointer">
                       <input
@@ -2110,18 +2532,23 @@ export function CardRewardsAndGamblePanel({
                         checked={newRuleNets.includes(n)}
                         onChange={() => toggleNet(newRuleNets, n, setNewRuleNets)}
                       />
-                      {n === 'Mastercard' ? 'MC' : 'Visa'}
+                      {n === 'Mastercard' ? 'Mastercard' : 'Visa'}
                     </label>
                   ))}
                 </div>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className={`px-4 py-1.5 text-xs font-semibold text-white rounded cursor-pointer disabled:opacity-45 ${
+                    newRuleIsFixed
+                      ? 'bg-emerald-700 hover:bg-emerald-800'
+                      : 'bg-amber-600 hover:bg-amber-700'
+                  }`}
+                >
+                  Save {newRuleIsFixed ? 'Fixed' : 'Limited-Time'}{' '}
+                  {newRuleMode === 'cashback' ? 'Cashback Offer' : 'Claimable Reward'}
+                </button>
               </div>
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full py-1.5 text-xs font-medium bg-emerald-700 text-white rounded hover:bg-emerald-800 cursor-pointer"
-              >
-                Save Cashback Offer
-              </button>
             </form>
           </div>
 
@@ -2202,83 +2629,115 @@ export function CardRewardsAndGamblePanel({
               })}
             </div>
 
-            <div className="space-y-1.5">
+            <div className="md:col-span-2 space-y-1.5 pt-2 border-t border-slate-200">
               <p className="text-[10px] font-semibold uppercase text-slate-500">
-                Fixed Tier Rewards ({tierRewards.length})
+                All Rewards &amp; Offers — Fixed &amp; Limited-Time ({rewardRules.length + tierRewards.length})
               </p>
-              {tierRewards.length === 0 ? (
+              {rewardRules.length === 0 && tierRewards.length === 0 ? (
                 <p className="text-[11px] text-slate-400 italic">None configured yet.</p>
               ) : (
-                tierRewards.map((r) => (
-                  <div
-                    key={r.id}
-                    className="flex items-center justify-between gap-2 border border-slate-200 rounded-md px-2.5 py-1.5"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-medium text-slate-900 truncate">{r.title}</p>
-                      <p className="text-[10px] text-slate-500">
-                        Card ≥ R{r.minTierRank} · {r.networks.join('/')}
-                        {r.bonusEmr ? ` · +${r.bonusEmr} EMR` : ''}
-                        {r.perkLabel ? ` · ${r.perkLabel}` : ''}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleDeleteFixedReward(r.id)}
-                      className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
-                      title="Delete fixed tier reward"
-                      aria-label={`Delete fixed tier reward ${r.title}`}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <p className="text-[10px] font-semibold uppercase text-slate-500">
-                Cashback Offers ({rewardRules.length})
-              </p>
-              {rewardRules.length === 0 ? (
-                <p className="text-[11px] text-slate-400 italic">None configured yet.</p>
-              ) : (
-                rewardRules.map((r) => (
-                  <div
-                    key={r.id}
-                    className="flex items-center justify-between gap-2 border border-slate-200 rounded-md px-2.5 py-1.5"
-                  >
-                    <div className="min-w-0">
-                      <p className={`font-medium truncate ${r.enabled ? 'text-slate-900' : 'text-slate-400 line-through'}`}>
-                        {r.title}
-                      </p>
-                      <p className="text-[10px] text-slate-500">
-                        {r.networks.join('/')} · {r.cashbackPct || 0}%{r.fixedBonusEmr ? ` +${r.fixedBonusEmr}` : ''} · {r.payoutDelayDays ?? 7}d
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleToggleRule(r.id)}
-                        className="px-1.5 py-0.5 text-[10px] border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {rewardRules.map((r) => {
+                    const sched = isRewardScheduleActive(r, nowMs);
+                    const targetLabels = [
+                      ...(r.merchantDocIds || []).map((d) => merchantNameByDoc.get(d) || d),
+                      ...(r.merchantCategories || []),
+                    ];
+                    return (
+                      <div
+                        key={r.id}
+                        className="flex items-start justify-between gap-2 border border-slate-200 rounded-md px-2.5 py-2"
                       >
-                        {r.enabled ? 'Pause' : 'Enable'}
-                      </button>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <p className={`font-medium truncate ${r.enabled ? 'text-slate-900' : 'text-slate-400 line-through'}`}>
+                              {r.title}
+                            </p>
+                            <span
+                              className={`px-1 py-0.2 rounded font-mono text-[9px] font-bold border ${
+                                sched.status === 'expired'
+                                  ? 'bg-red-50 text-red-700 border-red-200'
+                                  : sched.status === 'live'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {sched.status === 'fixed' ? 'FIXED' : sched.label.toUpperCase()}
+                            </span>
+                            <span className="px-1 py-0.2 rounded font-mono text-[9px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              {r.rewardMode === 'claimable_bonus' ? 'CLAIMABLE' : 'CASHBACK'}
+                            </span>
+                            {r.firstPaymentOnly && (
+                              <span className="px-1 py-0.2 rounded font-mono text-[9px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                1ST PAY
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-slate-500">
+                            {r.networks.join('/')}
+                            {r.rewardMode === 'claimable_bonus'
+                              ? `${r.fixedBonusEmr ? ` · +${r.fixedBonusEmr} EMR` : ''}${r.perkLabel ? ` · ${r.perkLabel}` : ''}`
+                              : ` · ${r.cashbackPct || 0}%${r.fixedBonusEmr ? ` +${r.fixedBonusEmr}` : ''}${r.minSpendEmr ? ` · ≥${r.minSpendEmr} EMR` : ''} · ${r.payoutDelayDays ?? 7}d`}
+                            {targetLabels.length > 0 ? ` · ${targetLabels.join(' OR ')}` : ''}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleToggleRule(r.id)}
+                            className="px-1.5 py-0.5 text-[10px] border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            {r.enabled ? 'Pause' : 'Enable'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDeleteRule(r.id)}
+                            className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                            title="Delete reward"
+                            aria-label={`Delete reward ${r.title}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {tierRewards.map((r) => (
+                    <div
+                      key={r.id}
+                      className="flex items-start justify-between gap-2 border border-slate-200 rounded-md px-2.5 py-2"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <p className="font-medium text-slate-900 truncate">{r.title}</p>
+                          <span className="px-1 py-0.2 rounded font-mono text-[9px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                            FIXED
+                          </span>
+                          <span className="px-1 py-0.2 rounded font-mono text-[9px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                            CLAIMABLE
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-500">
+                          Card ≥ R{r.minTierRank} · {r.networks.join('/')}
+                          {r.bonusEmr ? ` · +${r.bonusEmr} EMR` : ''}
+                          {r.perkLabel ? ` · ${r.perkLabel}` : ''}
+                        </p>
+                      </div>
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => void handleDeleteRule(r.id)}
-                        className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                        title="Delete cashback offer"
-                        aria-label={`Delete cashback offer ${r.title}`}
+                        onClick={() => void handleDeleteFixedReward(r.id)}
+                        className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                        title="Delete reward"
+                        aria-label={`Delete reward ${r.title}`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                  </div>
-                ))
+                  ))}
+                </div>
               )}
             </div>
           </div>
