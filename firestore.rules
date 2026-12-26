@@ -909,6 +909,45 @@ service cloud.firestore {
         );
     }
 
+    function isValidCardUpdate(data, diffKeys) {
+      return diffKeys.hasOnly([
+          'citizenDocId', 'branchCode', 'cardPinHash', 'cardPinSet',
+          'cardExpThresholdPct', 'cardWithdrawalLimitEmr', 'transactionLimitEmr',
+          'quickPayEnabled', 'quickPayLimitEmr', 'upiPayLimitEmr',
+          'creditLimitEmr', 'creditUsedEmr', 'interestRatePct',
+          'creditInterestAccruedEmr', 'lastInterestAppliedAt', 'upiCreditEnabled',
+          'cardTierId', 'cardTierName', 'cardTierRank', 'rewardTierId', 'rewardTierName', 'rewardTierRank', 'rewardBoostPct', 'claimedTierRewardIds',
+          'status', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
+        ])
+        && (!diffKeys.hasAny(['citizenDocId']) || isValidOptionalString(data, 'citizenDocId', 40))
+        && (!diffKeys.hasAny(['branchCode']) || isValidOptionalString(data, 'branchCode', 32))
+        && (!diffKeys.hasAny(['cardPinHash']) || isValidOptionalString(data, 'cardPinHash', 160))
+        && (!diffKeys.hasAny(['cardPinSet']) || isValidOptionalBool(data, 'cardPinSet'))
+        && (!diffKeys.hasAny(['cardExpThresholdPct']) || isValidOptionalNonNegNumber(data, 'cardExpThresholdPct'))
+        && (!diffKeys.hasAny(['cardWithdrawalLimitEmr']) || isValidOptionalNonNegNumber(data, 'cardWithdrawalLimitEmr'))
+        && (!diffKeys.hasAny(['transactionLimitEmr']) || isValidOptionalNonNegNumber(data, 'transactionLimitEmr'))
+        && (!diffKeys.hasAny(['quickPayEnabled']) || isValidOptionalBool(data, 'quickPayEnabled'))
+        && (!diffKeys.hasAny(['quickPayLimitEmr']) || isValidOptionalNonNegNumber(data, 'quickPayLimitEmr'))
+        && (!diffKeys.hasAny(['upiPayLimitEmr']) || isValidOptionalNonNegNumber(data, 'upiPayLimitEmr'))
+        && (!diffKeys.hasAny(['creditLimitEmr']) || isValidOptionalNonNegNumber(data, 'creditLimitEmr'))
+        && (!diffKeys.hasAny(['creditUsedEmr']) || isValidOptionalNonNegNumber(data, 'creditUsedEmr'))
+        && (!diffKeys.hasAny(['interestRatePct']) || isValidOptionalNonNegNumber(data, 'interestRatePct'))
+        && (!diffKeys.hasAny(['creditInterestAccruedEmr']) || isValidOptionalNonNegNumber(data, 'creditInterestAccruedEmr'))
+        && (!diffKeys.hasAny(['lastInterestAppliedAt']) || isValidOptionalString(data, 'lastInterestAppliedAt', 40))
+        && (!diffKeys.hasAny(['upiCreditEnabled']) || isValidOptionalBool(data, 'upiCreditEnabled'))
+        && (!diffKeys.hasAny(['cardTierId']) || !('cardTierId' in data) || data.cardTierId == null || (data.cardTierId is string && data.cardTierId.size() <= 64))
+        && (!diffKeys.hasAny(['cardTierName']) || !('cardTierName' in data) || data.cardTierName == null || (data.cardTierName is string && data.cardTierName.size() <= 48))
+        && (!diffKeys.hasAny(['cardTierRank']) || !('cardTierRank' in data) || data.cardTierRank == null || (data.cardTierRank is number && data.cardTierRank >= 0))
+        && (!diffKeys.hasAny(['rewardTierId']) || !('rewardTierId' in data) || data.rewardTierId == null || (data.rewardTierId is string && data.rewardTierId.size() <= 64))
+        && (!diffKeys.hasAny(['rewardTierName']) || !('rewardTierName' in data) || data.rewardTierName == null || (data.rewardTierName is string && data.rewardTierName.size() <= 48))
+        && (!diffKeys.hasAny(['rewardTierRank']) || !('rewardTierRank' in data) || data.rewardTierRank == null || (data.rewardTierRank is number && data.rewardTierRank >= 0))
+        && (!diffKeys.hasAny(['rewardBoostPct']) || !('rewardBoostPct' in data) || data.rewardBoostPct == null || (data.rewardBoostPct is number && data.rewardBoostPct >= 0 && data.rewardBoostPct <= 25))
+        && (!diffKeys.hasAny(['claimedTierRewardIds']) || !('claimedTierRewardIds' in data) || data.claimedTierRewardIds == null || (data.claimedTierRewardIds is list && data.claimedTierRewardIds.size() <= 40))
+        && (!diffKeys.hasAny(['status']) || isValidOptionalString(data, 'status', 40))
+        && (!diffKeys.hasAny(['approvedByMark']) || isValidOptionalString(data, 'approvedByMark', 80))
+        && (!diffKeys.hasAny(['approvalStatus']) || isValidOptionalString(data, 'approvalStatus', 40));
+    }
+
     // Strict per-kind update validation & field allowlists (prevents cross-kind field injection)
     function canUpdateFinanceRecord(data, diffKeys) {
       return data.keys().hasAll(['kind', 'docId', 'createdAt', 'updatedAt'])
@@ -933,17 +972,7 @@ service cloud.firestore {
               'branchCode', 'branchName', 'areaCode', 'status',
               'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
             ])) ||
-          (data.kind == 'card'
-            && isValidCardFields(data)
-            && diffKeys.hasOnly([
-              'citizenDocId', 'branchCode', 'cardType', 'cardNetwork', 'cardPinHash', 'cardPinSet',
-              'cardExpThresholdPct', 'cardWithdrawalLimitEmr', 'transactionLimitEmr',
-              'quickPayEnabled', 'quickPayLimitEmr', 'upiPayLimitEmr',
-              'creditLimitEmr', 'creditUsedEmr', 'interestRatePct',
-              'creditInterestAccruedEmr', 'lastInterestAppliedAt', 'upiCreditEnabled',
-              'cardTierId', 'cardTierName', 'cardTierRank', 'rewardTierId', 'rewardTierName', 'rewardTierRank', 'rewardBoostPct', 'claimedTierRewardIds',
-              'status', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
-            ])) ||
+          (data.kind == 'card' && isValidCardUpdate(data, diffKeys)) ||
           (data.kind == 'bank_request'
             && isValidBankRequestFields(data)
             && diffKeys.hasOnly([

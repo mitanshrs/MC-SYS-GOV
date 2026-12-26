@@ -7,6 +7,7 @@ import {
   Dices,
   Gift,
   Lock,
+  Pencil,
   Percent,
   Plus,
   RefreshCw,
@@ -16,6 +17,7 @@ import {
   Trash2,
   Trophy,
   TrendingUp,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
@@ -272,6 +274,31 @@ export function CardRewardsAndGamblePanel({
   const [newRTierPerk, setNewRTierPerk] = useState('');
   const [newRTierDesc, setNewRTierDesc] = useState('');
 
+  // Inline edit state for existing Card Tiers & Reward Tiers
+  const [editingCTierId, setEditingCTierId] = useState<string | null>(null);
+  const [editCTierName, setEditCTierName] = useState('');
+  const [editCTierRank, setEditCTierRank] = useState<number>(1);
+  const [editCTierRarity, setEditCTierRarity] = useState<TierRarity>('basic');
+  const [editCTierMaxSupply, setEditCTierMaxSupply] = useState<number>(0);
+  const [editCTierUnlockReq, setEditCTierUnlockReq] = useState('');
+  const [editCTierDefaultRTierId, setEditCTierDefaultRTierId] = useState('');
+  const [editCTierColor, setEditCTierColor] =
+    useState<NonNullable<CardTierDef['colorHint']>>('slate');
+  const [editCTierDesc, setEditCTierDesc] = useState('');
+  const [editCTierNets, setEditCTierNets] = useState<('Visa' | 'Mastercard')[]>([
+    'Visa',
+    'Mastercard',
+  ]);
+
+  const [editingRTierId, setEditingRTierId] = useState<string | null>(null);
+  const [editRTierName, setEditRTierName] = useState('');
+  const [editRTierRank, setEditRTierRank] = useState<number>(1);
+  const [editRTierRarity, setEditRTierRarity] = useState<TierRarity>('basic');
+  const [editRTierColor, setEditRTierColor] =
+    useState<NonNullable<RewardTierDef['colorHint']>>('slate');
+  const [editRTierPerk, setEditRTierPerk] = useState('');
+  const [editRTierDesc, setEditRTierDesc] = useState('');
+
   // Unified Reward / Offer Form State (merges Fixed & Limited-Time + Claimable & Cashback)
   const [newRuleTitle, setNewRuleTitle] = useState('');
   const [newRuleNets, setNewRuleNets] = useState<('Visa' | 'Mastercard')[]>([
@@ -299,8 +326,9 @@ export function CardRewardsAndGamblePanel({
     DEFAULT_CASHBACK_PAYOUT_DAYS
   );
 
-  // Per-card Upgrade Rewards UI State
+  // Per-card Upgrade Rewards / Change Card Tier UI State
   const [upgradingCardId, setUpgradingCardId] = useState<string | null>(null);
+  const [upgradeTargetCTierId, setUpgradeTargetCTierId] = useState<string>('');
   const [upgradeTargetRTierId, setUpgradeTargetRTierId] = useState<string>('');
   const [upgradeBoostPct, setUpgradeBoostPct] = useState<number>(0);
 
@@ -423,9 +451,94 @@ export function CardRewardsAndGamblePanel({
       await updateRegistrySettings({
         rewardTiers: rewardTiers.filter((t) => t.id !== id),
       });
+      if (editingRTierId === id) setEditingRTierId(null);
       notify('Reward tier removed', 'info');
     } catch (err) {
       notify(err instanceof Error ? `Could not remove reward tier: ${err.message}` : 'Could not remove reward tier.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartEditCardTier = (t: CardTierDef) => {
+    setEditingCTierId(t.id);
+    setEditCTierName(t.name);
+    setEditCTierRank(t.rank);
+    setEditCTierRarity(t.rarity || 'basic');
+    setEditCTierMaxSupply(t.maxSupply || 0);
+    setEditCTierUnlockReq(t.unlockRequirement || '');
+    setEditCTierDefaultRTierId(t.defaultRewardTierId || '');
+    setEditCTierColor(t.colorHint || 'slate');
+    setEditCTierDesc(t.description || '');
+    setEditCTierNets(t.networks.length > 0 ? [...t.networks] : ['Visa', 'Mastercard']);
+  };
+
+  const handleSaveEditCardTier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManageRewards || !editingCTierId || !editCTierName.trim()) return;
+    setBusy(true);
+    try {
+      const updated: CardTierDef = {
+        id: editingCTierId,
+        name: editCTierName.trim().slice(0, 40),
+        rank: Math.max(1, Math.round(Number(editCTierRank) || 1)),
+        rarity: editCTierRarity,
+        colorHint: editCTierColor,
+        ...(editCTierDesc.trim() ? { description: editCTierDesc.trim().slice(0, 120) } : {}),
+        ...(editCTierUnlockReq.trim()
+          ? { unlockRequirement: editCTierUnlockReq.trim().slice(0, 120) }
+          : {}),
+        ...(editCTierRarity === 'unique_limited' && Number(editCTierMaxSupply) > 0
+          ? { maxSupply: Math.round(Number(editCTierMaxSupply)) }
+          : {}),
+        ...(editCTierDefaultRTierId ? { defaultRewardTierId: editCTierDefaultRTierId } : {}),
+        networks: editCTierNets,
+      };
+      const next = cardTiers
+        .map((t) => (t.id === editingCTierId ? updated : t))
+        .sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
+      await updateRegistrySettings({ cardTiers: next });
+      setEditingCTierId(null);
+      notify(`Updated card tier "${updated.name}"`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? `Could not update card tier: ${err.message}` : 'Could not update card tier.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartEditRewardTier = (rt: RewardTierDef) => {
+    setEditingRTierId(rt.id);
+    setEditRTierName(rt.name);
+    setEditRTierRank(rt.rank);
+    setEditRTierRarity(rt.rarity || 'basic');
+    setEditRTierColor(rt.colorHint || 'slate');
+    setEditRTierPerk(rt.perkSummary || '');
+    setEditRTierDesc(rt.description || '');
+  };
+
+  const handleSaveEditRewardTier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManageRewards || !editingRTierId || !editRTierName.trim()) return;
+    setBusy(true);
+    try {
+      const updated: RewardTierDef = {
+        id: editingRTierId,
+        name: editRTierName.trim().slice(0, 40),
+        rank: Math.max(1, Math.round(Number(editRTierRank) || 1)),
+        rarity: editRTierRarity,
+        colorHint: editRTierColor,
+        ...(editRTierPerk.trim() ? { perkSummary: editRTierPerk.trim().slice(0, 100) } : {}),
+        ...(editRTierDesc.trim() ? { description: editRTierDesc.trim().slice(0, 140) } : {}),
+      };
+      const next = rewardTiers
+        .map((rt) => (rt.id === editingRTierId ? updated : rt))
+        .sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
+      await updateRegistrySettings({ rewardTiers: next });
+      setEditingRTierId(null);
+      notify(`Updated reward tier "${updated.name}"`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? `Could not update reward tier: ${err.message}` : 'Could not update reward tier.', 'error');
     } finally {
       setBusy(false);
     }
@@ -619,9 +732,11 @@ export function CardRewardsAndGamblePanel({
       setUpgradingCardId(null);
       return;
     }
+    const curCT = resolveCardTier(card, registry);
     const curRT = resolveCardRewardTier(card, registry);
     const nextHigher = rewardTiers.find((rt) => rt.rank > curRT.rank) || rewardTiers.find((rt) => rt.id === curRT.id) || rewardTiers[0];
     setUpgradingCardId(card.id);
+    setUpgradeTargetCTierId(curCT.id);
     setUpgradeTargetRTierId(nextHigher?.id || '');
     setUpgradeBoostPct(Math.max(0, Math.min(25, Number(card.rewardBoostPct ?? 0))));
   };
@@ -629,18 +744,40 @@ export function CardRewardsAndGamblePanel({
   const handleConfirmUpgradeRewards = async (card: FinanceRecord) => {
     const targetRT = rewardTiers.find((rt) => rt.id === upgradeTargetRTierId);
     if (!targetRT) return;
+    const isTellerEdit = canManageRewards || isGovTeller;
+    const targetCT = isTellerEdit
+      ? cardTiers.find(
+          (t) =>
+            t.id === upgradeTargetCTierId &&
+            (!card.cardNetwork || t.networks.includes(card.cardNetwork as 'Visa' | 'Mastercard'))
+        )
+      : undefined;
+
+    if (
+      targetCT &&
+      targetCT.id !== card.cardTierId &&
+      typeof targetCT.maxSupply === 'number' &&
+      targetCT.maxSupply > 0 &&
+      getCardTierIssuedCount(targetCT.id, bankCards) >= targetCT.maxSupply
+    ) {
+      notify(
+        `Limited card "${targetCT.name}" is sold out (${targetCT.maxSupply}/${targetCT.maxSupply} issued).`,
+        'error'
+      );
+      return;
+    }
+
     const curRT = resolveCardRewardTier(card, registry);
     const cTier = resolveCardTier(card, registry);
     const cardDefaultRT = cTier.defaultRewardTierId
       ? rewardTiers.find((rt) => rt.id === cTier.defaultRewardTierId)
       : undefined;
     const unlockedRank = Math.max(curRT.rank, cardDefaultRT?.rank ?? 1);
-    const feeEmr =
-      isGovTeller || canManageRewards
-        ? 0
-        : targetRT.rank <= unlockedRank
-        ? 0
-        : calculateRewardTierUpgradeFeeEmr(unlockedRank, targetRT.rank);
+    const feeEmr = isTellerEdit
+      ? 0
+      : targetRT.rank <= unlockedRank
+      ? 0
+      : calculateRewardTierUpgradeFeeEmr(unlockedRank, targetRT.rank);
 
     setBusy(true);
     try {
@@ -648,23 +785,26 @@ export function CardRewardsAndGamblePanel({
         upsertDoc,
         card,
         bankAccount: activeBank,
+        targetCardTier: targetCT,
         targetRewardTier: targetRT,
-        rewardBoostPct: canManageRewards || isGovTeller ? upgradeBoostPct : undefined,
+        rewardBoostPct: isTellerEdit ? upgradeBoostPct : undefined,
         feeEmr,
         actorMark,
       });
       setUpgradingCardId(null);
       notify(
-        `Upgraded ${card.cardNetwork} •••• ${card.cardLast4} to ${targetRT.name}${
+        `Updated ${card.cardNetwork} •••• ${card.cardLast4}${
+          targetCT ? ` · Card Tier: ${targetCT.name}` : ''
+        } · Offers: ${targetRT.name}${
           res.feeChargedEmr > 0
             ? ` (Fee ${res.feeChargedEmr.toLocaleString()} EMR · ${res.receiptTxId})`
-            : ' (Free)'
+            : ''
         }`,
         'success'
       );
     } catch (err) {
       notify(
-        err instanceof Error ? err.message : 'Could not upgrade card rewards.',
+        err instanceof Error ? err.message : 'Could not update card tier / rewards.',
         'error'
       );
     } finally {
@@ -1262,15 +1402,57 @@ export function CardRewardsAndGamblePanel({
                           className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded hover:bg-indigo-100 cursor-pointer"
                         >
                           <TrendingUp className="w-3 h-3" />
-                          {isUpgrading ? 'Close' : 'Upgrade Rewards'}
+                          {isUpgrading
+                            ? 'Close'
+                            : canManageRewards || isGovTeller
+                            ? 'Change Tier / Rewards'
+                            : 'Upgrade Rewards'}
                         </button>
                       </div>
 
                       {isUpgrading && (
                         <div className="bg-white border border-indigo-200 rounded-md p-2.5 space-y-2 text-[11px]">
                           <p className="font-semibold text-indigo-950">
-                            Upgrade Rewards Settings
+                            {canManageRewards || isGovTeller
+                              ? 'Change Card Tier & Rewards Settings'
+                              : 'Upgrade Rewards Settings'}
                           </p>
+                          {(canManageRewards || isGovTeller) && (
+                            <div>
+                              <label className="block text-[10px] text-slate-500 mb-0.5">
+                                Card Tier (fix wrong tier picked when issuing)
+                              </label>
+                              <select
+                                value={upgradeTargetCTierId}
+                                onChange={(e) => {
+                                  const nextId = e.target.value;
+                                  setUpgradeTargetCTierId(nextId);
+                                  const match = cardTiers.find((t) => t.id === nextId);
+                                  if (match?.defaultRewardTierId) {
+                                    setUpgradeTargetRTierId(match.defaultRewardTierId);
+                                  }
+                                }}
+                                className="w-full px-2 py-1 text-xs bg-slate-50 border border-slate-300 rounded"
+                              >
+                                {cardTiers
+                                  .filter(
+                                    (t) =>
+                                      !card.cardNetwork ||
+                                      t.networks.includes(card.cardNetwork as 'Visa' | 'Mastercard')
+                                  )
+                                  .map((t) => {
+                                    const issued = getCardTierIssuedCount(t.id, bankCards);
+                                    const hasCap = typeof t.maxSupply === 'number' && t.maxSupply > 0;
+                                    return (
+                                      <option key={t.id} value={t.id}>
+                                        [{getRarityMeta(t.rarity).shortLabel}] {t.name} (R{t.rank})
+                                        {hasCap ? ` · ${issued}/${t.maxSupply}` : ''}
+                                      </option>
+                                    );
+                                  })}
+                              </select>
+                            </div>
+                          )}
                           <div className={`grid gap-2 ${canManageRewards || isGovTeller ? 'grid-cols-2' : 'grid-cols-1'}`}>
                             <div>
                               <label className="block text-[10px] text-slate-500 mb-0.5">
@@ -1313,7 +1495,7 @@ export function CardRewardsAndGamblePanel({
                           </div>
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[10px] font-mono text-slate-600">
-                              {estFee > 0 ? `Fee: ${estFee.toLocaleString()} EMR` : 'Free upgrade'}
+                              {estFee > 0 ? `Fee: ${estFee.toLocaleString()} EMR` : 'Free update'}
                             </span>
                             <button
                               type="button"
@@ -2561,6 +2743,145 @@ export function CardRewardsAndGamblePanel({
               {cardTiers.map((t) => {
                 const rm = getRarityMeta(t.rarity);
                 const issued = getCardTierIssuedCount(t.id, bankCards);
+                if (editingCTierId === t.id) {
+                  return (
+                    <form
+                      key={t.id}
+                      onSubmit={(e) => void handleSaveEditCardTier(e)}
+                      className="border border-indigo-300 bg-indigo-50/50 rounded-md p-2.5 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold uppercase text-indigo-800">
+                          Editing Card Tier
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCTierId(null)}
+                          className="p-0.5 rounded text-slate-500 hover:text-slate-800 cursor-pointer"
+                          aria-label="Cancel editing card tier"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <input
+                          type="text"
+                          required
+                          value={editCTierName}
+                          onChange={(e) => setEditCTierName(e.target.value)}
+                          placeholder="Tier name"
+                          className="col-span-2 px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          max={99}
+                          value={editCTierRank}
+                          onChange={(e) => setEditCTierRank(Number(e.target.value))}
+                          title="Rank"
+                          className="px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          value={editCTierRarity}
+                          onChange={(e) => setEditCTierRarity(e.target.value as TierRarity)}
+                          className="px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                        >
+                          {RARITY_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={editCTierColor}
+                          onChange={(e) =>
+                            setEditCTierColor(e.target.value as NonNullable<CardTierDef['colorHint']>)
+                          }
+                          className="px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                        >
+                          {TIER_COLORS.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {editCTierRarity === 'unique_limited' && (
+                        <div>
+                          <label className="block text-[10px] text-slate-600 mb-0.5">
+                            Max Supply Cap (0 = unlimited)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={999}
+                            value={editCTierMaxSupply}
+                            onChange={(e) => setEditCTierMaxSupply(Number(e.target.value))}
+                            className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                          />
+                        </div>
+                      )}
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          value={editCTierDefaultRTierId}
+                          onChange={(e) => setEditCTierDefaultRTierId(e.target.value)}
+                          className="px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                        >
+                          <option value="">Auto Reward Tier</option>
+                          {rewardTiers.map((rt) => (
+                            <option key={rt.id} value={rt.id}>
+                              {rt.name} (R{rt.rank})
+                            </option>
+                          ))}
+                        </select>
+                        <div className="flex items-center gap-2.5 text-[11px] px-1">
+                          {(['Visa', 'Mastercard'] as const).map((n) => (
+                            <label key={n} className="inline-flex items-center gap-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editCTierNets.includes(n)}
+                                onChange={() => toggleNet(editCTierNets, n, setEditCTierNets)}
+                              />
+                              {n === 'Mastercard' ? 'MC' : 'Visa'}
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                      <input
+                        type="text"
+                        value={editCTierUnlockReq}
+                        onChange={(e) => setEditCTierUnlockReq(e.target.value)}
+                        placeholder="Unlock requirement (optional)"
+                        className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                      />
+                      <input
+                        type="text"
+                        value={editCTierDesc}
+                        onChange={(e) => setEditCTierDesc(e.target.value)}
+                        placeholder="Description (optional)"
+                        className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingCTierId(null)}
+                          className="px-2.5 py-1 text-[10px] font-medium bg-white border border-slate-300 text-slate-700 rounded hover:bg-slate-50 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="px-2.5 py-1 text-[10px] font-semibold bg-indigo-700 text-white rounded hover:bg-indigo-800 disabled:opacity-45 cursor-pointer"
+                        >
+                          Save Changes
+                        </button>
+                      </div>
+                    </form>
+                  );
+                }
                 return (
                   <div
                     key={t.id}
@@ -2575,18 +2896,30 @@ export function CardRewardsAndGamblePanel({
                         {t.maxSupply ? ` · ${issued}/${t.maxSupply}` : ''}
                       </p>
                     </div>
-                    {cardTiers.length > 1 && (
+                    <div className="flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => void handleDeleteCardTier(t.id)}
-                        className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
-                        title="Delete card tier"
-                        aria-label={`Delete card tier ${t.name}`}
+                        onClick={() => handleStartEditCardTier(t)}
+                        className="p-1.5 rounded text-slate-400 hover:text-indigo-700 hover:bg-indigo-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                        title="Edit card tier"
+                        aria-label={`Edit card tier ${t.name}`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Pencil className="w-3.5 h-3.5" />
                       </button>
-                    )}
+                      {cardTiers.length > 1 && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDeleteCardTier(t.id)}
+                          className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          title="Delete card tier"
+                          aria-label={`Delete card tier ${t.name}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -2598,6 +2931,104 @@ export function CardRewardsAndGamblePanel({
               </p>
               {rewardTiers.map((rt) => {
                 const rm = getRarityMeta(rt.rarity);
+                if (editingRTierId === rt.id) {
+                  return (
+                    <form
+                      key={rt.id}
+                      onSubmit={(e) => void handleSaveEditRewardTier(e)}
+                      className="border border-emerald-300 bg-emerald-50/50 rounded-md p-2.5 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold uppercase text-emerald-800">
+                          Editing Reward Tier
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingRTierId(null)}
+                          className="p-0.5 rounded text-slate-500 hover:text-slate-800 cursor-pointer"
+                          aria-label="Cancel editing reward tier"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <input
+                          type="text"
+                          required
+                          value={editRTierName}
+                          onChange={(e) => setEditRTierName(e.target.value)}
+                          placeholder="Reward tier name"
+                          className="col-span-2 px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          max={99}
+                          value={editRTierRank}
+                          onChange={(e) => setEditRTierRank(Number(e.target.value))}
+                          title="Rank"
+                          className="px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          value={editRTierRarity}
+                          onChange={(e) => setEditRTierRarity(e.target.value as TierRarity)}
+                          className="px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                        >
+                          {RARITY_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={editRTierColor}
+                          onChange={(e) =>
+                            setEditRTierColor(e.target.value as NonNullable<RewardTierDef['colorHint']>)
+                          }
+                          className="px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                        >
+                          {TIER_COLORS.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <input
+                        type="text"
+                        value={editRTierPerk}
+                        onChange={(e) => setEditRTierPerk(e.target.value)}
+                        placeholder="Perk summary (optional)"
+                        className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                      />
+                      <input
+                        type="text"
+                        value={editRTierDesc}
+                        onChange={(e) => setEditRTierDesc(e.target.value)}
+                        placeholder="Description (optional)"
+                        className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingRTierId(null)}
+                          className="px-2.5 py-1 text-[10px] font-medium bg-white border border-slate-300 text-slate-700 rounded hover:bg-slate-50 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="px-2.5 py-1 text-[10px] font-semibold bg-emerald-700 text-white rounded hover:bg-emerald-800 disabled:opacity-45 cursor-pointer"
+                        >
+                          Save Changes
+                        </button>
+                      </div>
+                    </form>
+                  );
+                }
                 return (
                   <div
                     key={rt.id}
@@ -2612,18 +3043,30 @@ export function CardRewardsAndGamblePanel({
                         {rt.perkSummary ? ` · ${rt.perkSummary}` : ''}
                       </p>
                     </div>
-                    {rewardTiers.length > 1 && (
+                    <div className="flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => void handleDeleteRewardTier(rt.id)}
-                        className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
-                        title="Delete reward tier"
-                        aria-label={`Delete reward tier ${rt.name}`}
+                        onClick={() => handleStartEditRewardTier(rt)}
+                        className="p-1.5 rounded text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                        title="Edit reward tier"
+                        aria-label={`Edit reward tier ${rt.name}`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Pencil className="w-3.5 h-3.5" />
                       </button>
-                    )}
+                      {rewardTiers.length > 1 && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDeleteRewardTier(rt.id)}
+                          className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          title="Delete reward tier"
+                          aria-label={`Delete reward tier ${rt.name}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}

@@ -1162,6 +1162,11 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       delete clean.id;
       let opType = isCreate ? OperationType.CREATE : OperationType.UPDATE;
 
+      let lastExistingData: Record<string, unknown> | undefined;
+      const isFsTimestamp = (v: unknown): boolean =>
+        v instanceof Timestamp ||
+        (typeof v === 'object' && v !== null && typeof (v as { toMillis?: unknown }).toMillis === 'function');
+
       const performWrite = async () => {
         if (isCreate) {
           await setDoc(ref, {
@@ -1180,11 +1185,12 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
             });
           } else {
             const existingData = snap.data();
+            lastExistingData = existingData;
             const patchPayload: Record<string, unknown> = {
               ...clean,
               updatedAt: serverTimestamp(),
             };
-            if (!(existingData?.createdAt instanceof Timestamp)) {
+            if (!isFsTimestamp(existingData?.createdAt)) {
               patchPayload.createdAt = serverTimestamp();
             }
             await updateDoc(ref, patchPayload);
@@ -1192,8 +1198,15 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         }
       };
 
-      const changedKeys = Object.keys(clean).slice(0, 6).join(', ');
-      const targetLabel = `${opType} ${subcollection}/${id}${changedKeys ? ` [${changedKeys}]` : ''}`;
+      const changedKeys = Object.keys(clean).join(', ');
+      const getDiagLabel = (): string => {
+        const base = `${opType} ${subcollection}/${id}${changedKeys ? ` [${changedKeys}]` : ''}`;
+        if (!lastExistingData) return base;
+        const kindStr = typeof lastExistingData.kind === 'string' ? lastExistingData.kind : typeof lastExistingData.kind;
+        const docIdLen = typeof lastExistingData.docId === 'string' ? lastExistingData.docId.length : -1;
+        const hasTs = isFsTimestamp(lastExistingData.createdAt);
+        return `${base} (existing kind=${kindStr}, docIdLen=${docIdLen}, hasCreatedAtTs=${hasTs}, existingKeys=${Object.keys(lastExistingData).length})`;
+      };
 
       try {
         await performWrite();
@@ -1209,15 +1222,17 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
             await performWrite();
             return;
           } catch (retryErr) {
+            const diag = getDiagLabel();
             notify(
-              `Save failed: ${formatWriteError(retryErr, targetLabel)}`,
+              `Save failed: ${formatWriteError(retryErr, diag)}`,
               'error'
             );
-            handleFirestoreError(retryErr, opType, path);
+            handleFirestoreError(retryErr, opType, path, diag);
           }
         }
-        notify(`Save failed: ${formatWriteError(err, targetLabel)}`, 'error');
-        handleFirestoreError(err, opType, path);
+        const diag = getDiagLabel();
+        notify(`Save failed: ${formatWriteError(err, diag)}`, 'error');
+        handleFirestoreError(err, opType, path, diag);
       }
     },
     [notify, ensureRegistryMember]

@@ -536,12 +536,22 @@ export async function upgradeCardRewardSettings(params: {
   upsertDoc: UpsertDocFn;
   card: FinanceRecord;
   bankAccount: FinanceRecord;
+  targetCardTier?: CardTierDef;
   targetRewardTier: RewardTierDef;
   rewardBoostPct?: number;
   feeEmr?: number;
   actorMark: string;
 }): Promise<{ feeChargedEmr: number; receiptTxId?: string }> {
-  const { upsertDoc, card, bankAccount, targetRewardTier, rewardBoostPct, feeEmr = 0, actorMark } = params;
+  const {
+    upsertDoc,
+    card,
+    bankAccount,
+    targetCardTier,
+    targetRewardTier,
+    rewardBoostPct,
+    feeEmr = 0,
+    actorMark,
+  } = params;
   const cleanFee = Math.max(0, Number(feeEmr.toFixed(2)));
   if (cleanFee > 0 && (bankAccount.emeraldBalance ?? 0) < cleanFee) {
     throw new Error(
@@ -552,8 +562,13 @@ export async function upgradeCardRewardSettings(params: {
   const patch: Record<string, unknown> = {
     rewardTierId: targetRewardTier.id.slice(0, 64),
     rewardTierName: targetRewardTier.name.slice(0, 48),
-    rewardTierRank: targetRewardTier.rank,
+    rewardTierRank: Math.max(0, Number(targetRewardTier.rank) || 0),
   };
+  if (targetCardTier) {
+    patch.cardTierId = targetCardTier.id.slice(0, 64);
+    patch.cardTierName = targetCardTier.name.slice(0, 48);
+    patch.cardTierRank = Math.max(0, Number(targetCardTier.rank) || 0);
+  }
   if (typeof rewardBoostPct === 'number' && Number.isFinite(rewardBoostPct)) {
     patch.rewardBoostPct = Math.max(0, Math.min(25, Number(rewardBoostPct.toFixed(2))));
   }
@@ -606,12 +621,14 @@ export async function upgradeCardRewardSettings(params: {
       branchCode: (bankAccount.branchCode || 'BR-MC01-MAIN').slice(0, 32),
       alertType: 'CardReward',
       severity: 'info',
-      title: `Rewards Upgraded: ${card.cardNetwork} •••• ${card.cardLast4}`.slice(0, 120),
-      message: `Reward tier set to ${targetRewardTier.name} (R${targetRewardTier.rank})${
+      title: `Card Tier & Rewards Updated: ${card.cardNetwork} •••• ${card.cardLast4}`.slice(0, 120),
+      message: `${
+        targetCardTier ? `Card tier: ${targetCardTier.name} (R${targetCardTier.rank}) · ` : ''
+      }Reward tier: ${targetRewardTier.name} (R${targetRewardTier.rank})${
         typeof patch.rewardBoostPct === 'number' && (patch.rewardBoostPct as number) > 0
           ? ` · +${patch.rewardBoostPct}% boost`
           : ''
-      }${cleanFee > 0 ? ` · Fee ${cleanFee.toLocaleString()} EMR (${receiptTxId})` : ' · Free upgrade'}.`.slice(
+      }${cleanFee > 0 ? ` · Fee ${cleanFee.toLocaleString()} EMR (${receiptTxId})` : ''}.`.slice(
         0,
         320
       ),
