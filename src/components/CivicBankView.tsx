@@ -420,6 +420,8 @@ export function CivicBankView({
   const [editCardTierId, setEditCardTierId] = useState<string>('');
   const [editCardRewardTierId, setEditCardRewardTierId] = useState<string>('');
   const [editCardRewardBoostPct, setEditCardRewardBoostPct] = useState<number>(0);
+  const [editCardType, setEditCardType] = useState<CardType>('Debit');
+  const [editCardNetwork, setEditCardNetwork] = useState<CardNetwork>('Visa');
 
   // Card Rewards & Gamble Wheel focus state
   const rewardsSectionRef = useRef<HTMLDivElement | null>(null);
@@ -2190,14 +2192,35 @@ export function CivicBankView({
       isVisaOrMastercard(card) ? resolveCardRewardTier(card, registry).id : ''
     );
     setEditCardRewardBoostPct(Math.max(0, Math.min(25, Number(card.rewardBoostPct ?? 0))));
+    setEditCardType((card.cardType as CardType) || 'Debit');
+    setEditCardNetwork((card.cardNetwork as CardNetwork) || 'Visa');
   };
 
   const handleSaveCardLimits = async (card: FinanceRecord) => {
     if (!canEditLimits) return;
-    const isCredit = card.cardType === 'Credit';
-    const qPayEligible = isQuickPayNetworkEligible(card);
-    const isRuPayCredit = isCredit && card.cardNetwork === 'RuPay' && card.upiCreditEnabled !== false;
-    const canEditBankSpendingLimit = isCredit && isBankTeller && isAccountAtActiveBranch;
+    const canEditTypeAndNetwork = isBankTeller && isAccountAtActiveBranch;
+    const prevType: CardType = (card.cardType as CardType) || 'Debit';
+    const prevNetwork: CardNetwork = (card.cardNetwork as CardNetwork) || 'Visa';
+    const nextType: CardType = canEditTypeAndNetwork ? editCardType : prevType;
+    const nextNetwork: CardNetwork = canEditTypeAndNetwork ? editCardNetwork : prevNetwork;
+    const typeOrNetChanged = nextType !== prevType || nextNetwork !== prevNetwork;
+
+    if (
+      prevType === 'Credit' &&
+      nextType === 'Debit' &&
+      ((card.creditUsedEmr ?? 0) > 0 || (card.creditInterestAccruedEmr ?? 0) > 0)
+    ) {
+      notify(
+        'Pay off the remaining credit balance and accrued interest before switching this card from Credit to Debit.',
+        'error'
+      );
+      return;
+    }
+
+    const isCredit = nextType === 'Credit';
+    const qPayEligible = nextNetwork === 'Visa' || nextNetwork === 'Mastercard';
+    const isRuPayCredit = isCredit && nextNetwork === 'RuPay';
+    const canEditBankSpendingLimit = isCredit && canEditTypeAndNetwork;
 
     const effectiveSpendingLimit = isCredit
       ? canEditBankSpendingLimit
@@ -2239,17 +2262,39 @@ export function CivicBankView({
       quickPayEnabled: clampedQPayEnabled,
       cardExpThresholdPct: clampedExpPct,
     };
+    if (canEditTypeAndNetwork) {
+      patch.cardType = nextType;
+      patch.cardNetwork = nextNetwork;
+      patch.upiCreditEnabled = isRuPayCredit;
+      if (isCredit) {
+        patch.creditLimitEmr = effectiveSpendingLimit;
+        patch.interestRatePct = getCreditCardInterestRatePct({ cardNetwork: nextNetwork });
+        if (prevType !== 'Credit') {
+          patch.creditUsedEmr = 0;
+          patch.creditInterestAccruedEmr = 0;
+        }
+      } else if (prevType === 'Credit') {
+        patch.creditLimitEmr = 0;
+        patch.interestRatePct = 0;
+      }
+      if (!qPayEligible) {
+        patch.quickPayEnabled = false;
+        patch.quickPayLimitEmr = 0;
+      }
+    } else if (canEditBankSpendingLimit) {
+      patch.creditLimitEmr = effectiveSpendingLimit;
+    }
     if (qPayEligible) {
       patch.quickPayLimitEmr = clampedQPayLimit;
-    }
-    if (canEditBankSpendingLimit) {
-      patch.creditLimitEmr = effectiveSpendingLimit;
     }
     if (clampedUpiLimit !== undefined) {
       patch.upiPayLimitEmr = clampedUpiLimit;
     }
-    if (qPayEligible && isBankTeller && isAccountAtActiveBranch && editCardTierId) {
-      const picked = cardTiersList.find((t) => t.id === editCardTierId);
+    if (qPayEligible && isBankTeller && isAccountAtActiveBranch) {
+      const picked =
+        cardTiersList.find((t) => t.id === editCardTierId && t.networks.includes(nextNetwork)) ||
+        cardTiersList.find((t) => t.networks.includes(nextNetwork)) ||
+        cardTiersList[0];
       if (picked) {
         if (
           picked.id !== card.cardTierId &&
@@ -2267,7 +2312,12 @@ export function CivicBankView({
         patch.cardTierName = picked.name;
         patch.cardTierRank = picked.rank;
       }
-      const pickedReward = rewardTiersList.find((r) => r.id === editCardRewardTierId);
+      const pickedReward =
+        rewardTiersList.find((r) => r.id === editCardRewardTierId) ||
+        (picked?.defaultRewardTierId
+          ? rewardTiersList.find((r) => r.id === picked.defaultRewardTierId)
+          : undefined) ||
+        rewardTiersList[0];
       if (pickedReward) {
         patch.rewardTierId = pickedReward.id;
         patch.rewardTierName = pickedReward.name;
@@ -2291,8 +2341,12 @@ export function CivicBankView({
             branchCode: (activeBank.branchCode || 'BR-MC01-MAIN').slice(0, 32),
             alertType: 'LimitChange',
             severity: 'info',
-            title: `Card Limits Updated (${card.cardNetwork} •••• ${card.cardLast4})`.slice(0, 120),
+            title: `${
+              typeOrNetChanged ? 'Card Type & Limits Updated' : 'Card Limits Updated'
+            } (${nextNetwork} ${nextType} •••• ${card.cardLast4})`.slice(0, 120),
             message: `${
+              typeOrNetChanged ? `Changed: ${prevNetwork} ${prevType} → ${nextNetwork} ${nextType} · ` : ''
+            }${
               isCredit ? `Bank Limit: ${effectiveSpendingLimit.toLocaleString()} EMR · ` : ''
             }Tx: ${clampedTx.toLocaleString()} EMR · EXP ≥ ${clampedExpPct}% · PIN ≥ 50% · Withdraw: ${clampedWithdraw.toLocaleString()} EMR${
               qPayEligible
@@ -2310,7 +2364,12 @@ export function CivicBankView({
         );
       }
       setEditingLimitsCardId('');
-      notify(`Saved limits for ${card.cardNetwork} ${card.cardType} •••• ${card.cardLast4}`, 'success');
+      notify(
+        typeOrNetChanged
+          ? `Changed card to ${nextNetwork} ${nextType} •••• ${card.cardLast4} and saved limits`
+          : `Saved limits for ${nextNetwork} ${nextType} •••• ${card.cardLast4}`,
+        'success'
+      );
     });
   };
 
@@ -5282,17 +5341,94 @@ export function CivicBankView({
                               }`}
                             >
                               <p className="text-[11px] font-semibold">
-                                Card Limit Settings ({card.cardNetwork} {card.cardType})
+                                Card Settings ({card.cardNetwork} {card.cardType})
                               </p>
 
+                              {/* Card Type & Network Correction (Bank Teller Only) */}
+                              {isBankTeller && isAccountAtActiveBranch && (
+                                <div className="p-2 rounded border border-amber-400/40 bg-amber-500/10 space-y-1.5">
+                                  <p className="text-[10px] font-semibold opacity-90">
+                                    Fix Card Type / Network (entered wrong when issuing?)
+                                  </p>
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <div>
+                                      <label className="block text-[10px] opacity-80 mb-0.5">
+                                        Card Type
+                                      </label>
+                                      <select
+                                        value={editCardType}
+                                        onChange={(e) => setEditCardType(e.target.value as CardType)}
+                                        className={`w-full px-2 py-1 text-xs border rounded ${
+                                          isCredit && !isFrozen
+                                            ? 'bg-slate-900 text-white border-slate-600'
+                                            : 'bg-white text-slate-900 border-slate-300'
+                                        }`}
+                                      >
+                                        <option value="Debit">Debit Card</option>
+                                        <option value="Credit">Credit Card (Pay Later)</option>
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <label className="block text-[10px] opacity-80 mb-0.5">
+                                        Card Network
+                                      </label>
+                                      <select
+                                        value={editCardNetwork}
+                                        onChange={(e) => {
+                                          const nextNet = e.target.value as CardNetwork;
+                                          setEditCardNetwork(nextNet);
+                                          if (nextNet === 'Visa' || nextNet === 'Mastercard') {
+                                            const compat = cardTiersList.find((t) =>
+                                              t.networks.includes(nextNet)
+                                            );
+                                            if (
+                                              compat &&
+                                              !cardTiersList.some(
+                                                (t) =>
+                                                  t.id === editCardTierId &&
+                                                  t.networks.includes(nextNet)
+                                              )
+                                            ) {
+                                              setEditCardTierId(compat.id);
+                                              if (compat.defaultRewardTierId) {
+                                                setEditCardRewardTierId(compat.defaultRewardTierId);
+                                              }
+                                            }
+                                          }
+                                        }}
+                                        className={`w-full px-2 py-1 text-xs border rounded ${
+                                          isCredit && !isFrozen
+                                            ? 'bg-slate-900 text-white border-slate-600'
+                                            : 'bg-white text-slate-900 border-slate-300'
+                                        }`}
+                                      >
+                                        {CARD_NETWORKS.map((net) => (
+                                          <option key={net} value={net}>
+                                            {net}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  </div>
+                                  {card.cardType === 'Credit' &&
+                                    editCardType === 'Debit' &&
+                                    ((card.creditUsedEmr ?? 0) > 0 ||
+                                      (card.creditInterestAccruedEmr ?? 0) > 0) && (
+                                      <p className="text-[10px] text-rose-500 font-medium">
+                                        Pay off balance ({(card.creditUsedEmr ?? 0).toLocaleString()} EMR) &amp; interest before switching to Debit.
+                                      </p>
+                                    )}
+                                </div>
+                              )}
+
                               {/* Credit Bank Spending Limit (Bank Teller Only) */}
-                              {isCredit && (
+                              {(isCredit || (isBankTeller && isAccountAtActiveBranch && editCardType === 'Credit')) && (
                                 <div>
                                   <label className="block text-[10px] opacity-80 mb-0.5">
                                     Bank Spending Limit (Credit Only · Max{' '}
                                     {MAX_CREDIT_SPENDING_LIMIT_EMR.toLocaleString()} EMR)
                                   </label>
-                                  {canEditBankSpendingLimit ? (
+                                  {isBankTeller && isAccountAtActiveBranch ? (
                                     <input
                                       type="number"
                                       min={MIN_CREDIT_SPENDING_LIMIT_EMR}
@@ -5301,7 +5437,11 @@ export function CivicBankView({
                                       onChange={(e) =>
                                         setEditCardSpendingLimit(Number(e.target.value))
                                       }
-                                      className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-slate-900 text-white border border-slate-600 rounded"
+                                      className={`w-full px-2 py-1 text-xs font-mono tabular-nums border rounded ${
+                                        isCredit && !isFrozen
+                                          ? 'bg-slate-900 text-white border-slate-600'
+                                          : 'bg-white text-slate-900 border-slate-300'
+                                      }`}
                                     />
                                   ) : (
                                     <p className="text-[11px] font-mono opacity-80">
@@ -5423,7 +5563,7 @@ export function CivicBankView({
                                   </p>
                                 )}
 
-                                {lim.qPayEligible && isBankTeller && isAccountAtActiveBranch && (
+                                {(editCardNetwork === 'Visa' || editCardNetwork === 'Mastercard') && isBankTeller && isAccountAtActiveBranch && (
                                   <div className="pt-2 border-t border-slate-500/20 grid grid-cols-1 sm:grid-cols-2 gap-2">
                                     <div>
                                       <label className="block text-[10px] opacity-80 mb-0.5">
@@ -5446,7 +5586,7 @@ export function CivicBankView({
                                         }`}
                                       >
                                         {cardTiersList
-                                          .filter((t) => !card.cardNetwork || t.networks.includes(card.cardNetwork as 'Visa' | 'Mastercard'))
+                                          .filter((t) => t.networks.includes(editCardNetwork))
                                           .map((t) => (
                                             <option key={t.id} value={t.id}>
                                               [{getRarityMeta(t.rarity).shortLabel}] {t.name} (R{t.rank})

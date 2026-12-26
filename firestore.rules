@@ -936,7 +936,7 @@ service cloud.firestore {
           (data.kind == 'card'
             && isValidCardFields(data)
             && diffKeys.hasOnly([
-              'citizenDocId', 'branchCode', 'cardPinHash', 'cardPinSet',
+              'citizenDocId', 'branchCode', 'cardType', 'cardNetwork', 'cardPinHash', 'cardPinSet',
               'cardExpThresholdPct', 'cardWithdrawalLimitEmr', 'transactionLimitEmr',
               'quickPayEnabled', 'quickPayLimitEmr', 'upiPayLimitEmr',
               'creditLimitEmr', 'creditUsedEmr', 'interestRatePct',
