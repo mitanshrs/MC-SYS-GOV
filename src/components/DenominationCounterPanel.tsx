@@ -7,7 +7,7 @@ import {
   formatMat,
 } from '../lib/currency';
 
-type DenomRowKey = 'emr' | 'net' | 'dia' | 'gol' | 'ion';
+type DenomRowKey = 'emr' | 'net' | 'dia' | 'gol' | 'ion' | 'gug' | 'iug';
 
 interface DenomRowMeta {
   key: DenomRowKey;
@@ -70,12 +70,34 @@ const DENOM_ROWS: DenomRowMeta[] = [
     key: 'ion',
     label: 'Iron (ION)',
     unitSuffix: 'ION',
-    sublabel: '1 ION each',
+    sublabel: '1 ION = 2 GUG = 10 IUG',
     singleField: 'ionSingle',
     stackField: 'ionStack',
     blockField: 'ionBlock',
     blockStackField: 'ionBlockStack',
     accentClass: 'text-slate-700',
+  },
+  {
+    key: 'gug',
+    label: 'Gug (GUG)',
+    unitSuffix: 'GUG',
+    sublabel: '0.5 ION (5 IUG) each',
+    singleField: 'gugSingle',
+    stackField: 'gugStack',
+    blockField: 'gugBlock',
+    blockStackField: 'gugBlockStack',
+    accentClass: 'text-indigo-700',
+  },
+  {
+    key: 'iug',
+    label: 'Iug (IUG)',
+    unitSuffix: 'IUG',
+    sublabel: '0.1 ION (100 pts) each',
+    singleField: 'iugSingle',
+    stackField: 'iugStack',
+    blockField: 'iugBlock',
+    blockStackField: 'iugBlockStack',
+    accentClass: 'text-violet-700',
   },
 ];
 
@@ -134,7 +156,9 @@ export function DenominationCounterPanel({
     if (key === 'net') return `${evaluated.netUnits.toLocaleString()} NET`;
     if (key === 'dia') return `${evaluated.diaUnits.toLocaleString()} DIA`;
     if (key === 'gol') return `${evaluated.golUnits.toLocaleString()} GOL`;
-    return `${evaluated.ionUnits.toLocaleString()} ION`;
+    if (key === 'ion') return `${evaluated.ionUnits.toLocaleString()} ION`;
+    if (key === 'gug') return `${evaluated.gugUnits.toLocaleString()} GUG`;
+    return `${evaluated.iugUnits.toLocaleString()} IUG`;
   };
 
   return (
@@ -143,6 +167,11 @@ export function DenominationCounterPanel({
         <div>
           <p className="text-xs font-semibold text-slate-900">{title}</p>
           {subtitle && <p className="text-[11px] text-slate-500 mt-0.5">{subtitle}</p>}
+          {(mode === 'combined' || mode === 'mat_only') && (
+            <p className="text-[10px] text-slate-500 mt-0.5">
+              ION is the main unit · GUG (0.5 ION) &amp; IUG (0.1 ION) are used for bank ↔ cash conversions and decimal payouts.
+            </p>
+          )}
         </div>
         <button
           type="button"
@@ -219,7 +248,7 @@ export function DenominationCounterPanel({
           )}
           {(mode === 'combined' || mode === 'mat_only') && (
             <span className="font-semibold text-slate-900">
-              Total MAT: {formatMat(evaluated.totalMatIon)} ({evaluated.totalMatIon.toLocaleString()} ION)
+              Total MAT: {evaluated.totalMatIon.toLocaleString()} ION ({formatMat(evaluated.totalMatIon, { includeSubUnits: true, includeAltIug: true })})
             </span>
           )}
         </div>

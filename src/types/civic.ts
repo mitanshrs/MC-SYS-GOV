@@ -95,15 +95,27 @@ export interface CardTierDef {
   networks: ('Visa' | 'Mastercard')[];
 }
 
+export type RewardRecurrenceCadence =
+  | 'daily'
+  | 'weekly'
+  | 'biweekly'
+  | 'monthly'
+  | 'quarterly'
+  | 'yearly';
+
 export interface CardRewardRule {
   id: string;
   title: string;
   enabled: boolean;
   networks: ('Visa' | 'Mastercard')[];
   isFixed?: boolean; // true = Fixed (permanent), false = Limited-Time
+  isRecurring?: boolean; // true = Recurring fixed reward (e.g. 50% off at X every week/month)
+  recurrenceCadence?: RewardRecurrenceCadence;
+  recurrenceLabel?: string; // Optional custom schedule label (e.g. "Wednesday", "1st of Month")
+  recurrenceLimitPerPeriod?: number; // Max redemptions per card per period (default 1; 0 = unlimited)
   startsAt?: string; // Optional ISO start date for limited-time offers
   endsAt?: string; // Optional ISO end/expiry date for limited-time offers
-  rewardMode?: 'cashback' | 'claimable_bonus'; // 'cashback' = auto on spend, 'claimable_bonus' = one-time card perk/EMR claim
+  rewardMode?: 'cashback' | 'claimable_bonus'; // 'cashback' = auto on spend, 'claimable_bonus' = one-time or recurring card perk/EMR claim
   perkLabel?: string; // Optional perk label for claimable bonuses
   merchantDocIds?: string[]; // Multiple specific stores (OR matched with merchantCategories)
   merchantCategories?: string[]; // e.g. ['Food & Tavern', 'Retail'] (OR matched with merchantDocIds)
@@ -117,6 +129,7 @@ export interface CardRewardRule {
   fixedBonusEmr?: number;
   maxCashbackEmr?: number;
   payoutDelayDays?: number; // defaults to 7 days
+  disableGamble?: boolean; // Optional: block Mastercard gamble wheel on transactions receiving this offer
   rewardNote?: string;
 }
 
@@ -131,6 +144,10 @@ export interface CardTierFixedReward {
   perkLabel?: string;
   enabled: boolean;
   isFixed?: boolean;
+  isRecurring?: boolean;
+  recurrenceCadence?: RewardRecurrenceCadence;
+  recurrenceLabel?: string;
+  recurrenceLimitPerPeriod?: number;
   startsAt?: string;
   endsAt?: string;
 }
@@ -731,7 +748,9 @@ export interface BankTransaction {
     | 'CardPaymentTax'
     | 'CashbackPayout'
     | 'TierReward'
-    | 'GambleRefund';
+    | 'GambleRefund'
+    | 'PointsRedeem'
+    | 'PointsEarned';
   amountEmr?: number;
   amountIon?: number;
   counterparty?: string;
@@ -787,6 +806,9 @@ export interface FinanceRecord {
   isDefaultUsernameReceive?: boolean; // Routes MC username UPI payments to this account
   emeraldBalance?: number;
   matVaultIon?: number;
+  rewardPoints?: number; // 1 EMR spent = 1 point; 100 points = 0.1 ION (1 IUG)
+  totalRewardPointsEarned?: number;
+  totalRewardPointsRedeemed?: number;
   usernameWithdrawLimitEmr?: number;
   appCodeWithdrawLimitEmr?: number;
   bigPaymentAlertEmr?: number;

@@ -216,12 +216,25 @@ export function QuickPayCustomerPanel({ citizen }: { citizen: Citizen }) {
       quickPayCodes
         .filter((q) => q.status === 'Active' || q.status === 'Paused')
         .map((q) => q.quickPayCode || '')
+        .filter(Boolean)
     );
-    for (let i = 0; i < 15; i += 1) {
-      const candidate = generateQuickPayCode(digits);
+    const tiers: Array<6 | 7 | 8 | 9 | 10> = ([6, 7, 8, 9, 10] as const).filter(
+      (d) => d >= digits
+    );
+    for (const tier of tiers) {
+      const attempts = tier === digits ? 25 : 40;
+      for (let i = 0; i < attempts; i += 1) {
+        const candidate = generateQuickPayCode(tier);
+        if (!activeSet.has(candidate)) return candidate;
+      }
+    }
+    // Deterministic fallback strictly under quickPayCode maxLength (16 chars)
+    const tsPart = String(Date.now()).slice(-10);
+    for (let i = 0; i < 100; i += 1) {
+      const candidate = `${tsPart}${String(i).padStart(2, '0')}`;
       if (!activeSet.has(candidate)) return candidate;
     }
-    return generateQuickPayCode(digits);
+    return `${String(Date.now()).slice(-12)}${Math.floor(10 + Math.random() * 90)}`;
   };
 
   const runWithAuth = (

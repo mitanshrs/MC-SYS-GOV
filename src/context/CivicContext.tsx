@@ -982,12 +982,23 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     for (const p of plots) ids.push(p.docId);
     for (const mf of mapFeatures) ids.push(mf.docId);
     for (const ps of passes) ids.push(ps.docId);
-    for (const s of staff) ids.push(s.docId);
-    for (const a of approvals) ids.push(a.targetDocId);
+    for (const s of staff) {
+      ids.push(s.docId);
+      for (const sh of s.settlementHistory || []) {
+        if (sh.txId) ids.push(sh.txId);
+      }
+    }
+    for (const a of approvals) {
+      ids.push(a.targetDocId);
+      if (a.paymentTxId) ids.push(a.paymentTxId);
+      if (a.priorityTxId) ids.push(a.priorityTxId);
+    }
     for (const f of finance) {
       ids.push(f.docId);
       if (f.depositTxId) ids.push(f.depositTxId);
       if (f.reversalTxId) ids.push(f.reversalTxId);
+      if (f.refundTxId) ids.push(f.refundTxId);
+      if (f.paidTxId) ids.push(f.paidTxId);
       for (const tx of f.transactions || []) {
         if (tx.txId) ids.push(tx.txId);
       }

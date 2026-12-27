@@ -3,6 +3,7 @@ import {
   Award,
   CheckCircle2,
   Clock,
+  Coins,
   Crown,
   Dices,
   Gift,
@@ -11,6 +12,7 @@ import {
   Percent,
   Plus,
   RefreshCw,
+  Repeat,
   Settings2,
   Sparkles,
   Store,
@@ -26,6 +28,7 @@ import {
   CardTierDef,
   CardTierFixedReward,
   FinanceRecord,
+  RewardRecurrenceCadence,
   RewardTierDef,
   TierRarity,
 } from '../types/civic';
@@ -34,9 +37,11 @@ import {
   DEFAULT_CASHBACK_PAYOUT_DAYS,
   DEFAULT_REWARD_TIERS,
   MERCHANT_REWARD_CATEGORIES,
+  RECURRENCE_CADENCE_OPTIONS,
   calculateMastercardGambleOdds,
   calculateRewardTierUpgradeFeeEmr,
   claimFixedTierRewardForCard,
+  countRecurringRedemptionsInPeriod,
   formatCashbackCountdown,
   formatGambleCooldown,
   getCardTierIssuedCount,
@@ -48,20 +53,30 @@ import {
   getEligibleTierRewardsForCard,
   getMastercardGambleCooldownStatus,
   getRarityMeta,
+  getRecurrenceDisplayLabel,
   getTierBadgeClasses,
+  grantRewardPointsByGov,
   isMastercard,
   isRewardScheduleActive,
   isVisaOrMastercard,
   payoutSingleCashbackRecord,
   processDueCardCashbacks,
   recordMastercardGambleOutcome,
+  redeemRewardPointsToMatVault,
   resolveCardRewardTier,
   resolveCardTier,
   rollMastercardGamble,
   upgradeCardRewardSettings,
 } from '../lib/cardRewards';
+import {
+  POINTS_PER_IUG,
+  formatDecimalIonBreakdown,
+  formatMat,
+  getRewardPointsPreview,
+  roundRewardPoints,
+} from '../lib/currency';
 
-export type RewardsPanelTab = 'cashback' | 'tiers' | 'gamble' | 'manage';
+export type RewardsPanelTab = 'cashback' | 'points' | 'tiers' | 'gamble' | 'manage';
 
 interface CardRewardsAndGamblePanelProps {
   activeBank: FinanceRecord;
@@ -143,6 +158,11 @@ export function CardRewardsAndGamblePanel({
   const [tab, setTab] = useState<RewardsPanelTab>('cashback');
   const [busy, setBusy] = useState(false);
 
+  // Reward Points Redemption & Gov Grant state
+  const [pointsToRedeemInput, setPointsToRedeemInput] = useState<string>('100');
+  const [grantPointsInput, setGrantPointsInput] = useState<string>('11700');
+  const [grantPointsNote, setGrantPointsNote] = useState<string>('');
+
   // Live clock tick for gamble cooldown countdown
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   useEffect(() => {
@@ -154,7 +174,7 @@ export function CardRewardsAndGamblePanel({
   // Never allow citizens to stay on 'manage' tab
   useEffect(() => {
     if (!canManageRewards && tab === 'manage') {
-      setTab('cashback');
+      setTab('points');
     }
   }, [canManageRewards, tab]);
 
@@ -178,6 +198,74 @@ export function CardRewardsAndGamblePanel({
     () => activeBankCards.filter((c) => isMastercard(c)),
     [activeBankCards]
   );
+
+  // Default to Points tab if user has no Visa/Mastercard and isn't Gov
+  useEffect(() => {
+    if (vmCards.length === 0 && !canManageRewards && !focusTab && tab === 'cashback') {
+      setTab('points');
+    }
+  }, [vmCards.length, canManageRewards, focusTab, tab]);
+
+  const bankPointsBalance = roundRewardPoints(activeBank.rewardPoints ?? 0);
+  const bankPointsEarned = roundRewardPoints(activeBank.totalRewardPointsEarned ?? 0);
+  const bankPointsRedeemed = roundRewardPoints(activeBank.totalRewardPointsRedeemed ?? 0);
+  const bankPointsPreview = useMemo(
+    () => getRewardPointsPreview(bankPointsBalance),
+    [bankPointsBalance]
+  );
+  const redeemInputPreview = useMemo(
+    () => getRewardPointsPreview(Number(pointsToRedeemInput) || 0),
+    [pointsToRedeemInput]
+  );
+
+  const handleRedeemPoints = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    const requested = Number(pointsToRedeemInput) || 0;
+    setBusy(true);
+    try {
+      const res = await redeemRewardPointsToMatVault({
+        upsertDoc,
+        bankAccount: activeBank,
+        pointsRequested: requested,
+        actorMark,
+      });
+      notify(
+        `Redeemed ${res.pointsRedeemed.toLocaleString()} pts → +${res.breakdownLabel} in MAT Vault (Ref ${res.receiptTxId})`,
+        'success'
+      );
+      setPointsToRedeemInput('100');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to redeem reward points.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGrantPoints = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy || (!canManageRewards && !isGovTeller)) return;
+    const pts = Number(grantPointsInput) || 0;
+    setBusy(true);
+    try {
+      const res = await grantRewardPointsByGov({
+        upsertDoc,
+        bankAccount: activeBank,
+        pointsToAdd: pts,
+        note: grantPointsNote,
+        actorMark,
+      });
+      notify(
+        `Granted +${res.pointsAdded.toLocaleString()} pts to ${activeBank.docId} (New balance: ${res.nextPoints.toLocaleString()} pts)`,
+        'success'
+      );
+      setGrantPointsNote('');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to grant reward points.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const bankCashbacks = useMemo(() => {
     return cardCashbacks
@@ -306,6 +394,11 @@ export function CardRewardsAndGamblePanel({
     'Mastercard',
   ]);
   const [newRuleIsFixed, setNewRuleIsFixed] = useState<boolean>(true);
+  const [newRuleIsRecurring, setNewRuleIsRecurring] = useState<boolean>(false);
+  const [newRuleRecurrenceCadence, setNewRuleRecurrenceCadence] =
+    useState<RewardRecurrenceCadence>('weekly');
+  const [newRuleRecurrenceLabel, setNewRuleRecurrenceLabel] = useState<string>('');
+  const [newRuleRecurrenceLimit, setNewRuleRecurrenceLimit] = useState<number>(1);
   const [newRuleStartsAt, setNewRuleStartsAt] = useState<string>('');
   const [newRuleEndsAt, setNewRuleEndsAt] = useState<string>('');
   const [newRuleMode, setNewRuleMode] = useState<'cashback' | 'claimable_bonus'>('cashback');
@@ -325,6 +418,7 @@ export function CardRewardsAndGamblePanel({
   const [newRuleDelayDays, setNewRuleDelayDays] = useState<number>(
     DEFAULT_CASHBACK_PAYOUT_DAYS
   );
+  const [newRuleDisableGamble, setNewRuleDisableGamble] = useState<boolean>(false);
 
   // Per-card Upgrade Rewards / Change Card Tier UI State
   const [upgradingCardId, setUpgradingCardId] = useState<string | null>(null);
@@ -556,11 +650,33 @@ export function CardRewardsAndGamblePanel({
     }
   };
 
-  const applyRewardPreset = (preset: 'first_100_5pct' | 'food_5pct_14d') => {
+  const applyRewardPreset = (
+    preset: 'first_100_5pct' | 'food_5pct_14d' | 'recurring_50_weekly'
+  ) => {
+    if (preset === 'recurring_50_weekly') {
+      setNewRuleTitle('50% Off Every Week');
+      setNewRuleMode('cashback');
+      setNewRuleIsFixed(true);
+      setNewRuleIsRecurring(true);
+      setNewRuleRecurrenceCadence('weekly');
+      setNewRuleRecurrenceLabel('');
+      setNewRuleRecurrenceLimit(1);
+      setNewRuleStartsAt('');
+      setNewRuleEndsAt('');
+      setNewRuleMinSpend(0);
+      setNewRuleCashbackPct(50);
+      setNewRuleFixedBonus(0);
+      setNewRuleFirstPaymentOnly(false);
+      setNewRuleMerchantDocIds([]);
+      setNewRuleMerchantCategories([]);
+      setNewRuleDelayDays(0);
+      return;
+    }
     if (preset === 'first_100_5pct') {
       setNewRuleTitle('First 100+ EMR Payment · 5% Back');
       setNewRuleMode('cashback');
       setNewRuleIsFixed(true);
+      setNewRuleIsRecurring(false);
       setNewRuleStartsAt('');
       setNewRuleEndsAt('');
       setNewRuleMinSpend(100);
@@ -577,6 +693,7 @@ export function CardRewardsAndGamblePanel({
     setNewRuleTitle('Food & Tavern 5% Back');
     setNewRuleMode('cashback');
     setNewRuleIsFixed(false);
+    setNewRuleIsRecurring(false);
     setNewRuleStartsAt('');
     setNewRuleEndsAt(endIso);
     setNewRuleMinSpend(0);
@@ -601,7 +718,7 @@ export function CardRewardsAndGamblePanel({
         return;
       }
     }
-    if (!newRuleIsFixed && newRuleEndsAt) {
+    if (!newRuleIsFixed && !newRuleIsRecurring && newRuleEndsAt) {
       const endMs = Date.parse(newRuleEndsAt);
       if (!Number.isFinite(endMs)) {
         notify('Pick a valid end date for a limited-time reward.', 'error');
@@ -618,16 +735,27 @@ export function CardRewardsAndGamblePanel({
       const selectedRTier = newRuleRewardTierId
         ? rewardTiers.find((rt) => rt.id === newRuleRewardTierId)
         : undefined;
+      const effectiveIsFixed = newRuleIsRecurring ? true : newRuleIsFixed;
       const rule: CardRewardRule = {
         id: `rule_${Date.now().toString(36)}`,
         title: newRuleTitle.trim().slice(0, 80),
         enabled: true,
         networks: newRuleNets,
-        isFixed: newRuleIsFixed,
-        ...(!newRuleIsFixed && newRuleStartsAt
+        isFixed: effectiveIsFixed,
+        ...(newRuleIsRecurring
+          ? {
+              isRecurring: true,
+              recurrenceCadence: newRuleRecurrenceCadence,
+              ...(newRuleRecurrenceLabel.trim()
+                ? { recurrenceLabel: newRuleRecurrenceLabel.trim().slice(0, 40) }
+                : {}),
+              recurrenceLimitPerPeriod: Math.max(0, Math.floor(Number(newRuleRecurrenceLimit) || 0)),
+            }
+          : {}),
+        ...(!effectiveIsFixed && newRuleStartsAt
           ? { startsAt: new Date(newRuleStartsAt).toISOString() }
           : {}),
-        ...(!newRuleIsFixed && newRuleEndsAt
+        ...(!effectiveIsFixed && newRuleEndsAt
           ? { endsAt: new Date(newRuleEndsAt).toISOString() }
           : {}),
         rewardMode: newRuleMode,
@@ -643,7 +771,7 @@ export function CardRewardsAndGamblePanel({
         ...(newRuleMode === 'cashback' && Number(newRuleMinSpend) > 0
           ? { minSpendEmr: Number(newRuleMinSpend) }
           : {}),
-        ...(newRuleMode === 'cashback' && newRuleFirstPaymentOnly
+        ...(newRuleMode === 'cashback' && !newRuleIsRecurring && newRuleFirstPaymentOnly
           ? { firstPaymentOnly: true, firstPaymentScope: newRuleFirstPaymentScope }
           : {}),
         ...(Number(newRuleMinTierRank) > 0 ? { minTierRank: Math.round(Number(newRuleMinTierRank)) } : {}),
@@ -661,15 +789,23 @@ export function CardRewardsAndGamblePanel({
           newRuleMode === 'cashback'
             ? Math.min(30, Math.max(0, Math.round(Number(newRuleDelayDays) ?? 7)))
             : 0,
+        ...(newRuleMode === 'cashback' && newRuleDisableGamble
+          ? { disableGamble: true }
+          : {}),
       };
       await updateRegistrySettings({ cardRewardRules: [rule, ...rewardRules] });
       setNewRuleTitle('');
       setNewRulePerkLabel('');
       setNewRuleMerchantDocIds([]);
       setNewRuleMerchantCategories([]);
+      setNewRuleRecurrenceLabel('');
+      setNewRuleRecurrenceLimit(1);
       setNewRuleFirstPaymentOnly(false);
+      setNewRuleDisableGamble(false);
       notify(
-        `Added ${newRuleIsFixed ? 'fixed' : 'limited-time'} reward "${rule.title}"`,
+        newRuleIsRecurring
+          ? `Added recurring fixed reward "${rule.title}" (${getRecurrenceDisplayLabel(rule)})`
+          : `Added ${effectiveIsFixed ? 'fixed' : 'limited-time'} reward "${rule.title}"`,
         'success'
       );
     } catch (err) {
@@ -692,6 +828,21 @@ export function CardRewardsAndGamblePanel({
       await updateRegistrySettings({ cardRewardRules: next });
     } catch (err) {
       notify(err instanceof Error ? `Could not update reward: ${err.message}` : 'Could not update reward.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleRuleDisableGamble = async (ruleId: string) => {
+    if (!canManageRewards) return;
+    setBusy(true);
+    try {
+      const next = rewardRules.map((r) =>
+        r.id === ruleId ? { ...r, disableGamble: !r.disableGamble } : r
+      );
+      await updateRegistrySettings({ cardRewardRules: next });
+    } catch (err) {
+      notify(err instanceof Error ? `Could not update offer: ${err.message}` : 'Could not update offer.', 'error');
     } finally {
       setBusy(false);
     }
@@ -913,14 +1064,20 @@ export function CardRewardsAndGamblePanel({
   const gambleTxs = useMemo(
     () =>
       activeMcCard
-        ? getEligibleGambleTransactionsForCard(activeMcCard, activeBank, cardGambles)
+        ? getEligibleGambleTransactionsForCard(
+            activeMcCard,
+            activeBank,
+            cardGambles,
+            cardCashbacks,
+            rewardRules
+          )
         : [],
-    [activeMcCard, activeBank, cardGambles]
+    [activeMcCard, activeBank, cardGambles, cardCashbacks, rewardRules]
   );
 
   const [selectedTxId, setSelectedTxId] = useState<string>('');
   useEffect(() => {
-    const available = gambleTxs.filter((t) => !t.alreadyGambled);
+    const available = gambleTxs.filter((t) => !t.alreadyGambled && !t.gambleBlockedByOffer);
     if (available.length > 0 && !available.some((t) => t.id === selectedTxId)) {
       setSelectedTxId(available[0].id);
     } else if (available.length === 0) {
@@ -962,6 +1119,7 @@ export function CardRewardsAndGamblePanel({
     activeMcCard &&
       selectedTx &&
       !selectedTx.alreadyGambled &&
+      !selectedTx.gambleBlockedByOffer &&
       cooldownStatus?.canGambleNow &&
       !isSpinning
   );
@@ -970,6 +1128,13 @@ export function CardRewardsAndGamblePanel({
     if (!activeMcCard || !selectedTx || isSpinning) return;
     if (selectedTx.alreadyGambled) {
       notify('This transaction has already been gambled and cannot be retried.', 'error');
+      return;
+    }
+    if (selectedTx.gambleBlockedByOffer) {
+      notify(
+        `Gambling is disabled for this transaction because offer "${selectedTx.gambleBlockedOfferTitle || 'Discount/Offer'}" was applied.`,
+        'error'
+      );
       return;
     }
     const freshCooldown = getMastercardGambleCooldownStatus(activeMcCard, cardGambles, Date.now());
@@ -1001,6 +1166,8 @@ export function CardRewardsAndGamblePanel({
             roll,
             actorMark,
             existingGambles: cardGambles,
+            existingCashbacks: cardCashbacks,
+            rewardRules,
           });
           setNowMs(Date.now());
           setLastSpinResult({
@@ -1046,10 +1213,6 @@ export function CardRewardsAndGamblePanel({
     };
   }, [cardTiers]);
 
-  if (vmCards.length === 0 && !canManageRewards) {
-    return null;
-  }
-
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1057,15 +1220,27 @@ export function CardRewardsAndGamblePanel({
           <Sparkles className="w-4 h-4 text-amber-600" />
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Visa &amp; Mastercard Rewards, Tiers &amp; Gamble Wheel
+              Rewards Points, Cashback, Tiers &amp; Gamble Wheel
             </h3>
             <p className="text-[11px] text-slate-500">
-              Cashback auto-pays within 7 days · Card Tiers &amp; Offer Reward Tiers · Mastercard Gamble Wheel (Debit 24h / Credit 12h, no retries).
+              1 EMR = 1 pt · 100 pts = 0.1 ION (1 IUG) · 1 ION = 2 GUG = 10 IUG · Cashback auto-pays in 7 days.
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-lg">
+          <button
+            type="button"
+            onClick={() => setTab('points')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer transition ${
+              tab === 'points'
+                ? 'bg-violet-700 text-white shadow-sm'
+                : 'text-violet-800 hover:bg-violet-50'
+            }`}
+          >
+            <Coins className="w-3.5 h-3.5" />
+            <span>Points ({bankPointsBalance.toLocaleString()})</span>
+          </button>
           <button
             type="button"
             onClick={() => setTab('cashback')}
@@ -1189,6 +1364,8 @@ export function CardRewardsAndGamblePanel({
                         className={`border rounded-lg p-2.5 text-xs space-y-1 ${
                           sched.status === 'live'
                             ? 'border-amber-200 bg-amber-50/40'
+                            : sched.status === 'recurring'
+                            ? 'border-violet-200 bg-violet-50/40'
                             : 'border-emerald-200 bg-emerald-50/30'
                         }`}
                       >
@@ -1202,15 +1379,29 @@ export function CardRewardsAndGamblePanel({
                         </div>
                         <div className="flex flex-wrap items-center gap-1 pt-0.5">
                           <span
-                            className={`px-1.5 py-0.5 text-[9px] font-mono font-bold uppercase rounded border ${
+                            className={`px-1.5 py-0.5 text-[9px] font-mono font-bold uppercase rounded border inline-flex items-center gap-1 ${
                               sched.status === 'live'
                                 ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                : sched.status === 'recurring'
+                                ? 'bg-violet-100 text-violet-900 border-violet-300'
                                 : 'bg-slate-100 text-slate-700 border-slate-300'
                             }`}
                           >
-                            {sched.status === 'live' ? `Limited · ${sched.label}` : 'Fixed'}
+                            {sched.status === 'recurring' && <Repeat className="w-2.5 h-2.5" />}
+                            {sched.status === 'live'
+                              ? `Limited · ${sched.label}`
+                              : sched.status === 'recurring'
+                              ? `Fixed · ${sched.label}`
+                              : 'Fixed'}
                           </span>
-                          {rule.firstPaymentOnly && (
+                          {rule.isRecurring && (
+                            <span className="px-1.5 py-0.5 text-[9px] font-mono font-semibold rounded bg-white text-violet-800 border border-violet-200">
+                              {(rule.recurrenceLimitPerPeriod ?? 1) > 0
+                                ? `${rule.recurrenceLimitPerPeriod ?? 1}× / period`
+                                : 'Unlimited / period'}
+                            </span>
+                          )}
+                          {rule.firstPaymentOnly && !rule.isRecurring && (
                             <span className="px-1.5 py-0.5 text-[9px] font-mono font-bold uppercase rounded bg-indigo-100 text-indigo-800 border border-indigo-300">
                               {rule.firstPaymentScope === 'first_ever_tx'
                                 ? '1st Ever Payment'
@@ -1331,6 +1522,241 @@ export function CardRewardsAndGamblePanel({
               </table>
             </div>
           )}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB: REWARDS POINTS (1 EMR = 1 pt · 100 pts = 0.1 ION = 1 IUG)    */}
+      {/* ================================================================= */}
+      {tab === 'points' && (
+        <div className="space-y-4">
+          {/* KPI Summary Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="bg-violet-50/80 border border-violet-200 rounded-lg p-3">
+              <p className="text-[11px] font-medium text-violet-800">Available Reward Points</p>
+              <p className="text-xl font-mono font-bold text-violet-950 tabular-nums mt-0.5">
+                {bankPointsBalance.toLocaleString()} pts
+              </p>
+              <p className="text-[10px] text-violet-700">
+                Account {activeBank.docId} · 1 EMR spent = 1 pt
+              </p>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+              <p className="text-[11px] font-medium text-slate-600">Redeemable MAT Value</p>
+              <p className="text-lg font-mono font-bold text-slate-900 tabular-nums mt-0.5">
+                {bankPointsPreview.ionTotal.toFixed(1)} ION
+              </p>
+              <p className="text-[10px] font-mono text-slate-600 mt-0.5">
+                {bankPointsPreview.ionTotal > 0
+                  ? formatDecimalIonBreakdown(bankPointsPreview.ionTotal)
+                  : `Earn ${POINTS_PER_IUG - Math.floor(bankPointsBalance)} more pts for 0.1 ION (1 IUG)`}
+              </p>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+              <p className="text-[11px] font-medium text-slate-600">Lifetime Points</p>
+              <p className="text-sm font-mono font-bold text-emerald-800 tabular-nums mt-1">
+                +{bankPointsEarned.toLocaleString()} earned
+              </p>
+              <p className="text-[10px] font-mono text-slate-500 tabular-nums">
+                -{bankPointsRedeemed.toLocaleString()} redeemed
+              </p>
+            </div>
+          </div>
+
+          {/* Conversion Reference Strip */}
+          <div className="bg-slate-900 text-slate-100 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+            <span>1 EMR = 1 pt</span>
+            <span className="text-slate-400">·</span>
+            <span>100 pts = 0.1 ION (1 IUG)</span>
+            <span className="text-slate-400">·</span>
+            <span>500 pts = 0.5 ION (1 GUG)</span>
+            <span className="text-slate-400">·</span>
+            <span>1,000 pts = 1 ION</span>
+            <span className="text-slate-400">·</span>
+            <span className="text-violet-300">1 ION = 2 GUG = 10 IUG</span>
+          </div>
+
+          {/* Redeem Points -> MAT Vault Form */}
+          <form
+            onSubmit={(e) => void handleRedeemPoints(e)}
+            className="bg-violet-50/40 border border-violet-200 rounded-lg p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-semibold text-violet-950">
+                  Redeem Points → MAT Currency Vault
+                </h4>
+                <p className="text-[11px] text-slate-600">
+                  Credits decimal ION directly to your MAT Vault using GUG (0.5 ION) and IUG (0.1 ION). Leftover points below 100 stay in your balance.
+                </p>
+              </div>
+              <span className="text-[10px] font-mono font-semibold text-violet-800 bg-white border border-violet-200 rounded px-2 py-0.5">
+                Vault: {(activeBank.matVaultIon ?? 0).toLocaleString()} ION
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-2.5">
+              <div className="flex-1 min-w-[180px]">
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Points to Redeem (in multiples of 100 pts)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={100}
+                  value={pointsToRedeemInput}
+                  onChange={(e) => setPointsToRedeemInput(e.target.value)}
+                  placeholder="e.g. 11700"
+                  className="w-full px-3 py-2 text-sm font-mono font-bold text-slate-900 bg-white border border-violet-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-violet-600/20 focus:border-violet-600 tabular-nums"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={
+                  busy ||
+                  redeemInputPreview.redeemablePoints < POINTS_PER_IUG ||
+                  redeemInputPreview.redeemablePoints > bankPointsBalance
+                }
+                className="px-4 py-2 text-xs font-semibold text-white bg-violet-700 hover:bg-violet-800 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap transition"
+              >
+                {busy
+                  ? 'Redeeming...'
+                  : `Redeem ${redeemInputPreview.redeemablePoints.toLocaleString()} pts → +${redeemInputPreview.ionTotal.toFixed(1)} ION`}
+              </button>
+            </div>
+
+            {/* Quick Presets */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { label: '100 pts (1 IUG)', val: 100 },
+                { label: '500 pts (1 GUG)', val: 500 },
+                { label: '1,000 pts (1 ION)', val: 1000 },
+                { label: '11,700 pts (11.7 ION)', val: 11700 },
+              ].map((p) => (
+                <button
+                  key={p.val}
+                  type="button"
+                  onClick={() => setPointsToRedeemInput(String(p.val))}
+                  className="px-2 py-1 text-[10px] font-mono font-medium bg-white text-violet-900 border border-violet-200 hover:bg-violet-100 rounded cursor-pointer"
+                >
+                  {p.label}
+                </button>
+              ))}
+              {bankPointsPreview.redeemablePoints >= POINTS_PER_IUG && (
+                <button
+                  type="button"
+                  onClick={() => setPointsToRedeemInput(String(bankPointsPreview.redeemablePoints))}
+                  className="px-2 py-1 text-[10px] font-mono font-semibold bg-violet-700 text-white hover:bg-violet-800 rounded cursor-pointer"
+                >
+                  Max ({bankPointsPreview.redeemablePoints.toLocaleString()} pts)
+                </button>
+              )}
+            </div>
+
+            {/* Live Decimal MAT Breakdown Preview */}
+            <div className="bg-white border border-violet-200 rounded-md p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  Conversion Preview
+                </p>
+                <p className="font-mono font-bold text-slate-900 mt-0.5">
+                  {redeemInputPreview.redeemablePoints.toLocaleString()} pts ={' '}
+                  {redeemInputPreview.decimalLabel}
+                </p>
+                {redeemInputPreview.ionTotal > 0 && (
+                  <p className="text-[11px] font-mono text-indigo-700">
+                    Bank/Cash Sub-Units: {formatMat(redeemInputPreview.ionTotal, { includeSubUnits: true, includeAltIug: true })}
+                  </p>
+                )}
+              </div>
+              {redeemInputPreview.leftoverPoints > 0 && (
+                <span className="text-[10px] font-mono text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-0.5">
+                  +{redeemInputPreview.leftoverPoints.toLocaleString()} pts kept in balance
+                </span>
+              )}
+            </div>
+          </form>
+
+          {/* Gov / Bank Teller Manual Grant Tool */}
+          {(canManageRewards || isGovTeller) && (
+            <form
+              onSubmit={(e) => void handleGrantPoints(e)}
+              className="bg-indigo-50/60 border border-indigo-200 rounded-lg p-3.5 space-y-2.5"
+            >
+              <p className="text-xs font-semibold text-indigo-950">
+                Gov / Bank Teller — Grant Bonus Reward Points to {activeBank.docId}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={grantPointsInput}
+                  onChange={(e) => setGrantPointsInput(e.target.value)}
+                  placeholder="Points (e.g. 11700)"
+                  className="px-2.5 py-1.5 text-xs font-mono bg-white border border-indigo-300 rounded-md tabular-nums"
+                />
+                <input
+                  type="text"
+                  value={grantPointsNote}
+                  onChange={(e) => setGrantPointsNote(e.target.value)}
+                  placeholder="Optional reason / note"
+                  className="px-2.5 py-1.5 text-xs bg-white border border-indigo-300 rounded-md"
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 rounded-md cursor-pointer"
+                >
+                  + Grant Points
+                </button>
+              </div>
+              <p className="text-[10px] font-mono text-indigo-800">
+                Preview: {(Number(grantPointsInput) || 0).toLocaleString()} pts ≈{' '}
+                {getRewardPointsPreview(Number(grantPointsInput) || 0).decimalLabel}
+              </p>
+            </form>
+          )}
+
+          {/* Points Ledger History */}
+          {(() => {
+            const pointTxs = (activeBank.transactions || []).filter(
+              (t) => t.type === 'PointsRedeem' || t.type === 'PointsEarned'
+            );
+            if (pointTxs.length === 0) return null;
+            return (
+              <div className="border border-slate-200 rounded-lg overflow-hidden">
+                <div className="bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-700 border-b border-slate-200">
+                  Recent Points Redemptions &amp; Grants
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {pointTxs.slice(0, 12).map((tx) => (
+                    <div
+                      key={tx.id}
+                      className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                    >
+                      <div>
+                        <p className="font-medium text-slate-900">{tx.note}</p>
+                        <p className="text-[10px] font-mono text-slate-500">
+                          {tx.txId ? `${tx.txId} · ` : ''}
+                          {new Date(tx.timestamp).toLocaleString()}
+                        </p>
+                      </div>
+                      <span
+                        className={`font-mono font-semibold ${
+                          tx.type === 'PointsRedeem' ? 'text-violet-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {tx.type === 'PointsRedeem' && typeof tx.amountIon === 'number'
+                          ? `+${tx.amountIon.toFixed(1)} ION`
+                          : 'GRANT'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -1529,13 +1955,22 @@ export function CardRewardsAndGamblePanel({
                                   </p>
                                   <p className="text-[10px] text-slate-500 flex flex-wrap items-center gap-1">
                                     <span
-                                      className={`px-1 py-0.2 rounded font-mono text-[9px] font-bold ${
+                                      className={`px-1 py-0.2 rounded font-mono text-[9px] font-bold inline-flex items-center gap-0.5 ${
                                         sched.status === 'live'
                                           ? 'bg-amber-100 text-amber-800'
+                                          : sched.status === 'recurring'
+                                          ? 'bg-violet-100 text-violet-900'
                                           : 'bg-slate-100 text-slate-600'
                                       }`}
                                     >
-                                      {sched.status === 'live' ? sched.label : 'FIXED'}
+                                      {sched.status === 'recurring' && (
+                                        <Repeat className="w-2.5 h-2.5" />
+                                      )}
+                                      {sched.status === 'live'
+                                        ? sched.label
+                                        : sched.status === 'recurring'
+                                        ? `FIXED · ${sched.label.toUpperCase()}`
+                                        : 'FIXED'}
                                     </span>
                                     <span>Card ≥ R{r.minTierRank}</span>
                                     {r.bonusEmr ? <span>· +{r.bonusEmr.toLocaleString()} EMR</span> : null}
@@ -1544,7 +1979,14 @@ export function CardRewardsAndGamblePanel({
                                 </div>
                                 {r.claimed ? (
                                   <span className="text-[10px] font-mono text-emerald-700 shrink-0">
-                                    Claimed
+                                    {r.isRecurring
+                                      ? `Used (${countRecurringRedemptionsInPeriod(
+                                          card.claimedTierRewardIds,
+                                          r.id,
+                                          r.recurrenceCadence,
+                                          nowMs
+                                        )}/${r.recurrenceLimitPerPeriod ?? 1})`
+                                      : 'Claimed'}
                                   </span>
                                 ) : (
                                   <button
@@ -1808,7 +2250,8 @@ export function CardRewardsAndGamblePanel({
 
                 <div className="space-y-1.5">
                   <p className="text-[11px] font-semibold text-slate-700">
-                    Choose Transaction from Card List ({gambleTxs.filter((t) => !t.alreadyGambled).length} eligible)
+                    Choose Transaction from Card List (
+                    {gambleTxs.filter((t) => !t.alreadyGambled && !t.gambleBlockedByOffer).length} eligible)
                   </p>
                   {gambleTxs.length === 0 ? (
                     <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 rounded-lg">
@@ -1819,12 +2262,16 @@ export function CardRewardsAndGamblePanel({
                       {gambleTxs.map((tx) => {
                         const txOdds = calculateMastercardGambleOdds(tx.absAmountEmr);
                         const active = tx.id === selectedTxId;
-                        const lockedByCooldown = !cooldownStatus?.canGambleNow && !tx.alreadyGambled;
+                        const blockedByOffer = Boolean(tx.gambleBlockedByOffer) && !tx.alreadyGambled;
+                        const lockedByCooldown =
+                          !cooldownStatus?.canGambleNow && !tx.alreadyGambled && !blockedByOffer;
                         return (
                           <button
                             key={tx.id}
                             type="button"
-                            disabled={tx.alreadyGambled || isSpinning || lockedByCooldown}
+                            disabled={
+                              tx.alreadyGambled || blockedByOffer || isSpinning || lockedByCooldown
+                            }
                             onClick={() => {
                               setSelectedTxId(tx.id);
                               setLastSpinResult(null);
@@ -1832,6 +2279,8 @@ export function CardRewardsAndGamblePanel({
                             className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 text-xs transition ${
                               tx.alreadyGambled
                                 ? 'bg-slate-50 text-slate-400 cursor-not-allowed'
+                                : blockedByOffer
+                                ? 'bg-amber-50/60 text-slate-500 cursor-not-allowed'
                                 : lockedByCooldown
                                 ? 'bg-slate-50/60 text-slate-500 cursor-not-allowed'
                                 : active
@@ -1859,6 +2308,11 @@ export function CardRewardsAndGamblePanel({
                                 >
                                   <Lock className="w-2.5 h-2.5" />
                                   {tx.gambleOutcome === 'Won' ? 'WON · Refunded' : 'LOST · No Retry'}
+                                </p>
+                              ) : blockedByOffer ? (
+                                <p className="text-[10px] font-semibold text-amber-700 inline-flex items-center gap-0.5">
+                                  <Lock className="w-2.5 h-2.5" />
+                                  No Gamble ({tx.gambleBlockedOfferTitle || 'Offer'})
                                 </p>
                               ) : (
                                 <p className="text-[10px] font-mono text-emerald-700">
@@ -2364,6 +2818,14 @@ export function CardRewardsAndGamblePanel({
                   </button>
                   <button
                     type="button"
+                    onClick={() => applyRewardPreset('recurring_50_weekly')}
+                    className="px-2 py-1 text-[10px] font-semibold bg-violet-50 text-violet-900 border border-violet-200 rounded hover:bg-violet-100 cursor-pointer inline-flex items-center gap-1"
+                  >
+                    <Repeat className="w-2.5 h-2.5" />
+                    Preset: 50% Weekly
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => applyRewardPreset('food_5pct_14d')}
                     className="px-2 py-1 text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 rounded hover:bg-amber-100 cursor-pointer"
                   >
@@ -2372,25 +2834,47 @@ export function CardRewardsAndGamblePanel({
                 </div>
               </div>
 
-              {/* Fixed vs Limited-Time Toggle + Mode Toggle */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {/* Fixed vs Recurring (Fixed) vs Limited-Time Toggle + Mode Toggle */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
                 <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-md p-1">
                   <button
                     type="button"
-                    onClick={() => setNewRuleIsFixed(true)}
-                    className={`flex-1 py-1 text-[11px] font-semibold rounded cursor-pointer ${
-                      newRuleIsFixed
+                    onClick={() => {
+                      setNewRuleIsFixed(true);
+                      setNewRuleIsRecurring(false);
+                    }}
+                    className={`flex-1 px-1.5 py-1 text-[10px] sm:text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap ${
+                      newRuleIsFixed && !newRuleIsRecurring
                         ? 'bg-slate-900 text-white'
                         : 'text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    Fixed (Permanent)
+                    Fixed
                   </button>
                   <button
                     type="button"
-                    onClick={() => setNewRuleIsFixed(false)}
-                    className={`flex-1 py-1 text-[11px] font-semibold rounded cursor-pointer ${
-                      !newRuleIsFixed
+                    onClick={() => {
+                      setNewRuleIsFixed(true);
+                      setNewRuleIsRecurring(true);
+                      setNewRuleFirstPaymentOnly(false);
+                    }}
+                    className={`flex-1 px-1.5 py-1 text-[10px] sm:text-[11px] font-semibold rounded cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap ${
+                      newRuleIsRecurring
+                        ? 'bg-violet-700 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Repeat className="w-3 h-3 shrink-0" />
+                    Recurring (Fixed)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewRuleIsFixed(false);
+                      setNewRuleIsRecurring(false);
+                    }}
+                    className={`flex-1 px-1.5 py-1 text-[10px] sm:text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap ${
+                      !newRuleIsFixed && !newRuleIsRecurring
                         ? 'bg-amber-600 text-white'
                         : 'text-slate-600 hover:bg-slate-100'
                     }`}
@@ -2424,8 +2908,84 @@ export function CardRewardsAndGamblePanel({
                 </div>
               </div>
 
+              {/* Recurring Fixed Reward schedule inputs */}
+              {newRuleIsRecurring && (
+                <div className="bg-violet-50/70 border border-violet-200 rounded-md p-2.5 space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-violet-950 font-medium mb-0.5">
+                        Repeats Every (Fixed Schedule)
+                      </label>
+                      <select
+                        value={newRuleRecurrenceCadence}
+                        onChange={(e) =>
+                          setNewRuleRecurrenceCadence(e.target.value as RewardRecurrenceCadence)
+                        }
+                        className="w-full px-2 py-1 text-[11px] bg-white border border-violet-300 rounded"
+                      >
+                        {RECURRENCE_CADENCE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-violet-950 font-medium mb-0.5">
+                        Custom Schedule Label (optional)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={newRuleRecurrenceLabel}
+                        onChange={(e) => setNewRuleRecurrenceLabel(e.target.value)}
+                        placeholder="e.g. Wednesday, 1st of Month"
+                        className="w-full px-2 py-1 text-[11px] bg-white border border-violet-300 rounded"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-violet-950 font-medium mb-0.5">
+                        Uses Per Period (0 = unlimited)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={99}
+                        value={newRuleRecurrenceLimit}
+                        onChange={(e) => setNewRuleRecurrenceLimit(Number(e.target.value))}
+                        className="w-full px-2 py-1 text-[11px] font-mono bg-white border border-violet-300 rounded"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-violet-900 bg-white/80 border border-violet-200 rounded px-2 py-1">
+                    <strong>Recurring Fixed Preview:</strong>{' '}
+                    {newRuleMode === 'cashback'
+                      ? `${Number(newRuleCashbackPct) > 0 ? `${newRuleCashbackPct}% off/back` : ''}${Number(newRuleCashbackPct) > 0 && Number(newRuleFixedBonus) > 0 ? ' + ' : ''}${Number(newRuleFixedBonus) > 0 ? `${newRuleFixedBonus} EMR` : ''}`
+                      : `${Number(newRuleFixedBonus) > 0 ? `+${newRuleFixedBonus} EMR` : ''}${newRulePerkLabel.trim() ? ` ${newRulePerkLabel.trim()}` : 'Perk'}`}{' '}
+                    {newRuleMode === 'cashback' &&
+                    (newRuleMerchantDocIds.length > 0 || newRuleMerchantCategories.length > 0)
+                      ? `at ${[
+                          ...newRuleMerchantDocIds.map((d) => merchantNameByDoc.get(d) || d),
+                          ...newRuleMerchantCategories,
+                        ].join(' / ')} `
+                      : 'at any store '}
+                    <strong>
+                      {getRecurrenceDisplayLabel({
+                        recurrenceCadence: newRuleRecurrenceCadence,
+                        recurrenceLabel: newRuleRecurrenceLabel,
+                      }).toLowerCase()}
+                    </strong>{' '}
+                    (Fixed ·{' '}
+                    {Math.max(0, Math.floor(Number(newRuleRecurrenceLimit) || 0)) > 0
+                      ? `${Math.floor(Number(newRuleRecurrenceLimit))}× per period`
+                      : 'unlimited per period'}
+                    )
+                  </p>
+                </div>
+              )}
+
               {/* Limited-time schedule inputs */}
-              {!newRuleIsFixed && (
+              {!newRuleIsFixed && !newRuleIsRecurring && (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-amber-50/70 border border-amber-200 rounded-md p-2.5">
                   <div>
                     <label className="block text-[10px] text-amber-900 font-medium mb-0.5">
@@ -2475,7 +3035,9 @@ export function CardRewardsAndGamblePanel({
                   value={newRuleTitle}
                   onChange={(e) => setNewRuleTitle(e.target.value)}
                   placeholder={
-                    newRuleMode === 'cashback'
+                    newRuleIsRecurring
+                      ? 'e.g. 50% Off at Central Bakery Every Week'
+                      : newRuleMode === 'cashback'
                       ? 'e.g. First 100+ EMR Payment · 5% Back'
                       : 'e.g. Platinum Welcome Bonus'
                   }
@@ -2570,30 +3132,44 @@ export function CardRewardsAndGamblePanel({
                     </div>
                   </div>
 
-                  {/* First Payment Only option */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 bg-indigo-50/70 border border-indigo-200 rounded-md px-2.5 py-1.5 text-[11px]">
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-indigo-950">
+                  {/* First Payment Only option (hidden for recurring fixed rewards) */}
+                  {!newRuleIsRecurring && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-indigo-50/70 border border-indigo-200 rounded-md px-2.5 py-1.5 text-[11px]">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-indigo-950">
+                        <input
+                          type="checkbox"
+                          checked={newRuleFirstPaymentOnly}
+                          onChange={(e) => setNewRuleFirstPaymentOnly(e.target.checked)}
+                        />
+                        First payment only (one-time per card)
+                      </label>
+                      {newRuleFirstPaymentOnly && (
+                        <select
+                          value={newRuleFirstPaymentScope}
+                          onChange={(e) =>
+                            setNewRuleFirstPaymentScope(
+                              e.target.value as 'first_qualifying_tx' | 'first_ever_tx'
+                            )
+                          }
+                          className="px-2 py-0.5 text-[10px] bg-white border border-indigo-300 rounded"
+                        >
+                          <option value="first_qualifying_tx">First qualifying payment (≥ Min EMR)</option>
+                          <option value="first_ever_tx">Card&apos;s first-ever payment only</option>
+                        </select>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Optional: Disable Mastercard gambling when this offer applies */}
+                  <div className="bg-amber-50/70 border border-amber-200 rounded-md px-2.5 py-1.5 text-[11px]">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-amber-950">
                       <input
                         type="checkbox"
-                        checked={newRuleFirstPaymentOnly}
-                        onChange={(e) => setNewRuleFirstPaymentOnly(e.target.checked)}
+                        checked={newRuleDisableGamble}
+                        onChange={(e) => setNewRuleDisableGamble(e.target.checked)}
                       />
-                      First payment only (one-time per card)
+                      Disable gambling on transactions using this offer (optional)
                     </label>
-                    {newRuleFirstPaymentOnly && (
-                      <select
-                        value={newRuleFirstPaymentScope}
-                        onChange={(e) =>
-                          setNewRuleFirstPaymentScope(
-                            e.target.value as 'first_qualifying_tx' | 'first_ever_tx'
-                          )
-                        }
-                        className="px-2 py-0.5 text-[10px] bg-white border border-indigo-300 rounded"
-                      >
-                        <option value="first_qualifying_tx">First qualifying payment (≥ Min EMR)</option>
-                        <option value="first_ever_tx">Card&apos;s first-ever payment only</option>
-                      </select>
-                    )}
                   </div>
 
                   {/* Multi-Store & Category OR Matcher */}
@@ -3097,22 +3673,41 @@ export function CardRewardsAndGamblePanel({
                               {r.title}
                             </p>
                             <span
-                              className={`px-1 py-0.2 rounded font-mono text-[9px] font-bold border ${
+                              className={`px-1 py-0.2 rounded font-mono text-[9px] font-bold border inline-flex items-center gap-0.5 ${
                                 sched.status === 'expired'
                                   ? 'bg-red-50 text-red-700 border-red-200'
                                   : sched.status === 'live'
                                   ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                  : sched.status === 'recurring'
+                                  ? 'bg-violet-50 text-violet-900 border-violet-300'
                                   : 'bg-slate-100 text-slate-600 border-slate-200'
                               }`}
                             >
-                              {sched.status === 'fixed' ? 'FIXED' : sched.label.toUpperCase()}
+                              {sched.status === 'recurring' && <Repeat className="w-2.5 h-2.5" />}
+                              {sched.status === 'fixed'
+                                ? 'FIXED'
+                                : sched.status === 'recurring'
+                                ? `RECURRING · ${sched.label.toUpperCase()}`
+                                : sched.label.toUpperCase()}
                             </span>
                             <span className="px-1 py-0.2 rounded font-mono text-[9px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
                               {r.rewardMode === 'claimable_bonus' ? 'CLAIMABLE' : 'CASHBACK'}
                             </span>
-                            {r.firstPaymentOnly && (
+                            {r.isRecurring && (
+                              <span className="px-1 py-0.2 rounded font-mono text-[9px] font-semibold bg-white text-violet-800 border border-violet-200">
+                                {(r.recurrenceLimitPerPeriod ?? 1) > 0
+                                  ? `${r.recurrenceLimitPerPeriod ?? 1}×/PERIOD`
+                                  : 'UNLIMITED'}
+                              </span>
+                            )}
+                            {r.firstPaymentOnly && !r.isRecurring && (
                               <span className="px-1 py-0.2 rounded font-mono text-[9px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200">
                                 1ST PAY
+                              </span>
+                            )}
+                            {r.disableGamble && (
+                              <span className="px-1 py-0.2 rounded font-mono text-[9px] font-semibold bg-amber-50 text-amber-800 border border-amber-300">
+                                NO GAMBLE
                               </span>
                             )}
                           </div>
@@ -3125,6 +3720,21 @@ export function CardRewardsAndGamblePanel({
                           </p>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
+                          {r.rewardMode !== 'claimable_bonus' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleToggleRuleDisableGamble(r.id)}
+                              className={`px-1.5 py-0.5 text-[10px] border rounded disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
+                                r.disableGamble
+                                  ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                                  : 'border-slate-300 text-slate-600 hover:bg-slate-100'
+                              }`}
+                              title="Toggle whether Mastercard gambling is disabled when this offer applies"
+                            >
+                              {r.disableGamble ? 'Allow Gamble' : 'No Gamble'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={busy}

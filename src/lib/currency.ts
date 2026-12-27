@@ -3,41 +3,176 @@ export interface MatBreakdown {
   dia: number;
   gol: number;
   ion: number;
+  gug: number;
+  iug: number;
 }
 
 /**
  * 1 NET = 10 DIA = 100 GOL = 1,000 ION
  * 1 DIA = 10 GOL = 100 ION
  * 1 GOL = 10 ION
+ * 1 ION = 2 GUG = 10 IUG
+ * 1 GUG = 5 IUG = 0.5 ION
+ * 1 IUG = 0.1 ION
  */
+export function roundIonTenths(totalIon: number): number {
+  const safe = Math.max(0, Number(totalIon) || 0);
+  return Math.round(safe * 10) / 10;
+}
+
 export function ionToMat(totalIon: number): MatBreakdown {
-  const safe = Math.max(0, Math.round(totalIon));
-  const net = Math.floor(safe / 1000);
-  const remNet = safe % 1000;
-  const dia = Math.floor(remNet / 100);
-  const remDia = remNet % 100;
-  const gol = Math.floor(remDia / 10);
-  const ion = remDia % 10;
-  return { net, dia, gol, ion };
+  const totalIug = Math.max(0, Math.round((Number(totalIon) || 0) * 10));
+  const net = Math.floor(totalIug / 10000);
+  const remNet = totalIug % 10000;
+  const dia = Math.floor(remNet / 1000);
+  const remDia = remNet % 1000;
+  const gol = Math.floor(remDia / 100);
+  const remGol = remDia % 100;
+  const ion = Math.floor(remGol / 10);
+  const remIon = remGol % 10;
+  const gug = Math.floor(remIon / 5);
+  const iug = remIon % 5;
+  return { net, dia, gol, ion, gug, iug };
 }
 
 export function matToIon(mat: Partial<MatBreakdown>): number {
-  return (
-    Math.max(0, Math.floor(mat.net || 0)) * 1000 +
-    Math.max(0, Math.floor(mat.dia || 0)) * 100 +
-    Math.max(0, Math.floor(mat.gol || 0)) * 10 +
-    Math.max(0, Math.floor(mat.ion || 0))
-  );
+  const totalIug =
+    Math.max(0, Math.floor(mat.net || 0)) * 10000 +
+    Math.max(0, Math.floor(mat.dia || 0)) * 1000 +
+    Math.max(0, Math.floor(mat.gol || 0)) * 100 +
+    Math.max(0, Math.floor(mat.ion || 0)) * 10 +
+    Math.max(0, Math.floor(mat.gug || 0)) * 5 +
+    Math.max(0, Math.floor(mat.iug || 0));
+  return totalIug / 10;
 }
 
-export function formatMat(totalIon: number): string {
-  const { net, dia, gol, ion } = ionToMat(totalIon);
+export function formatMat(
+  totalIon: number,
+  opts?: { includeSubUnits?: boolean; includeAltIug?: boolean }
+): string {
+  const { net, dia, gol, ion, gug, iug } = ionToMat(totalIon);
   const parts: string[] = [];
   if (net > 0) parts.push(`${net} NET`);
   if (dia > 0) parts.push(`${dia} DIA`);
   if (gol > 0) parts.push(`${gol} GOL`);
-  if (ion > 0 || parts.length === 0) parts.push(`${ion} ION`);
+
+  if (opts?.includeSubUnits) {
+    if (ion > 0) parts.push(`${ion} ION`);
+    if (gug > 0) parts.push(`${gug} GUG`);
+    if (iug > 0) parts.push(`${iug} IUG`);
+    if (parts.length === 0) return '0 ION';
+    const base = parts.join(' · ');
+    if (opts.includeAltIug && gug > 0) {
+      const totalFracIug = gug * 5 + iug;
+      return `${base} (or ${totalFracIug} IUG)`;
+    }
+    return base;
+  }
+
+  // Default: ION is the main unit; keep decimals in ION (e.g. "1 GOL · 1.7 ION")
+  const fracIug = gug * 5 + iug;
+  if (fracIug > 0) {
+    const ionDecimal = (ion * 10 + fracIug) / 10;
+    parts.push(`${ionDecimal.toFixed(1)} ION`);
+  } else if (ion > 0) {
+    parts.push(`${ion} ION`);
+  }
+  if (parts.length === 0) return '0 ION';
   return parts.join(' · ');
+}
+
+/**
+ * Formats decimal ION values with explicit sub-ION equivalents for bank ↔ cash
+ * and decimal payout systems, e.g.:
+ * 11.7 -> "11.7 ION (bank/cash: 11 ION · 1 GUG 2 IUG or 7 IUG)"
+ */
+export function formatDecimalIonBreakdown(totalIon: number): string {
+  const rounded = roundIonTenths(totalIon);
+  const totalIug = Math.round(rounded * 10);
+  const wholeIon = Math.floor(totalIug / 10);
+  const fracIug = totalIug % 10;
+  if (fracIug === 0) return `${wholeIon.toLocaleString()} ION`;
+  const gug = Math.floor(fracIug / 5);
+  const iug = fracIug % 5;
+  const gugIugParts: string[] = [];
+  if (gug > 0) gugIugParts.push(`${gug} GUG`);
+  if (iug > 0) gugIugParts.push(`${iug} IUG`);
+  const fracLabel =
+    gug > 0
+      ? `${gugIugParts.join(' ')} or ${fracIug} IUG`
+      : `${fracIug} IUG`;
+  if (wholeIon === 0) {
+    return `${rounded.toFixed(1)} ION (bank/cash: ${fracLabel})`;
+  }
+  return `${rounded.toFixed(1)} ION (bank/cash: ${wholeIon.toLocaleString()} ION · ${fracLabel})`;
+}
+
+// ============================================================================
+// Rewards Points Program (1 EMR = 1 pt · 100 pts = 0.1 ION = 1 IUG)
+// ============================================================================
+export const POINTS_PER_EMR = 1;
+export const POINTS_PER_IUG = 100; // 100 pts = 0.1 ION (1 IUG)
+export const POINTS_PER_GUG = 500; // 500 pts = 0.5 ION (1 GUG)
+export const POINTS_PER_ION = 1000; // 1,000 pts = 1 ION
+
+export function roundRewardPoints(pts: number): number {
+  const safe = Math.max(0, Number(pts) || 0);
+  return Math.round(safe * 100) / 100;
+}
+
+export function emrToRewardPoints(emr: number): number {
+  return roundRewardPoints((Number(emr) || 0) * POINTS_PER_EMR);
+}
+
+export function pointsToRedeemableIug(points: number): number {
+  return Math.floor(Math.max(0, Number(points) || 0) / POINTS_PER_IUG);
+}
+
+export function pointsToRedeemableIon(points: number): number {
+  return pointsToRedeemableIug(points) / 10;
+}
+
+export function ionToRewardPoints(ion: number): number {
+  return Math.round(Math.max(0, Number(ion) || 0) * POINTS_PER_ION);
+}
+
+export interface RewardPointsPreview {
+  inputPoints: number;
+  redeemablePoints: number;
+  leftoverPoints: number;
+  iugTotal: number;
+  ionTotal: number;
+  wholeIon: number;
+  fracIug: number;
+  gugPart: number;
+  iugPart: number;
+  matLabel: string;
+  decimalLabel: string;
+}
+
+export function getRewardPointsPreview(rawPoints: number): RewardPointsPreview {
+  const inputPoints = roundRewardPoints(rawPoints);
+  const iugTotal = pointsToRedeemableIug(inputPoints);
+  const redeemablePoints = iugTotal * POINTS_PER_IUG;
+  const leftoverPoints = roundRewardPoints(inputPoints - redeemablePoints);
+  const ionTotal = iugTotal / 10;
+  const wholeIon = Math.floor(iugTotal / 10);
+  const fracIug = iugTotal % 10;
+  const gugPart = Math.floor(fracIug / 5);
+  const iugPart = fracIug % 5;
+  return {
+    inputPoints,
+    redeemablePoints,
+    leftoverPoints,
+    iugTotal,
+    ionTotal,
+    wholeIon,
+    fracIug,
+    gugPart,
+    iugPart,
+    matLabel: formatMat(ionTotal, { includeSubUnits: true, includeAltIug: true }),
+    decimalLabel: formatDecimalIonBreakdown(ionTotal),
+  };
 }
 
 export function ionToEmr(totalIon: number, emrPerIon: number): number {
@@ -199,7 +334,9 @@ export function allocateScopedDocId(
     }
   }
 
-  const finalFallback = `${base}-${Date.now().toString(36).toUpperCase()}`.slice(0, 40);
+  idOverflowCounter = (idOverflowCounter + 1) % 1679616;
+  const cntSuffix = idOverflowCounter.toString(36).toUpperCase().padStart(4, '0');
+  const finalFallback = `${base}-${Date.now().toString(36).toUpperCase()}-${cntSuffix}`.slice(0, 40);
   knownCivicIds.add(finalFallback);
   return finalFallback;
 }
@@ -283,6 +420,14 @@ export interface PhysicalCurrencyCounts {
   ionStack: number;
   ionBlock: number;
   ionBlockStack: number;
+  gugSingle?: number;
+  gugStack?: number;
+  gugBlock?: number;
+  gugBlockStack?: number;
+  iugSingle?: number;
+  iugStack?: number;
+  iugBlock?: number;
+  iugBlockStack?: number;
 }
 
 export const EMPTY_PHYSICAL_COUNTS: PhysicalCurrencyCounts = {
@@ -306,6 +451,14 @@ export const EMPTY_PHYSICAL_COUNTS: PhysicalCurrencyCounts = {
   ionStack: 0,
   ionBlock: 0,
   ionBlockStack: 0,
+  gugSingle: 0,
+  gugStack: 0,
+  gugBlock: 0,
+  gugBlockStack: 0,
+  iugSingle: 0,
+  iugStack: 0,
+  iugBlock: 0,
+  iugBlockStack: 0,
 };
 
 export const DEFAULT_MAT_TO_EMR_FEE_PCT = 5;
@@ -339,6 +492,8 @@ export interface EvaluatedPhysicalCurrency {
   diaUnits: number;
   golUnits: number;
   ionUnits: number;
+  gugUnits: number;
+  iugUnits: number;
   totalMatIon: number;
   /** Physical Minecraft inventory item slots consumed across singles, stacks (64), blocks (9), and stacks of blocks (576). */
   totalSlots: number;
@@ -385,6 +540,14 @@ export function evaluatePhysicalCurrencyCounts(
     ionStack: posInt(raw.ionStack),
     ionBlock: posInt(raw.ionBlock),
     ionBlockStack: posInt(raw.ionBlockStack),
+    gugSingle: posInt(raw.gugSingle),
+    gugStack: posInt(raw.gugStack),
+    gugBlock: posInt(raw.gugBlock),
+    gugBlockStack: posInt(raw.gugBlockStack),
+    iugSingle: posInt(raw.iugSingle),
+    iugStack: posInt(raw.iugStack),
+    iugBlock: posInt(raw.iugBlock),
+    iugBlockStack: posInt(raw.iugBlockStack),
   };
 
   const totalEmr =
@@ -397,12 +560,18 @@ export function evaluatePhysicalCurrencyCounts(
     c.golSingle + c.golStack * 64 + c.golBlock * 9 + c.golBlockStack * 576;
   const ionUnits =
     c.ionSingle + c.ionStack * 64 + c.ionBlock * 9 + c.ionBlockStack * 576;
+  const gugUnits =
+    (c.gugSingle ?? 0) + (c.gugStack ?? 0) * 64 + (c.gugBlock ?? 0) * 9 + (c.gugBlockStack ?? 0) * 576;
+  const iugUnits =
+    (c.iugSingle ?? 0) + (c.iugStack ?? 0) * 64 + (c.iugBlock ?? 0) * 9 + (c.iugBlockStack ?? 0) * 576;
 
   const totalMatIon = matToIon({
     net: netUnits,
     dia: diaUnits,
     gol: golUnits,
     ion: ionUnits,
+    gug: gugUnits,
+    iug: iugUnits,
   });
 
   const totalSlots =
@@ -410,11 +579,13 @@ export function evaluatePhysicalCurrencyCounts(
     countSlotsForUnits(c.netSingle, c.netStack, c.netBlock, c.netBlockStack) +
     countSlotsForUnits(c.diaSingle, c.diaStack, c.diaBlock, c.diaBlockStack) +
     countSlotsForUnits(c.golSingle, c.golStack, c.golBlock, c.golBlockStack) +
-    countSlotsForUnits(c.ionSingle, c.ionStack, c.ionBlock, c.ionBlockStack);
+    countSlotsForUnits(c.ionSingle, c.ionStack, c.ionBlock, c.ionBlockStack) +
+    countSlotsForUnits(c.gugSingle ?? 0, c.gugStack ?? 0, c.gugBlock ?? 0, c.gugBlockStack ?? 0) +
+    countSlotsForUnits(c.iugSingle ?? 0, c.iugStack ?? 0, c.iugBlock ?? 0, c.iugBlockStack ?? 0);
 
   // Any deposit with > 1 stack (e.g. > 64 Emeralds/items or > 1 physical stack slot) uses a Box
   const maxRawItems =
-    totalEmr + netUnits + diaUnits + golUnits + ionUnits;
+    totalEmr + netUnits + diaUnits + golUnits + ionUnits + gugUnits + iugUnits;
   const boxUsed = totalSlots > 1 || maxRawItems > 64;
 
   const parts: string[] = [];
@@ -423,6 +594,8 @@ export function evaluatePhysicalCurrencyCounts(
   if (diaUnits > 0) parts.push(`${diaUnits} DIA`);
   if (golUnits > 0) parts.push(`${golUnits} GOL`);
   if (ionUnits > 0) parts.push(`${ionUnits} ION`);
+  if (gugUnits > 0) parts.push(`${gugUnits} GUG`);
+  if (iugUnits > 0) parts.push(`${iugUnits} IUG`);
 
   return {
     totalEmr,
@@ -430,6 +603,8 @@ export function evaluatePhysicalCurrencyCounts(
     diaUnits,
     golUnits,
     ionUnits,
+    gugUnits,
+    iugUnits,
     totalMatIon,
     totalSlots,
     boxUsed,
@@ -465,19 +640,26 @@ export function generateVerificationCode(): string {
   return String(Math.floor(100000 + Math.random() * 900000));
 }
 
-export function generateQuickPayCode(digits: 6 | 7 | 8 = 6): string {
-  const min = Math.pow(10, digits - 1);
-  const span = 9 * min;
-  try {
-    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-      const arr = new Uint32Array(1);
-      crypto.getRandomValues(arr);
-      return String(min + (arr[0] % span));
+export function generateQuickPayCode(digits: 6 | 7 | 8 | 9 | 10 = 6): string {
+  const len = Math.max(6, Math.min(10, Math.floor(digits)));
+  const randomDigit = (minDigit: number): number => {
+    const span = 10 - minDigit;
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        const arr = new Uint8Array(1);
+        crypto.getRandomValues(arr);
+        return minDigit + (arr[0] % span);
+      }
+    } catch {
+      // Fallback below
     }
-  } catch {
-    // Fallback below
+    return minDigit + Math.floor(Math.random() * span);
+  };
+  let out = String(randomDigit(1));
+  for (let i = 1; i < len; i += 1) {
+    out += String(randomDigit(0));
   }
-  return String(Math.floor(min + Math.random() * span));
+  return out;
 }
 
 export function sanitizeDocKey(raw: string): string {
@@ -627,6 +809,9 @@ export interface MatCarryPlan {
   dia: ItemPackBreakdown;
   gol: ItemPackBreakdown;
   ion: ItemPackBreakdown;
+  gug: ItemPackBreakdown;
+  iug: ItemPackBreakdown;
+  altIugTotal: number; // Fractional part expressed solely in IUG (e.g. 0.7 ION -> 7 IUG)
   totalSlots: number;
   boxUsed: boolean;
   formattedParts: string[];
@@ -638,20 +823,25 @@ export function decomposeIonToMatItems(
   totalIon: number,
   mode: 'compact_blocks' | 'stack_first' = 'compact_blocks'
 ): MatCarryPlan {
-  const safeIon = Math.max(0, Math.round(Number(totalIon) || 0));
+  const safeIon = roundIonTenths(totalIon);
   const bd = ionToMat(safeIon);
   const net = packUnitsToItems(bd.net, 'NET', mode);
   const dia = packUnitsToItems(bd.dia, 'DIA', mode);
   const gol = packUnitsToItems(bd.gol, 'GOL', mode);
   const ion = packUnitsToItems(bd.ion, 'ION', mode);
+  const gug = packUnitsToItems(bd.gug, 'GUG', mode);
+  const iug = packUnitsToItems(bd.iug, 'IUG', mode);
+  const altIugTotal = bd.gug * 5 + bd.iug;
 
-  const totalSlots = net.slots + dia.slots + gol.slots + ion.slots;
-  const boxUsed = totalSlots > 1 || bd.net + bd.dia + bd.gol + bd.ion > 64;
-  const formattedParts = [net, dia, gol, ion]
+  const totalSlots = net.slots + dia.slots + gol.slots + ion.slots + gug.slots + iug.slots;
+  const boxUsed = totalSlots > 1 || bd.net + bd.dia + bd.gol + bd.ion + bd.gug + bd.iug > 64;
+  const formattedParts = [net, dia, gol, ion, gug, iug]
     .filter((p) => p.totalUnits > 0)
     .map((p) => p.formatted);
 
-  const formatted = formattedParts.length > 0 ? formattedParts.join(' · ') : '0 MAT items';
+  const baseFormatted = formattedParts.length > 0 ? formattedParts.join(' · ') : '0 MAT items';
+  const formatted =
+    bd.gug > 0 ? `${baseFormatted} (or ${altIugTotal} IUG)` : baseFormatted;
   const inventoryAdvice =
     totalSlots === 0
       ? '0 slots needed'
@@ -668,6 +858,9 @@ export function decomposeIonToMatItems(
     dia,
     gol,
     ion,
+    gug,
+    iug,
+    altIugTotal,
     totalSlots,
     boxUsed,
     formattedParts,

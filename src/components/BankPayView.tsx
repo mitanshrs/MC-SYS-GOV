@@ -42,6 +42,7 @@ import {
   sortApprovalsByPriority,
   validateFlexiblePaymentPlan,
 } from '../lib/flexiblePayment';
+import { awardRewardPointsForSpend } from '../lib/cardRewards';
 import { FindBar } from './FindBar';
 import { PinPromptModal } from './PinPromptModal';
 import { QuickPayCustomerPanel } from './QuickPayCustomerPanel';
@@ -924,6 +925,11 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
 
         const alertSourceBank = isRupay ? sourceCheck.linkedBank : sourceCheck.bank;
         if (alertSourceBank) {
+          await awardRewardPointsForSpend({
+            upsertDoc,
+            bankAccount: alertSourceBank,
+            amountEmr: amt,
+          });
           await maybeEmitBigPaymentAlert(
             alertSourceBank,
             amt,
@@ -1118,6 +1124,16 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             ),
             lastMovementAt: timestamp,
             transactions: [outTx, ...(sourceCheck.bank.transactions || [])].slice(0, 100),
+          });
+        }
+
+        const payNumPointsBank =
+          sourceCheck.kind === 'rupay' ? sourceCheck.linkedBank : sourceCheck.bank;
+        if (payNumPointsBank) {
+          await awardRewardPointsForSpend({
+            upsertDoc,
+            bankAccount: payNumPointsBank,
+            amountEmr: amt,
           });
         }
 

@@ -43,6 +43,8 @@ import {
   generateVerificationCode,
   ionToEmr,
   matToIon,
+  pointsToRedeemableIon,
+  roundIonTenths,
 } from '../lib/currency';
 import { WithdrawalItemHelper } from './MoneyItemCalculatorPanel';
 import { formatUpiId, sanitizeUpiName, UPI_PROVIDERS, verifySecret } from '../lib/security';
@@ -88,6 +90,7 @@ import { DenominationCounterPanel } from './DenominationCounterPanel';
 import { resolveCitizenDefaultBank } from '../lib/flexiblePayment';
 import { CardRewardsAndGamblePanel, RewardsPanelTab } from './CardRewardsAndGamblePanel';
 import {
+  awardRewardPointsForSpend,
   getCardTierIssuedCount,
   getEffectiveCardTiers,
   getEffectiveRewardTiers,
@@ -456,6 +459,8 @@ export function CivicBankView({
   const [matDia, setMatDia] = useState(1);
   const [matGol, setMatGol] = useState(0);
   const [matIon, setMatIon] = useState(0);
+  const [matGug, setMatGug] = useState(0);
+  const [matIug, setMatIug] = useState(0);
 
   // Denomination Counter + Tagged Chest Staging + MAT -> Emerald Conversion Fee
   const [tellerCounts, setTellerCounts] = useState<PhysicalCurrencyCounts>({
@@ -1522,7 +1527,7 @@ export function CivicBankView({
       notify(`Only workers at ${activeBank.branchCode} can manage this account.`, 'error');
       return;
     }
-    const deltaIon = matToIon({ net: matNet, dia: matDia, gol: matGol, ion: matIon });
+    const deltaIon = matToIon({ net: matNet, dia: matDia, gol: matGol, ion: matIon, gug: matGug, iug: matIug });
     if (deltaIon <= 0) return;
     const cur = activeBank.matVaultIon ?? 0;
     if (dir === 'withdraw' && cur < deltaIon) {
@@ -1548,7 +1553,7 @@ export function CivicBankView({
         'finance',
         activeBank.id,
         {
-          matVaultIon: dir === 'deposit' ? cur + deltaIon : cur - deltaIon,
+          matVaultIon: roundIonTenths(dir === 'deposit' ? cur + deltaIon : Math.max(0, cur - deltaIon)),
           transactions: [
             {
               id: `tx_${Date.now()}`,
@@ -1947,7 +1952,7 @@ export function CivicBankView({
           'finance',
           activeBank.id,
           {
-            matVaultIon: (activeBank.matVaultIon ?? 0) - exchangeAmt,
+            matVaultIon: roundIonTenths(Math.max(0, (activeBank.matVaultIon ?? 0) - exchangeAmt)),
             emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) + conv.netEmr).toFixed(2)),
             transactions: [
               {
@@ -1980,7 +1985,7 @@ export function CivicBankView({
           activeBank.id,
           {
             emeraldBalance: Number(((activeBank.emeraldBalance ?? 0) - exchangeAmt).toFixed(2)),
-            matVaultIon: (activeBank.matVaultIon ?? 0) + gainedIon,
+            matVaultIon: roundIonTenths((activeBank.matVaultIon ?? 0) + gainedIon),
             transactions: [
               {
                 id: `tx_${Date.now()}`,
@@ -2380,6 +2385,16 @@ export function CivicBankView({
         if (cbRes.queuedCount > 0) {
           cbNote = ` · +${cbRes.totalRewardEmr.toLocaleString()} EMR cashback scheduled (7d)`;
         }
+        if (cbRes.pointsEarned > 0) {
+          cbNote += ` · +${cbRes.pointsEarned.toLocaleString()} pts`;
+        }
+      } else {
+        const pts = await awardRewardPointsForSpend({
+          upsertDoc,
+          bankAccount: activeBank,
+          amountEmr: cardSpendAmt,
+        });
+        if (pts > 0) cbNote = ` · +${pts.toLocaleString()} pts`;
       }
       setCardSpendTargetId('');
       setCardSpendMemo('');
@@ -2853,12 +2868,23 @@ export function CivicBankView({
         `${txId}: Received ${upiAmountEmr.toLocaleString()} EMR into ${targetBank.docId} from ${senderHolder}.`
       );
 
+      const pointsBank =
+        usingRuPayCredit && ruPayCard
+          ? bankAccounts.find((b) => b.id === ruPayCard.bankAccountId) || activeBank
+          : activeBank;
+      const ptsEarned = await awardRewardPointsForSpend({
+        upsertDoc,
+        bankAccount: pointsBank,
+        amountEmr: upiAmountEmr,
+      });
+      const ptsNote = ptsEarned > 0 ? ` · +${ptsEarned.toLocaleString()} pts` : '';
+
       setUpiMemo('');
       setUpiTargetInput('');
       notify(
         usingRuPayCredit
-          ? `RuPay Credit UPI ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay} (Pay Later)`
-          : `UPI Payment ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay}`,
+          ? `RuPay Credit UPI ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay} (Pay Later)${ptsNote}`
+          : `UPI Payment ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay}${ptsNote}`,
         'success'
       );
     });
@@ -4193,7 +4219,7 @@ export function CivicBankView({
                 )}
 
                 {/* Balances */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="bg-slate-50 border border-slate-200 rounded-lg p-4">
                     <p className="text-xs text-slate-500">Emerald Banking Balance</p>
                     <p className="text-2xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
@@ -4202,11 +4228,25 @@ export function CivicBankView({
                   </div>
                   <div className="bg-slate-50 border border-slate-200 rounded-lg p-4">
                     <p className="text-xs text-slate-500">Mat Currency Vault</p>
-                    <p className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-1">
-                      {formatMat(activeBank.matVaultIon ?? 0)}
+                    <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+                      {(activeBank.matVaultIon ?? 0).toLocaleString()} ION
                     </p>
                     <p className="text-[11px] font-mono text-slate-500 mt-0.5">
-                      {(activeBank.matVaultIon ?? 0).toLocaleString()} ION total
+                      {formatMat(activeBank.matVaultIon ?? 0)}
+                    </p>
+                    {Math.round((activeBank.matVaultIon ?? 0) * 10) % 10 !== 0 && (
+                      <p className="text-[10px] font-mono text-indigo-700 mt-0.5">
+                        Cash sub-units: {formatMat(activeBank.matVaultIon ?? 0, { includeSubUnits: true, includeAltIug: true })}
+                      </p>
+                    )}
+                  </div>
+                  <div className="bg-violet-50/70 border border-violet-200 rounded-lg p-4">
+                    <p className="text-xs text-violet-700 font-medium">Reward Points</p>
+                    <p className="text-2xl font-bold font-mono tabular-nums text-violet-950 mt-1">
+                      {(activeBank.rewardPoints ?? 0).toLocaleString()} pts
+                    </p>
+                    <p className="text-[11px] font-mono text-violet-700 mt-0.5">
+                      ≈ {pointsToRedeemableIon(activeBank.rewardPoints ?? 0).toFixed(1)} ION · 1 EMR = 1 pt
                     </p>
                   </div>
                 </div>
@@ -4795,13 +4835,15 @@ export function CivicBankView({
 
                             <div className="space-y-2">
                               <p className="text-xs font-semibold text-slate-900">
-                                In-Branch Mat Vault Withdrawal (NET / DIA / GOL / ION)
+                                In-Branch Mat Vault Withdrawal (Cash Sub-Units: GUG 0.5 / IUG 0.1 ION)
                               </p>
-                              <div className="grid grid-cols-4 gap-1.5">
+                              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                                 <input type="number" min={0} value={matNet} onChange={(e) => setMatNet(Number(e.target.value))} placeholder="NET" title="Netherite (1000 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
                                 <input type="number" min={0} value={matDia} onChange={(e) => setMatDia(Number(e.target.value))} placeholder="DIA" title="Diamond (100 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
                                 <input type="number" min={0} value={matGol} onChange={(e) => setMatGol(Number(e.target.value))} placeholder="GOL" title="Gold (10 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
-                                <input type="number" min={0} value={matIon} onChange={(e) => setMatIon(Number(e.target.value))} placeholder="ION" title="Iron (1 ION)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
+                                <input type="number" min={0} value={matIon} onChange={(e) => setMatIon(Number(e.target.value))} placeholder="ION" title="Iron (1 ION — main unit)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
+                                <input type="number" min={0} value={matGug} onChange={(e) => setMatGug(Number(e.target.value))} placeholder="GUG" title="Bank ↔ cash sub-unit: 0.5 ION (5 IUG)" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
+                                <input type="number" min={0} value={matIug} onChange={(e) => setMatIug(Number(e.target.value))} placeholder="IUG" title="Bank ↔ cash sub-unit: 0.1 ION" className="px-2 py-1 text-xs font-mono border border-slate-300 rounded" />
                               </div>
                               <button
                                 type="button"
@@ -4816,6 +4858,8 @@ export function CivicBankView({
                                 dia={matDia}
                                 gol={matGol}
                                 ion={matIon}
+                                gug={matGug}
+                                iug={matIug}
                               />
                             </div>
                           </div>

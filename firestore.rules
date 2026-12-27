@@ -509,6 +509,9 @@ service cloud.firestore {
         && isValidOptionalString(data, 'lastMovementAt', 40)
         && isValidOptionalNonNegNumber(data, 'emeraldBalance')
         && isValidOptionalNonNegNumber(data, 'matVaultIon')
+        && isValidOptionalNonNegNumber(data, 'rewardPoints')
+        && isValidOptionalNonNegNumber(data, 'totalRewardPointsEarned')
+        && isValidOptionalNonNegNumber(data, 'totalRewardPointsRedeemed')
         && isValidBoundedList(data, 'transactions', 120)
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'madeByMark', 80)
@@ -523,6 +526,7 @@ service cloud.firestore {
           'isDefaultUsernameReceive', 'usernameWithdrawLimitEmr', 'appCodeWithdrawLimitEmr',
           'bigPaymentAlertEmr', 'upiPayLimitEmr', 'lastInterestCreditedAt',
           'totalInterestEarnedEmr', 'lastMovementAt', 'emeraldBalance', 'matVaultIon',
+          'rewardPoints', 'totalRewardPointsEarned', 'totalRewardPointsRedeemed',
           'transactions', 'status', 'madeByMark', 'approvedByMark', 'approvalStatus',
           'createdAt', 'updatedAt'
         ])
@@ -963,6 +967,7 @@ service cloud.firestore {
               'isDefaultUsernameReceive', 'usernameWithdrawLimitEmr', 'appCodeWithdrawLimitEmr',
               'bigPaymentAlertEmr', 'upiPayLimitEmr', 'lastInterestCreditedAt',
               'totalInterestEarnedEmr', 'lastMovementAt', 'emeraldBalance', 'matVaultIon',
+              'rewardPoints', 'totalRewardPointsEarned', 'totalRewardPointsRedeemed',
               'transactions', 'status', 'approvedByMark', 'approvalStatus',
               'createdAt', 'updatedAt'
             ])) ||

@@ -5,10 +5,21 @@ import {
   CardTierFixedReward,
   FinanceRecord,
   RegistryMeta,
+  RewardRecurrenceCadence,
   RewardTierDef,
   TierRarity,
 } from '../types/civic';
-import { generateBankTxId, generateDocId } from './currency';
+import {
+  POINTS_PER_IUG,
+  emrToRewardPoints,
+  formatDecimalIonBreakdown,
+  formatMat,
+  generateBankTxId,
+  generateDocId,
+  getRewardPointsPreview,
+  roundIonTenths,
+  roundRewardPoints,
+} from './currency';
 
 export const DEFAULT_CASHBACK_PAYOUT_DAYS = 7;
 
@@ -449,10 +460,125 @@ const FOOD_KEYWORDS = [
   'deli',
 ];
 
-export function isRewardScheduleActive(
-  item: { isFixed?: boolean; startsAt?: string; endsAt?: string },
+export const RECURRENCE_CADENCE_OPTIONS: Array<{
+  value: RewardRecurrenceCadence;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'daily', label: 'Every Day', shortLabel: 'day' },
+  { value: 'weekly', label: 'Every Week', shortLabel: 'week' },
+  { value: 'biweekly', label: 'Every 2 Weeks', shortLabel: '2 weeks' },
+  { value: 'monthly', label: 'Every Month', shortLabel: 'month' },
+  { value: 'quarterly', label: 'Every Quarter', shortLabel: 'quarter' },
+  { value: 'yearly', label: 'Every Year', shortLabel: 'year' },
+];
+
+export function getRecurrenceDisplayLabel(item: {
+  recurrenceCadence?: RewardRecurrenceCadence;
+  recurrenceLabel?: string;
+}): string {
+  const custom = (item.recurrenceLabel || '').trim();
+  if (custom) {
+    return /^every\s+/i.test(custom) ? custom : `Every ${custom}`;
+  }
+  const found = RECURRENCE_CADENCE_OPTIONS.find(
+    (opt) => opt.value === (item.recurrenceCadence || 'weekly')
+  );
+  return found ? found.label : 'Every Week';
+}
+
+export function getRecurrencePeriodKey(
+  cadence: RewardRecurrenceCadence = 'weekly',
   nowMs: number = Date.now()
-): { active: boolean; status: 'fixed' | 'live' | 'upcoming' | 'expired'; label: string } {
+): string {
+  const d = new Date(nowMs);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  if (cadence === 'daily') return `${year}-${month}-${day}`;
+  if (cadence === 'monthly') return `${year}-${month}`;
+  if (cadence === 'quarterly') {
+    const q = Math.floor(d.getMonth() / 3) + 1;
+    return `${year}-Q${q}`;
+  }
+  if (cadence === 'yearly') return `${year}`;
+  if (cadence === 'biweekly') {
+    const epochDay = Math.floor(nowMs / 86400000);
+    const biweek = Math.floor((epochDay + 3) / 14);
+    return `BW${biweek}`;
+  }
+  // ISO week key (YYYY-W##)
+  const utc = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const isoDay = utc.getUTCDay() || 7;
+  utc.setUTCDate(utc.getUTCDate() + 4 - isoDay);
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((utc.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${utc.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function getRecurringMarkerPrefix(ruleId: string, periodKey: string): string {
+  return `rec:${ruleId}:${periodKey}`;
+}
+
+export function countRecurringRedemptionsInPeriod(
+  claimedTierRewardIds: string[] | undefined,
+  ruleId: string,
+  cadence: RewardRecurrenceCadence = 'weekly',
+  nowMs: number = Date.now()
+): number {
+  if (!claimedTierRewardIds || claimedTierRewardIds.length === 0) return 0;
+  const periodKey = getRecurrencePeriodKey(cadence, nowMs);
+  const exact = getRecurringMarkerPrefix(ruleId, periodKey);
+  const numberedPrefix = `${exact}:`;
+  let count = 0;
+  for (const m of claimedTierRewardIds) {
+    if (m === exact || m.startsWith(numberedPrefix)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function appendRecurringClaimMarker(
+  existing: string[] | undefined,
+  ruleId: string,
+  cadence: RewardRecurrenceCadence = 'weekly',
+  nowMs: number = Date.now()
+): string[] {
+  const periodKey = getRecurrencePeriodKey(cadence, nowMs);
+  const rulePrefix = `rec:${ruleId}:`;
+  const currentPrefix = getRecurringMarkerPrefix(ruleId, periodKey);
+  // Prune stale markers from previous periods for the same rule so the 40-slot list stays compact
+  const kept = (existing || []).filter(
+    (m) => !m.startsWith(rulePrefix) || m === currentPrefix || m.startsWith(`${currentPrefix}:`)
+  );
+  const currentCount = countRecurringRedemptionsInPeriod(kept, ruleId, cadence, nowMs);
+  const nextMarker = currentCount === 0 ? currentPrefix : `${currentPrefix}:${currentCount + 1}`;
+  return Array.from(new Set([...kept, nextMarker])).slice(-40);
+}
+
+export function isRewardScheduleActive(
+  item: {
+    isFixed?: boolean;
+    isRecurring?: boolean;
+    recurrenceCadence?: RewardRecurrenceCadence;
+    recurrenceLabel?: string;
+    startsAt?: string;
+    endsAt?: string;
+  },
+  nowMs: number = Date.now()
+): {
+  active: boolean;
+  status: 'fixed' | 'recurring' | 'live' | 'upcoming' | 'expired';
+  label: string;
+} {
+  if (item.isRecurring) {
+    return {
+      active: true,
+      status: 'recurring',
+      label: getRecurrenceDisplayLabel(item),
+    };
+  }
   const isFixed = item.isFixed !== false && !item.endsAt;
   if (isFixed) {
     return { active: true, status: 'fixed', label: 'Fixed' };
@@ -707,7 +833,21 @@ export function evaluateCardCashbackRules(params: {
       const ruleRTier = rTiers.find((rt) => rt.id === rule.rewardTierId);
       if (ruleRTier && rewardTier.rank < ruleRTier.rank) continue;
     }
-    if (rule.firstPaymentOnly) {
+    if (rule.isRecurring) {
+      const limit =
+        typeof rule.recurrenceLimitPerPeriod === 'number'
+          ? Math.max(0, Math.floor(rule.recurrenceLimitPerPeriod))
+          : 1;
+      if (limit > 0) {
+        const used = countRecurringRedemptionsInPeriod(
+          card.claimedTierRewardIds,
+          rule.id,
+          rule.recurrenceCadence,
+          nowMs
+        );
+        if (used >= limit) continue;
+      }
+    } else if (rule.firstPaymentOnly) {
       if (claimedSet.has(getFirstPaymentMarkerId(rule.id))) continue;
       if (rule.firstPaymentScope === 'first_ever_tx' && hasPriorCardSpend) continue;
     }
@@ -760,7 +900,7 @@ export async function queueCardCashbackIfEligible(params: {
   merchantCategory?: string;
   registry?: RegistryMeta | null;
   earnedAtIso?: string;
-}): Promise<{ queuedCount: number; totalRewardEmr: number }> {
+}): Promise<{ queuedCount: number; totalRewardEmr: number; pointsEarned: number }> {
   const {
     upsertDoc,
     card,
@@ -773,7 +913,14 @@ export async function queueCardCashbackIfEligible(params: {
     registry,
     earnedAtIso,
   } = params;
-  if (!bankAccount) return { queuedCount: 0, totalRewardEmr: 0 };
+  if (!bankAccount) return { queuedCount: 0, totalRewardEmr: 0, pointsEarned: 0 };
+
+  // Always award Rewards Points (1 EMR = 1 pt) on eligible spend regardless of cashback rule matches
+  const pointsEarned = await awardRewardPointsForSpend({
+    upsertDoc,
+    bankAccount,
+    amountEmr,
+  });
 
   const matches = evaluateCardCashbackRules({
     card,
@@ -785,12 +932,13 @@ export async function queueCardCashbackIfEligible(params: {
     currentTxId: txId,
     registry,
   });
-  if (matches.length === 0) return { queuedCount: 0, totalRewardEmr: 0 };
+  if (matches.length === 0) return { queuedCount: 0, totalRewardEmr: 0, pointsEarned };
 
   const earnedAt = earnedAtIso || new Date().toISOString();
   const earnedMs = Date.parse(earnedAt) || Date.now();
   let totalRewardEmr = 0;
-  const newFirstMarkers: string[] = [];
+  let updatedMarkers = [...(card.claimedTierRewardIds || [])];
+  let markersChanged = false;
 
   for (let i = 0; i < matches.length; i++) {
     const m = matches[i];
@@ -828,26 +976,45 @@ export async function queueCardCashbackIfEligible(params: {
         true
       );
       totalRewardEmr = Number((totalRewardEmr + m.rewardAmountEmr).toFixed(2));
-      if (m.rule.firstPaymentOnly) {
-        newFirstMarkers.push(getFirstPaymentMarkerId(m.rule.id));
+      if (m.rule.isRecurring) {
+        const limit =
+          typeof m.rule.recurrenceLimitPerPeriod === 'number'
+            ? Math.max(0, Math.floor(m.rule.recurrenceLimitPerPeriod))
+            : 1;
+        if (limit > 0) {
+          updatedMarkers = appendRecurringClaimMarker(
+            updatedMarkers,
+            m.rule.id,
+            m.rule.recurrenceCadence,
+            earnedMs
+          );
+          markersChanged = true;
+        }
+      } else if (m.rule.firstPaymentOnly) {
+        updatedMarkers = Array.from(
+          new Set([...updatedMarkers, getFirstPaymentMarkerId(m.rule.id)])
+        ).slice(-40);
+        markersChanged = true;
       }
     } catch {
       // Non-fatal cashback queue error so checkout succeeds
     }
   }
 
-  if (newFirstMarkers.length > 0) {
+  if (markersChanged) {
     try {
-      const merged = Array.from(
-        new Set([...(card.claimedTierRewardIds || []), ...newFirstMarkers])
-      ).slice(-40);
-      await upsertDoc('finance', card.id, { claimedTierRewardIds: merged }, false);
+      await upsertDoc(
+        'finance',
+        card.id,
+        { claimedTierRewardIds: updatedMarkers.slice(-40) },
+        false
+      );
     } catch {
       // Non-fatal marker update
     }
   }
 
-  return { queuedCount: matches.length, totalRewardEmr };
+  return { queuedCount: matches.length, totalRewardEmr, pointsEarned };
 }
 
 export function getEligibleTierRewardsForCard(
@@ -876,7 +1043,11 @@ export function getEligibleTierRewardsForCard(
       bonusEmr: rule.fixedBonusEmr,
       perkLabel: rule.perkLabel,
       enabled: rule.enabled,
-      isFixed: rule.isFixed,
+      isFixed: rule.isRecurring ? true : rule.isFixed,
+      isRecurring: rule.isRecurring,
+      recurrenceCadence: rule.recurrenceCadence,
+      recurrenceLabel: rule.recurrenceLabel,
+      recurrenceLimitPerPeriod: rule.recurrenceLimitPerPeriod,
       startsAt: rule.startsAt,
       endsAt: rule.endsAt,
     }));
@@ -903,7 +1074,22 @@ export function getEligibleTierRewardsForCard(
       }
       return true;
     })
-    .map((r) => ({ ...r, claimed: claimedSet.has(r.id) }));
+    .map((r) => {
+      if (r.isRecurring) {
+        const limit =
+          typeof r.recurrenceLimitPerPeriod === 'number'
+            ? Math.max(0, Math.floor(r.recurrenceLimitPerPeriod))
+            : 1;
+        const used = countRecurringRedemptionsInPeriod(
+          card.claimedTierRewardIds,
+          r.id,
+          r.recurrenceCadence,
+          nowMs
+        );
+        return { ...r, claimed: limit > 0 && used >= limit };
+      }
+      return { ...r, claimed: claimedSet.has(r.id) };
+    });
 }
 
 export async function claimFixedTierRewardForCard(params: {
@@ -915,13 +1101,40 @@ export async function claimFixedTierRewardForCard(params: {
 }): Promise<{ receiptTxId: string; bonusEmr: number }> {
   const { upsertDoc, card, bankAccount, reward, actorMark } = params;
   const existingClaimed = card.claimedTierRewardIds || [];
-  if (existingClaimed.includes(reward.id)) {
-    throw new Error('This tier reward has already been claimed on this card.');
+  const nowMs = Date.now();
+  let nextClaimed: string[];
+
+  if (reward.isRecurring) {
+    const limit =
+      typeof reward.recurrenceLimitPerPeriod === 'number'
+        ? Math.max(0, Math.floor(reward.recurrenceLimitPerPeriod))
+        : 1;
+    const used = countRecurringRedemptionsInPeriod(
+      existingClaimed,
+      reward.id,
+      reward.recurrenceCadence,
+      nowMs
+    );
+    if (limit > 0 && used >= limit) {
+      throw new Error(
+        `Already claimed for this period (${getRecurrenceDisplayLabel(reward)}). Resets next period.`
+      );
+    }
+    nextClaimed = appendRecurringClaimMarker(
+      existingClaimed,
+      reward.id,
+      reward.recurrenceCadence,
+      nowMs
+    );
+  } else {
+    if (existingClaimed.includes(reward.id)) {
+      throw new Error('This tier reward has already been claimed on this card.');
+    }
+    nextClaimed = [...existingClaimed, reward.id].slice(-40);
   }
 
-  const nextClaimed = [...existingClaimed, reward.id].slice(-40);
   const bonusEmr = Math.max(0, Number((reward.bonusEmr ?? 0).toFixed(2)));
-  const timestamp = new Date().toISOString();
+  const timestamp = new Date(nowMs).toISOString();
   const receiptTxId = generateBankTxId('RW', bankAccount.branchCode || 'CRD');
 
   await upsertDoc('finance', card.id, { claimedTierRewardIds: nextClaimed }, false);
@@ -1422,11 +1635,44 @@ export function formatGambleCooldown(remainingMs: number): string {
   return `${seconds}s`;
 }
 
+export function getGambleBlockedTxMap(
+  existingCashbacks: FinanceRecord[] = [],
+  rewardRules: CardRewardRule[] = []
+): Map<string, string> {
+  const blocked = new Map<string, string>();
+  const disabledRuleIds = new Set<string>();
+  const ruleTitles = new Map<string, string>();
+  for (const r of rewardRules) {
+    if (r.disableGamble) {
+      disabledRuleIds.add(r.id);
+      ruleTitles.set(r.id, r.title);
+    }
+  }
+  if (disabledRuleIds.size === 0) return blocked;
+  for (const cb of existingCashbacks) {
+    if (cb.kind !== 'card_cashback' || !cb.txId || !cb.ruleId) continue;
+    if (disabledRuleIds.has(cb.ruleId)) {
+      blocked.set(cb.txId, cb.ruleTitle || ruleTitles.get(cb.ruleId) || 'Discount/Offer');
+    }
+  }
+  return blocked;
+}
+
 export function getEligibleGambleTransactionsForCard(
   card: FinanceRecord,
   bankAccount: FinanceRecord | undefined,
-  existingGambles: FinanceRecord[]
-): Array<BankTransaction & { absAmountEmr: number; alreadyGambled: boolean; gambleOutcome?: 'Won' | 'Lost' }> {
+  existingGambles: FinanceRecord[],
+  existingCashbacks: FinanceRecord[] = [],
+  rewardRules: CardRewardRule[] = []
+): Array<
+  BankTransaction & {
+    absAmountEmr: number;
+    alreadyGambled: boolean;
+    gambleOutcome?: 'Won' | 'Lost';
+    gambleBlockedByOffer?: boolean;
+    gambleBlockedOfferTitle?: string;
+  }
+> {
   if (!isMastercard(card) || !bankAccount) return [];
   const gambledByTxId = new Map<string, FinanceRecord>();
   for (const g of existingGambles) {
@@ -1434,6 +1680,7 @@ export function getEligibleGambleTransactionsForCard(
       gambledByTxId.set(g.txId, g);
     }
   }
+  const blockedByOffer = getGambleBlockedTxMap(existingCashbacks, rewardRules);
 
   const eligibleTypes = new Set<BankTransaction['type']>([
     'CreditCardSpend',
@@ -1461,11 +1708,15 @@ export function getEligibleGambleTransactionsForCard(
       const outcome =
         existing?.outcome ||
         (tx.gambledStatus === 'Won' || tx.gambledStatus === 'Lost' ? tx.gambledStatus : undefined);
+      const blockedTitle =
+        blockedByOffer.get(key) || (tx.txId ? blockedByOffer.get(tx.id) : undefined);
       return {
         ...tx,
         absAmountEmr: Number(Math.abs(tx.amountEmr ?? 0).toFixed(2)),
         alreadyGambled: Boolean(outcome),
         gambleOutcome: outcome,
+        gambleBlockedByOffer: Boolean(blockedTitle),
+        gambleBlockedOfferTitle: blockedTitle,
       };
     });
 }
@@ -1479,8 +1730,21 @@ export async function recordMastercardGambleOutcome(params: {
   roll: GambleRollResult;
   actorMark: string;
   existingGambles?: FinanceRecord[];
+  existingCashbacks?: FinanceRecord[];
+  rewardRules?: CardRewardRule[];
 }): Promise<{ gambleDocId: string; refundTxId?: string }> {
-  const { upsertDoc, card, bankAccount, tx, odds, roll, actorMark, existingGambles = [] } = params;
+  const {
+    upsertDoc,
+    card,
+    bankAccount,
+    tx,
+    odds,
+    roll,
+    actorMark,
+    existingGambles = [],
+    existingCashbacks = [],
+    rewardRules = [],
+  } = params;
   const txKey = tx.txId || tx.id;
 
   // Hard guard 1: Once a transaction is gambled (Won or Lost), it can NEVER be retried
@@ -1491,7 +1755,16 @@ export async function recordMastercardGambleOutcome(params: {
     throw new Error('This transaction has already been gambled and cannot be retried.');
   }
 
-  // Hard guard 2: Debit = 1 gamble per 24h, Credit = 1 gamble per 12h
+  // Hard guard 2: Offer/discount with disableGamble blocks spinning for this transaction
+  const blockedMap = getGambleBlockedTxMap(existingCashbacks, rewardRules);
+  const blockedTitle = blockedMap.get(txKey) || (tx.txId ? blockedMap.get(tx.id) : undefined);
+  if (blockedTitle) {
+    throw new Error(
+      `Gambling is disabled for this transaction because offer "${blockedTitle}" was applied.`
+    );
+  }
+
+  // Hard guard 3: Debit = 1 gamble per 24h, Credit = 1 gamble per 12h
   const cooldown = getMastercardGambleCooldownStatus(card, existingGambles);
   if (!cooldown.canGambleNow) {
     throw new Error(
@@ -1634,3 +1907,174 @@ export async function recordMastercardGambleOutcome(params: {
 
   return { gambleDocId, refundTxId };
 }
+
+// ============================================================================
+// Rewards Points Program (1 EMR = 1 Point · 100 Points = 0.1 ION = 1 IUG)
+// ============================================================================
+
+export async function awardRewardPointsForSpend(params: {
+  upsertDoc: UpsertDocFn;
+  bankAccount?: FinanceRecord | null;
+  amountEmr: number;
+}): Promise<number> {
+  const { upsertDoc, bankAccount, amountEmr } = params;
+  if (!bankAccount || !Number.isFinite(amountEmr) || amountEmr <= 0) return 0;
+  const earned = emrToRewardPoints(amountEmr);
+  if (earned <= 0) return 0;
+  try {
+    const nextBalance = roundRewardPoints((bankAccount.rewardPoints ?? 0) + earned);
+    const nextTotalEarned = roundRewardPoints(
+      (bankAccount.totalRewardPointsEarned ?? 0) + earned
+    );
+    await upsertDoc(
+      'finance',
+      bankAccount.id,
+      {
+        rewardPoints: nextBalance,
+        totalRewardPointsEarned: nextTotalEarned,
+      },
+      false
+    );
+    return earned;
+  } catch {
+    // Non-fatal so payments always complete
+    return 0;
+  }
+}
+
+export async function redeemRewardPointsToMatVault(params: {
+  upsertDoc: UpsertDocFn;
+  bankAccount: FinanceRecord;
+  pointsRequested: number;
+  actorMark: string;
+}): Promise<{
+  receiptTxId: string;
+  pointsRedeemed: number;
+  ionCredited: number;
+  breakdownLabel: string;
+}> {
+  const { upsertDoc, bankAccount, pointsRequested, actorMark } = params;
+  const available = roundRewardPoints(bankAccount.rewardPoints ?? 0);
+  const preview = getRewardPointsPreview(pointsRequested);
+
+  if (preview.redeemablePoints < POINTS_PER_IUG) {
+    throw new Error(`Minimum redemption is ${POINTS_PER_IUG} points (0.1 ION / 1 IUG).`);
+  }
+  if (preview.redeemablePoints > available) {
+    throw new Error(
+      `Insufficient reward points. Available: ${available.toLocaleString()} pts (need ${preview.redeemablePoints.toLocaleString()} pts).`
+    );
+  }
+
+  const timestamp = new Date().toISOString();
+  const receiptTxId = generateBankTxId('RW', bankAccount.branchCode || 'PTS');
+  const nextPoints = roundRewardPoints(available - preview.redeemablePoints);
+  const nextTotalRedeemed = roundRewardPoints(
+    (bankAccount.totalRewardPointsRedeemed ?? 0) + preview.redeemablePoints
+  );
+  const nextVaultIon = roundIonTenths((bankAccount.matVaultIon ?? 0) + preview.ionTotal);
+  const breakdownLabel = formatDecimalIonBreakdown(preview.ionTotal);
+
+  const tx: BankTransaction = {
+    id: `tx_${Date.now()}_ptr`,
+    txId: receiptTxId,
+    timestamp,
+    type: 'PointsRedeem',
+    amountIon: preview.ionTotal,
+    counterparty: 'Rewards Points Redemption',
+    branchCode: bankAccount.branchCode,
+    note: `Redeemed ${preview.redeemablePoints.toLocaleString()} pts → +${breakdownLabel} [${formatMat(preview.ionTotal, { includeSubUnits: true, includeAltIug: true })}]`,
+  };
+
+  await upsertDoc(
+    'finance',
+    bankAccount.id,
+    {
+      rewardPoints: nextPoints,
+      totalRewardPointsRedeemed: nextTotalRedeemed,
+      matVaultIon: nextVaultIon,
+      lastMovementAt: timestamp,
+      transactions: [tx, ...(bankAccount.transactions || [])].slice(0, 100),
+    },
+    false
+  );
+
+  const alrDocId = generateDocId('ALR', bankAccount.branchCode || 'PTS');
+  await upsertDoc(
+    'finance',
+    `fin_alr_${Date.now()}_ptr`,
+    {
+      kind: 'bank_alert',
+      docId: alrDocId.slice(0, 40),
+      citizenDocId: (bankAccount.citizenDocId || '').slice(0, 40),
+      bankAccountId: bankAccount.id.slice(0, 128),
+      bankDocId: bankAccount.docId.slice(0, 40),
+      branchCode: (bankAccount.branchCode || 'BR-MC01-MAIN').slice(0, 32),
+      alertType: 'CardReward',
+      severity: 'info',
+      title: `Points Redeemed: +${preview.ionTotal.toFixed(1)} ION`.slice(0, 120),
+      message: `${preview.redeemablePoints.toLocaleString()} pts converted to ${breakdownLabel} in ${bankAccount.docId} MAT Vault (Ref ${receiptTxId}).`.slice(
+        0,
+        320
+      ),
+      read: false,
+      status: 'Active',
+      madeByMark: actorMark.slice(0, 80),
+    },
+    true
+  );
+
+  return {
+    receiptTxId,
+    pointsRedeemed: preview.redeemablePoints,
+    ionCredited: preview.ionTotal,
+    breakdownLabel,
+  };
+}
+
+export async function grantRewardPointsByGov(params: {
+  upsertDoc: UpsertDocFn;
+  bankAccount: FinanceRecord;
+  pointsToAdd: number;
+  note?: string;
+  actorMark: string;
+}): Promise<{ receiptTxId: string; pointsAdded: number; nextPoints: number }> {
+  const { upsertDoc, bankAccount, pointsToAdd, note, actorMark } = params;
+  const cleanAdd = roundRewardPoints(pointsToAdd);
+  if (cleanAdd <= 0) {
+    throw new Error('Enter a positive number of points to grant.');
+  }
+
+  const timestamp = new Date().toISOString();
+  const receiptTxId = generateBankTxId('RW', bankAccount.branchCode || 'PTS');
+  const nextPoints = roundRewardPoints((bankAccount.rewardPoints ?? 0) + cleanAdd);
+  const nextTotalEarned = roundRewardPoints(
+    (bankAccount.totalRewardPointsEarned ?? 0) + cleanAdd
+  );
+  const preview = getRewardPointsPreview(cleanAdd);
+
+  const tx: BankTransaction = {
+    id: `tx_${Date.now()}_ptg`,
+    txId: receiptTxId,
+    timestamp,
+    type: 'PointsEarned',
+    counterparty: 'Gov / Bank Points Grant',
+    branchCode: bankAccount.branchCode,
+    note: `${note?.trim() || 'Manual reward points adjustment'}: +${cleanAdd.toLocaleString()} pts (≈ ${preview.decimalLabel})`,
+  };
+
+  await upsertDoc(
+    'finance',
+    bankAccount.id,
+    {
+      rewardPoints: nextPoints,
+      totalRewardPointsEarned: nextTotalEarned,
+      lastMovementAt: timestamp,
+      transactions: [tx, ...(bankAccount.transactions || [])].slice(0, 100),
+    },
+    false
+  );
+
+  return { receiptTxId, pointsAdded: cleanAdd, nextPoints };
+}
+
