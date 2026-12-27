@@ -20,12 +20,18 @@ import {
 import { useCivic } from '../context/CivicContext';
 import { BankTransaction, Citizen, FinanceRecord } from '../types/civic';
 import {
+  calculateCurrencyExchange,
+  CurrencyExchangeDir,
+  CurrencyExchangeMode,
   emrToIon,
+  EXCHANGE_FEE_TIERS,
+  formatDecimalIonBreakdown,
   formatMat,
   generateAvailablePaymentNumber,
   generateBankTxId,
   generateDocId,
   ionToEmr,
+  roundIonTenths,
 } from '../lib/currency';
 import { verifySecret } from '../lib/security';
 import { getBankAccountLimits, getCardLimits } from '../lib/bankLimits';
@@ -49,7 +55,7 @@ import { QuickPayCustomerPanel } from './QuickPayCustomerPanel';
 import { DynamicUpiQrCard, formatPaymentNumberDisplay } from './DynamicUpiQrCard';
 import { FlexiblePaymentSelector, PriorityTierPicker } from './FlexiblePaymentSelector';
 
-type PayMode = 'send' | 'paynum' | 'quickpay' | 'bills' | 'self';
+type PayMode = 'send' | 'paynum' | 'quickpay' | 'bills' | 'self' | 'exchange';
 
 interface PaymentReceipt {
   txId: string;
@@ -184,6 +190,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
 
   const [recipientQuery, setRecipientQuery] = useState('');
   const [sendAmount, setSendAmount] = useState('');
+  const [sendCurrency, setSendCurrency] = useState<'EMR' | 'MAT'>('EMR');
   const [sendNote, setSendNote] = useState('');
 
   // Payment Number & Dynamic UPI Request State
@@ -233,7 +240,15 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   const [selfFromId, setSelfFromId] = useState<string>(myBanks[0]?.id || '');
   const [selfToId, setSelfToId] = useState<string>(myBanks[1]?.id || '');
   const [selfAmount, setSelfAmount] = useState('');
+  const [selfCurrency, setSelfCurrency] = useState<'EMR' | 'MAT'>('EMR');
   const [selfNote, setSelfNote] = useState('');
+
+  // Self Currency Exchange state (tiered fees + exact-target gross-up)
+  const [exBankId, setExBankId] = useState<string>(myBanks[0]?.id || '');
+  const [exDir, setExDir] = useState<CurrencyExchangeDir>('MAT_TO_EMR');
+  const [exMode, setExMode] = useState<CurrencyExchangeMode>('spend');
+  const [exAmount, setExAmount] = useState('');
+  const [exNote, setExNote] = useState('');
 
   // Recent payments search
   const [historySearch, setHistorySearch] = useState('');
@@ -634,6 +649,23 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   }, [boostDocQuery, sortedPendingApprovals, myPendingApprovals]);
 
   const totalEmr = myBanks.reduce((sum, b) => sum + (b.emeraldBalance ?? 0), 0);
+  const totalMatIon = roundIonTenths(
+    myBanks.reduce((sum, b) => sum + (b.matVaultIon ?? 0), 0)
+  );
+  const effectiveExBank = useMemo(
+    () => myBanks.find((b) => b.id === exBankId) || myBanks[0] || null,
+    [myBanks, exBankId]
+  );
+  const exQuote = useMemo(
+    () =>
+      calculateCurrencyExchange({
+        dir: exDir,
+        mode: exMode,
+        amount: Number(exAmount) || 0,
+        emrPerIon,
+      }),
+    [exDir, exMode, exAmount, emrPerIon]
+  );
   const totalCreditDue = myCreditCardsWithDue.reduce(
     (sum, c) => sum + calculateMonthlyCreditCardInterest(c).totalDueEmr,
     0
@@ -702,10 +734,52 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   };
 
   // Helper: Validate Own Bank Account or RuPay Credit UPI Source (per-tab)
-  const validateCitizenUpiSource = (amt: number, tab: 'send' | 'paynum') => {
+  const validateCitizenUpiSource = (
+    amt: number,
+    tab: 'send' | 'paynum',
+    currency: 'EMR' | 'MAT' = 'EMR'
+  ) => {
     const key = tab === 'paynum' ? effectivePayNumSourceKey : effectiveSendSourceKey;
     const selectedSourceCard = resolveCardFromSourceKey(key);
     const selectedSourceBank = resolveBankFromSourceKey(key);
+
+    if (currency === 'MAT') {
+      if (selectedSourceCard) {
+        return {
+          ok: false as const,
+          error: 'MAT (ION) transfers are bank-to-bank only. Select a bank account instead of a card.',
+        };
+      }
+      if (!selectedSourceBank || (selectedSourceBank.status || 'Active') !== 'Active') {
+        return { ok: false as const, error: 'Select an active Civic Bank account to send MAT.' };
+      }
+      const eqEmr = ionToEmr(amt, emrPerIon);
+      const limits = getBankAccountLimits(selectedSourceBank);
+      if (eqEmr > limits.upiPayLimitEmr) {
+        return {
+          ok: false as const,
+          error: `Exceeds ${selectedSourceBank.docId} UPI Pay Limit (~${eqEmr.toLocaleString()} EMR vs ${limits.upiPayLimitEmr.toLocaleString()} EMR).`,
+        };
+      }
+      if ((selectedSourceBank.matVaultIon ?? 0) < amt) {
+        return {
+          ok: false as const,
+          error: `Insufficient MAT in ${selectedSourceBank.docId} (${(selectedSourceBank.matVaultIon ?? 0).toFixed(1)} ION available).`,
+        };
+      }
+      const expectedPinHash = selectedSourceBank.upiPinSet
+        ? selectedSourceBank.upiPinHash
+        : undefined;
+      return {
+        ok: true as const,
+        kind: 'bank' as const,
+        bank: selectedSourceBank,
+        expectedPinHash,
+        fromLabel: `${selectedSourceBank.docId} · ${selectedSourceBank.accountLabel || selectedSourceBank.accountType || 'Savings'}`,
+        methodLabel: `Bank MAT UPI (${selectedSourceBank.docId})`,
+        senderHandle: selectedSourceBank.upiIds?.[0] || citizen.username,
+      };
+    }
 
     if (selectedSourceCard) {
       if (selectedSourceCard.status !== 'Active') {
@@ -797,9 +871,11 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     e.preventDefault();
     if (busy) return;
 
-    const amt = Number(sendAmount);
+    const isMat = sendCurrency === 'MAT';
+    const rawAmt = Number(sendAmount);
+    const amt = isMat ? roundIonTenths(rawAmt) : rawAmt;
     if (!Number.isFinite(amt) || amt <= 0) {
-      notify('Enter a valid EMR amount greater than 0.', 'error');
+      notify(`Enter a valid ${isMat ? 'ION' : 'EMR'} amount greater than 0.`, 'error');
       return;
     }
 
@@ -818,7 +894,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     const recipientInput = recipientQuery.trim();
     const memoClean = sendNote.trim().slice(0, 100);
 
-    const sourceCheck = validateCitizenUpiSource(amt, 'send');
+    const sourceCheck = validateCitizenUpiSource(amt, 'send', sendCurrency);
     if (!sourceCheck.ok) {
       notify(sourceCheck.error, 'error');
       return;
@@ -832,6 +908,91 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     const executeSend = async () => {
       setBusy(true);
       try {
+        if (isMat && sourceCheck.kind === 'bank') {
+          const txId = generateBankTxId('UP', sourceCheck.bank.branchCode || 'MAT');
+          const timestamp = new Date().toISOString();
+          const txNote =
+            memoClean ||
+            `MAT UPI (${amt.toFixed(1)} ION) to ${receiverBusinessName ? `${receiverBusinessName} (${recipientInput})` : recipientInput}`;
+
+          const outTx: BankTransaction = {
+            id: `tx_${Date.now()}_matout`,
+            txId,
+            timestamp,
+            type: 'UPIPayment',
+            amountIon: -amt,
+            counterparty: receiverLabel,
+            upiId: recipientInput,
+            branchCode: sourceCheck.bank.branchCode,
+            merchantId: receiverMerchant?.id,
+            merchantDocId: receiverMerchant?.docId,
+            merchantName: receiverBusinessName,
+            paymentMethod: 'UPI',
+            cardTaxEmr: 0,
+            cardTaxPaidBy: 'Free',
+            note: txNote,
+          };
+          const inTx: BankTransaction = {
+            id: `tx_${Date.now()}_matin`,
+            txId,
+            timestamp,
+            type: 'UPIPayment',
+            amountIon: amt,
+            counterparty: citizen.username,
+            upiId: sourceCheck.senderHandle,
+            branchCode: receiverBank.branchCode,
+            merchantId: receiverMerchant?.id,
+            merchantDocId: receiverMerchant?.docId,
+            merchantName: receiverBusinessName,
+            paymentMethod: 'UPI',
+            cardTaxEmr: 0,
+            cardTaxPaidBy: 'Free',
+            note: memoClean || `MAT UPI received from ${citizen.username} (${amt.toFixed(1)} ION)`,
+          };
+
+          await upsertDoc('finance', sourceCheck.bank.id, {
+            matVaultIon: roundIonTenths(Math.max(0, (sourceCheck.bank.matVaultIon ?? 0) - amt)),
+            lastMovementAt: timestamp,
+            transactions: [outTx, ...(sourceCheck.bank.transactions || [])].slice(0, 100),
+          });
+          await upsertDoc('finance', receiverBank.id, {
+            matVaultIon: roundIonTenths((receiverBank.matVaultIon ?? 0) + amt),
+            lastMovementAt: timestamp,
+            transactions: [inTx, ...(receiverBank.transactions || [])].slice(0, 100),
+          });
+
+          const eqEmr = ionToEmr(amt, emrPerIon);
+          await maybeEmitBigPaymentAlert(
+            sourceCheck.bank,
+            eqEmr,
+            `Big MAT Payment Sent (${amt.toFixed(1)} ION)`,
+            `${amt.toFixed(1)} ION (~${eqEmr.toLocaleString()} EMR) sent bank-to-bank to ${recipientInput}. Receipt ${txId}.`
+          );
+          if (receiverBank.citizenDocId !== citizen.docId) {
+            await maybeEmitBigPaymentAlert(
+              receiverBank,
+              eqEmr,
+              `Big MAT Payment Received (${amt.toFixed(1)} ION)`,
+              `${amt.toFixed(1)} ION (~${eqEmr.toLocaleString()} EMR) received from ${citizen.username}. Receipt ${txId}.`
+            );
+          }
+
+          setReceipt({
+            txId,
+            title: 'MAT Payment Sent',
+            amountLabel: `${amt.toFixed(1)} ION (${formatMat(amt)})`,
+            fromLabel: sourceCheck.fromLabel,
+            toLabel: `${receiverLabel} (${recipientInput})`,
+            methodLabel: sourceCheck.methodLabel,
+            timestamp,
+            note: memoClean || undefined,
+          });
+          setSendAmount('');
+          setSendNote('');
+          notify(`Sent ${amt.toFixed(1)} ION to ${receiverLabel} (${txId})`, 'success');
+          return;
+        }
+
         const isRupay = sourceCheck.kind === 'rupay';
         const txId = generateBankTxId(
           isRupay ? 'CC' : 'UP',
@@ -971,8 +1132,10 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
 
     requestAuthOrRun(
       sourceCheck.expectedPinHash,
-      'Authorize Payment',
-      `Paying ${amt.toLocaleString()} EMR to ${receiverLabel} using ${sourceCheck.methodLabel}.`,
+      isMat ? 'Authorize MAT Payment' : 'Authorize Payment',
+      isMat
+        ? `Sending ${amt.toFixed(1)} ION (${formatMat(amt)}) bank-to-bank to ${receiverLabel}.`
+        : `Paying ${amt.toLocaleString()} EMR to ${receiverLabel} using ${sourceCheck.methodLabel}.`,
       sourceCheck.kind === 'rupay' ? 'Card / UPI PIN' : 'UPI PIN',
       executeSend
     );
@@ -1673,12 +1836,22 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       return;
     }
 
-    const amt = Number(selfAmount);
+    const isMat = selfCurrency === 'MAT';
+    const rawAmt = Number(selfAmount);
+    const amt = isMat ? roundIonTenths(rawAmt) : rawAmt;
     if (!Number.isFinite(amt) || amt <= 0) {
-      notify('Enter a valid EMR amount greater than 0.', 'error');
+      notify(`Enter a valid ${isMat ? 'ION' : 'EMR'} amount greater than 0.`, 'error');
       return;
     }
-    if ((effectiveSelfFrom.emeraldBalance ?? 0) < amt) {
+    if (isMat) {
+      if ((effectiveSelfFrom.matVaultIon ?? 0) < amt) {
+        notify(
+          `Insufficient MAT in ${effectiveSelfFrom.docId} (${(effectiveSelfFrom.matVaultIon ?? 0).toFixed(1)} ION available).`,
+          'error'
+        );
+        return;
+      }
+    } else if ((effectiveSelfFrom.emeraldBalance ?? 0) < amt) {
       notify(
         `Insufficient EMR in ${effectiveSelfFrom.docId} (${(effectiveSelfFrom.emeraldBalance ?? 0).toLocaleString()} EMR available).`,
         'error'
@@ -1699,10 +1872,10 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           txId,
           timestamp,
           type: 'Transfer',
-          amountEmr: -amt,
+          ...(isMat ? { amountIon: -amt } : { amountEmr: -amt }),
           counterparty: `${effectiveSelfTo.docId} (${effectiveSelfTo.accountLabel || effectiveSelfTo.accountType || 'Account'})`,
           branchCode: effectiveSelfFrom.branchCode,
-          note: memoClean || `Self-transfer to ${effectiveSelfTo.docId}`,
+          note: memoClean || `${isMat ? 'MAT ' : ''}Self-transfer to ${effectiveSelfTo.docId}`,
         };
 
         const inTx: BankTransaction = {
@@ -1710,35 +1883,48 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           txId,
           timestamp,
           type: 'Transfer',
-          amountEmr: amt,
+          ...(isMat ? { amountIon: amt } : { amountEmr: amt }),
           counterparty: `${effectiveSelfFrom.docId} (${effectiveSelfFrom.accountLabel || effectiveSelfFrom.accountType || 'Account'})`,
           branchCode: effectiveSelfTo.branchCode,
-          note: memoClean || `Self-transfer from ${effectiveSelfFrom.docId}`,
+          note: memoClean || `${isMat ? 'MAT ' : ''}Self-transfer from ${effectiveSelfFrom.docId}`,
         };
 
-        await upsertDoc('finance', effectiveSelfFrom.id, {
-          emeraldBalance: Number(Math.max(0, (effectiveSelfFrom.emeraldBalance ?? 0) - amt).toFixed(2)),
-          transactions: [outTx, ...(effectiveSelfFrom.transactions || [])].slice(0, 100),
-        });
+        if (isMat) {
+          await upsertDoc('finance', effectiveSelfFrom.id, {
+            matVaultIon: roundIonTenths(Math.max(0, (effectiveSelfFrom.matVaultIon ?? 0) - amt)),
+            transactions: [outTx, ...(effectiveSelfFrom.transactions || [])].slice(0, 100),
+          });
+          await upsertDoc('finance', effectiveSelfTo.id, {
+            matVaultIon: roundIonTenths((effectiveSelfTo.matVaultIon ?? 0) + amt),
+            transactions: [inTx, ...(effectiveSelfTo.transactions || [])].slice(0, 100),
+          });
+        } else {
+          await upsertDoc('finance', effectiveSelfFrom.id, {
+            emeraldBalance: Number(Math.max(0, (effectiveSelfFrom.emeraldBalance ?? 0) - amt).toFixed(2)),
+            transactions: [outTx, ...(effectiveSelfFrom.transactions || [])].slice(0, 100),
+          });
+          await upsertDoc('finance', effectiveSelfTo.id, {
+            emeraldBalance: Number(((effectiveSelfTo.emeraldBalance ?? 0) + amt).toFixed(2)),
+            transactions: [inTx, ...(effectiveSelfTo.transactions || [])].slice(0, 100),
+          });
+        }
 
-        await upsertDoc('finance', effectiveSelfTo.id, {
-          emeraldBalance: Number(((effectiveSelfTo.emeraldBalance ?? 0) + amt).toFixed(2)),
-          transactions: [inTx, ...(effectiveSelfTo.transactions || [])].slice(0, 100),
-        });
-
+        const amtLabel = isMat
+          ? `${amt.toFixed(1)} ION (${formatMat(amt)})`
+          : `${amt.toLocaleString()} EMR`;
         setReceipt({
           txId,
-          title: 'Self Transfer Complete',
-          amountLabel: `${amt.toLocaleString()} EMR`,
+          title: isMat ? 'MAT Self Transfer Complete' : 'Self Transfer Complete',
+          amountLabel: amtLabel,
           fromLabel: `${effectiveSelfFrom.docId} · ${effectiveSelfFrom.accountLabel || effectiveSelfFrom.accountType || 'Savings'}`,
           toLabel: `${effectiveSelfTo.docId} · ${effectiveSelfTo.accountLabel || effectiveSelfTo.accountType || 'Account'}`,
-          methodLabel: 'Internal Account Transfer',
+          methodLabel: isMat ? 'Internal MAT Transfer' : 'Internal Account Transfer',
           timestamp,
           note: memoClean || undefined,
         });
         setSelfAmount('');
         setSelfNote('');
-        notify(`Transferred ${amt.toLocaleString()} EMR to ${effectiveSelfTo.docId} (${txId})`, 'success');
+        notify(`Transferred ${amtLabel} to ${effectiveSelfTo.docId} (${txId})`, 'success');
       } catch (err) {
         notify(
           err instanceof Error ? err.message : 'Self transfer failed.',
@@ -1752,22 +1938,135 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     const pinHash = effectiveSelfFrom.upiPinSet ? effectiveSelfFrom.upiPinHash : undefined;
     requestAuthOrRun(
       pinHash,
-      'Authorize Self Transfer',
-      `Moving ${amt.toLocaleString()} EMR from ${effectiveSelfFrom.docId} to ${effectiveSelfTo.docId}.`,
+      isMat ? 'Authorize MAT Self Transfer' : 'Authorize Self Transfer',
+      `Moving ${isMat ? `${amt.toFixed(1)} ION` : `${amt.toLocaleString()} EMR`} from ${effectiveSelfFrom.docId} to ${effectiveSelfTo.docId}.`,
       'UPI PIN',
       executeSelfTransfer
     );
   };
 
+  // ---------------------------------------------------------------------------
+  // 5. Self Currency Exchange (ION <-> EMR · Tiered Fee + Exact-Target Gross-Up)
+  // ---------------------------------------------------------------------------
+  const handleSelfExchange = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    if (!effectiveExBank) {
+      notify('Open a Civic Bank account to exchange currencies.', 'error');
+      return;
+    }
+    const amt = Number(exAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      notify('Enter a valid amount greater than 0.', 'error');
+      return;
+    }
+    if (exQuote.dir === 'MAT_TO_EMR' && (effectiveExBank.matVaultIon ?? 0) < exQuote.sourceDebitIon) {
+      notify(
+        `Insufficient MAT in ${effectiveExBank.docId}. Need ${exQuote.sourceDebitIon.toFixed(1)} ION (have ${(effectiveExBank.matVaultIon ?? 0).toFixed(1)} ION).`,
+        'error'
+      );
+      return;
+    }
+    if (exQuote.dir === 'EMR_TO_MAT' && (effectiveExBank.emeraldBalance ?? 0) < exQuote.sourceDebitEmr) {
+      notify(
+        `Insufficient EMR in ${effectiveExBank.docId}. Need ${exQuote.sourceDebitEmr.toLocaleString()} EMR (have ${(effectiveExBank.emeraldBalance ?? 0).toLocaleString()} EMR).`,
+        'error'
+      );
+      return;
+    }
+
+    const memoClean = exNote.trim().slice(0, 100);
+    const executeExchange = async () => {
+      setBusy(true);
+      try {
+        const txId = generateBankTxId('TR', effectiveExBank.branchCode || 'FX');
+        const timestamp = new Date().toISOString();
+        const isMatToEmr = exQuote.dir === 'MAT_TO_EMR';
+        const nextEmr = isMatToEmr
+          ? Number(((effectiveExBank.emeraldBalance ?? 0) + exQuote.targetCreditEmr).toFixed(2))
+          : Number(Math.max(0, (effectiveExBank.emeraldBalance ?? 0) - exQuote.sourceDebitEmr).toFixed(2));
+        const nextIon = isMatToEmr
+          ? roundIonTenths(Math.max(0, (effectiveExBank.matVaultIon ?? 0) - exQuote.sourceDebitIon))
+          : roundIonTenths((effectiveExBank.matVaultIon ?? 0) + exQuote.targetCreditIon);
+
+        const exTx: BankTransaction = {
+          id: `tx_${Date.now()}_fx`,
+          txId,
+          timestamp,
+          type: 'Exchange',
+          ...(isMatToEmr
+            ? { amountIon: -exQuote.sourceDebitIon, amountEmr: exQuote.targetCreditEmr }
+            : { amountEmr: -exQuote.sourceDebitEmr, amountIon: exQuote.targetCreditIon }),
+          counterparty: `Currency Exchange (1 ION = ${exQuote.emrPerIon} EMR)`,
+          branchCode: effectiveExBank.branchCode,
+          note:
+            memoClean ||
+            `Self Exchange [${exQuote.tierLabel} · ${exQuote.feePct}%]: ${exQuote.formulaText}`,
+        };
+
+        await upsertDoc('finance', effectiveExBank.id, {
+          emeraldBalance: nextEmr,
+          matVaultIon: nextIon,
+          lastMovementAt: timestamp,
+          transactions: [exTx, ...(effectiveExBank.transactions || [])].slice(0, 100),
+        });
+
+        setReceipt({
+          txId,
+          title: isMatToEmr ? 'ION → EMR Exchange Complete' : 'EMR → ION Exchange Complete',
+          amountLabel: isMatToEmr
+            ? `${exQuote.sourceDebitIon.toFixed(1)} ION → +${exQuote.targetCreditEmr.toLocaleString()} EMR`
+            : `${exQuote.sourceDebitEmr.toLocaleString()} EMR → +${exQuote.targetCreditIon.toFixed(1)} ION`,
+          fromLabel: `${effectiveExBank.docId} · ${effectiveExBank.accountLabel || effectiveExBank.accountType || 'Account'}`,
+          toLabel: `${exQuote.feePct}% Tier (${exQuote.tierLabel}) · 1 ION = ${exQuote.emrPerIon} EMR`,
+          methodLabel: 'Self Currency Exchange',
+          timestamp,
+          note: exQuote.formulaText,
+        });
+        setExAmount('');
+        setExNote('');
+        notify(
+          isMatToEmr
+            ? `Exchanged ${exQuote.sourceDebitIon.toFixed(1)} ION → +${exQuote.targetCreditEmr.toLocaleString()} EMR (${exQuote.feePct}% fee)`
+            : `Exchanged ${exQuote.sourceDebitEmr.toLocaleString()} EMR → +${exQuote.targetCreditIon.toFixed(1)} ION (${exQuote.feePct}% fee)`,
+          'success'
+        );
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Exchange failed.', 'error');
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const pinHash = effectiveExBank.upiPinSet ? effectiveExBank.upiPinHash : undefined;
+    requestAuthOrRun(
+      pinHash,
+      'Authorize Currency Exchange',
+      exQuote.dir === 'MAT_TO_EMR'
+        ? `Converting ${exQuote.sourceDebitIon.toFixed(1)} ION → ${exQuote.targetCreditEmr.toLocaleString()} EMR (${exQuote.feePct}% fee).`
+        : `Converting ${exQuote.sourceDebitEmr.toLocaleString()} EMR → ${exQuote.targetCreditIon.toFixed(1)} ION (${exQuote.feePct}% fee).`,
+      'UPI PIN',
+      executeExchange
+    );
+  };
+
   const parsedSendAmount = Number(sendAmount) || 0;
-  const sendPreviewSource = validateCitizenUpiSource(Math.max(0, parsedSendAmount), 'send');
+  const sendPreviewSource = validateCitizenUpiSource(
+    Math.max(0, parsedSendAmount),
+    'send',
+    sendCurrency
+  );
   const pnPreviewSource = matchedPayRequest
-    ? validateCitizenUpiSource(Number(matchedPayRequest.amountEmr ?? 0), 'paynum')
+    ? validateCitizenUpiSource(Number(matchedPayRequest.amountEmr ?? 0), 'paynum', 'EMR')
     : null;
 
   const billsBadgeCount = totalBillsCount + myPendingApprovals.length;
 
-  const renderUpiSourcePicker = (heading: string, tab: 'send' | 'paynum') => {
+  const renderUpiSourcePicker = (
+    heading: string,
+    tab: 'send' | 'paynum',
+    allowCards = true
+  ) => {
     const activeKey = tab === 'paynum' ? effectivePayNumSourceKey : effectiveSendSourceKey;
     const savedDefaultKey =
       tab === 'paynum' ? citizen.defaultPayNumSourceKey : citizen.defaultSendSourceKey;
@@ -1789,7 +2088,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="block text-xs font-semibold text-slate-700">{heading}</label>
-          {activeKey && (
+          {activeKey && allowCards && (
             <button
               type="button"
               disabled={savingDefaultKey === tab || isCurrentDefault}
@@ -1820,9 +2119,11 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             </button>
           )}
         </div>
-        {myBanks.length === 0 && myRupayCreditCards.length === 0 ? (
+        {myBanks.length === 0 && (!allowCards || myRupayCreditCards.length === 0) ? (
           <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900">
-            Open a Civic Bank account or activate a RuPay Credit Card in the Accounts tab to send UPI payments.
+            {allowCards
+              ? 'Open a Civic Bank account or activate a RuPay Credit Card in the Accounts tab to send UPI payments.'
+              : 'Open a Civic Bank account to send MAT (ION) bank-to-bank transfers.'}
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1852,47 +2153,50 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                     <span className="text-[11px] font-mono text-slate-500 shrink-0">{b.docId}</span>
                   </div>
                   <p className="text-xs font-mono font-bold mt-1 tabular-nums">
-                    {(b.emeraldBalance ?? 0).toLocaleString()} EMR
+                    {allowCards
+                      ? `${(b.emeraldBalance ?? 0).toLocaleString()} EMR`
+                      : `${(b.matVaultIon ?? 0).toFixed(1)} ION`}
                   </p>
                 </button>
               );
             })}
-            {myRupayCreditCards.map((c) => {
-              const key = `card:${c.id}`;
-              const active = activeKey === key;
-              const isDef = savedDefaultKey === key;
-              const limits = getCardLimits(c);
-              const avail = Math.max(
-                0,
-                (c.creditLimitEmr ?? limits.bankSpendingLimitEmr) - (c.creditUsedEmr ?? 0)
-              );
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => setKey(key)}
-                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-emerald-50 border-emerald-700 text-emerald-950'
-                      : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold flex items-center gap-1.5 min-w-0">
-                      <CreditCard className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                      <span className="truncate">RuPay Credit UPI •••• {c.cardLast4}</span>
-                      {isDef && (
-                        <Star className="w-3 h-3 fill-amber-500 text-amber-600 shrink-0" />
-                      )}
-                    </span>
-                    <span className="text-[11px] font-mono text-slate-500 shrink-0">{c.docId}</span>
-                  </div>
-                  <p className="text-xs font-mono font-bold mt-1 tabular-nums">
-                    {avail.toLocaleString()} EMR credit avail.
-                  </p>
-                </button>
-              );
-            })}
+            {allowCards &&
+              myRupayCreditCards.map((c) => {
+                const key = `card:${c.id}`;
+                const active = activeKey === key;
+                const isDef = savedDefaultKey === key;
+                const limits = getCardLimits(c);
+                const avail = Math.max(
+                  0,
+                  (c.creditLimitEmr ?? limits.bankSpendingLimitEmr) - (c.creditUsedEmr ?? 0)
+                );
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setKey(key)}
+                    className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-emerald-50 border-emerald-700 text-emerald-950'
+                        : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold flex items-center gap-1.5 min-w-0">
+                        <CreditCard className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                        <span className="truncate">RuPay Credit UPI •••• {c.cardLast4}</span>
+                        {isDef && (
+                          <Star className="w-3 h-3 fill-amber-500 text-amber-600 shrink-0" />
+                        )}
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-500 shrink-0">{c.docId}</span>
+                    </div>
+                    <p className="text-xs font-mono font-bold mt-1 tabular-nums">
+                      {avail.toLocaleString()} EMR credit avail.
+                    </p>
+                  </button>
+                );
+              })}
           </div>
         )}
       </div>
@@ -1913,7 +2217,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         </div>
 
         {/* Clean Segmented Mode Tabs */}
-        <div className="inline-grid grid-cols-5 bg-white border border-slate-200 rounded-xl p-1 gap-1 self-start sm:self-auto w-full sm:w-auto overflow-x-auto">
+        <div className="inline-grid grid-cols-6 bg-white border border-slate-200 rounded-xl p-1 gap-1 self-start sm:self-auto w-full sm:w-auto overflow-x-auto">
           <button
             type="button"
             onClick={() => setMode('send')}
@@ -1974,6 +2278,18 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             <ArrowLeftRight className="w-3.5 h-3.5" />
             <span>Self</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setMode('exchange')}
+            className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+              mode === 'exchange'
+                ? 'bg-emerald-700 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Exchange</span>
+          </button>
         </div>
       </div>
 
@@ -2032,7 +2348,47 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
               onSubmit={(e) => void handleSendSubmit(e)}
               className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5 shadow-2xs"
             >
-              {renderUpiSourcePicker('Pay From (Your Bank Account or RuPay Credit UPI)', 'send')}
+              {/* Currency Selector: EMR vs MAT (ION Bank-to-Bank Only) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                <span className="text-xs font-semibold text-slate-700">Transfer Currency</span>
+                <div className="inline-flex bg-slate-100 border border-slate-200 rounded-lg p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSendCurrency('EMR')}
+                    className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                      sendCurrency === 'EMR'
+                        ? 'bg-white text-emerald-800 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Emeralds (EMR)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSendCurrency('MAT');
+                      if (effectiveSendSourceKey.startsWith('card:') && myBanks[0]) {
+                        setSendSourceKey(`bank:${myBanks[0].id}`);
+                      }
+                    }}
+                    className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                      sendCurrency === 'MAT'
+                        ? 'bg-white text-indigo-800 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    MAT (ION · Bank Only)
+                  </button>
+                </div>
+              </div>
+
+              {renderUpiSourcePicker(
+                sendCurrency === 'MAT'
+                  ? 'Pay From (Bank Account Only — No Card-to-Bank for MAT)'
+                  : 'Pay From (Your Bank Account or RuPay Credit UPI)',
+                'send',
+                sendCurrency !== 'MAT'
+              )}
 
               {/* Recipient */}
               <div className="space-y-2">
@@ -2135,13 +2491,13 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
               {/* Hero Amount Input */}
               <div className="space-y-2.5">
                 <label className="block text-xs font-semibold text-slate-700">
-                  Amount (EMR)
+                  Amount ({sendCurrency === 'MAT' ? 'ION' : 'EMR'})
                 </label>
                 <div className="relative">
                   <input
                     type="number"
-                    min="0.01"
-                    step="any"
+                    min={sendCurrency === 'MAT' ? '0.1' : '0.01'}
+                    step={sendCurrency === 'MAT' ? '0.1' : 'any'}
                     required
                     inputMode="decimal"
                     value={sendAmount}
@@ -2150,13 +2506,19 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                     className="w-full min-h-[56px] pl-4 pr-16 py-3 text-2xl sm:text-3xl font-bold font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
                   />
                   <span className="absolute right-4 top-1/2 -translate-y-1/2 text-sm font-mono font-bold text-slate-500">
-                    EMR
+                    {sendCurrency === 'MAT' ? 'ION' : 'EMR'}
                   </span>
                 </div>
+                {sendCurrency === 'MAT' && parsedSendAmount > 0 && (
+                  <p className="text-[11px] font-mono text-indigo-800">
+                    {formatDecimalIonBreakdown(parsedSendAmount)} · ≈{' '}
+                    {ionToEmr(parsedSendAmount, emrPerIon).toLocaleString()} EMR
+                  </p>
+                )}
 
                 {/* Quick Amount Increment Buttons */}
                 <div className="flex flex-wrap items-center gap-2">
-                  {QUICK_EMR_AMOUNTS.map((inc) => (
+                  {(sendCurrency === 'MAT' ? [1, 5, 10, 50, 100] : QUICK_EMR_AMOUNTS).map((inc) => (
                     <button
                       key={inc}
                       type="button"
@@ -2218,7 +2580,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                     {busy
                       ? 'Processing Payment...'
                       : parsedSendAmount > 0 && sendPreviewSource.ok
-                        ? `Pay ${parsedSendAmount.toLocaleString()} EMR (${sendPreviewSource.methodLabel})`
+                        ? `Pay ${sendCurrency === 'MAT' ? `${roundIonTenths(parsedSendAmount).toFixed(1)} ION` : `${parsedSendAmount.toLocaleString()} EMR`} (${sendPreviewSource.methodLabel})`
                         : 'Pay Now'}
                   </span>
                 </button>
@@ -2800,13 +3162,39 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                 </div>
               ) : (
                 <form onSubmit={handleSelfTransfer} className="space-y-4">
-                  <div>
-                    <h2 className="text-sm font-bold text-slate-900">
-                      Transfer Between Your Accounts
-                    </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Instant internal EMR movement with zero fees
-                    </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-bold text-slate-900">
+                        Transfer Between Your Accounts
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Instant internal EMR or MAT (ION) movement with zero fees
+                      </p>
+                    </div>
+                    <div className="inline-flex bg-slate-100 border border-slate-200 rounded-lg p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelfCurrency('EMR')}
+                        className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                          selfCurrency === 'EMR'
+                            ? 'bg-white text-emerald-800 shadow-xs'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        EMR
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelfCurrency('MAT')}
+                        className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                          selfCurrency === 'MAT'
+                            ? 'bg-white text-indigo-800 shadow-xs'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        MAT (ION)
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2822,7 +3210,10 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                         {myBanks.map((b) => (
                           <option key={b.id} value={b.id}>
                             {b.docId} · {b.accountLabel || b.accountType} (
-                            {(b.emeraldBalance ?? 0).toLocaleString()} EMR)
+                            {selfCurrency === 'MAT'
+                              ? `${(b.matVaultIon ?? 0).toFixed(1)} ION`
+                              : `${(b.emeraldBalance ?? 0).toLocaleString()} EMR`}
+                            )
                           </option>
                         ))}
                       </select>
@@ -2842,7 +3233,10 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                           .map((b) => (
                             <option key={b.id} value={b.id}>
                               {b.docId} · {b.accountLabel || b.accountType} (
-                              {(b.emeraldBalance ?? 0).toLocaleString()} EMR)
+                              {selfCurrency === 'MAT'
+                                ? `${(b.matVaultIon ?? 0).toFixed(1)} ION`
+                                : `${(b.emeraldBalance ?? 0).toLocaleString()} EMR`}
+                              )
                             </option>
                           ))}
                       </select>
@@ -2851,13 +3245,13 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
 
                   <div className="space-y-2">
                     <label className="block text-xs font-semibold text-slate-700">
-                      Amount (EMR)
+                      Amount ({selfCurrency === 'MAT' ? 'ION' : 'EMR'})
                     </label>
                     <div className="relative">
                       <input
                         type="number"
-                        min="0.01"
-                        step="any"
+                        min={selfCurrency === 'MAT' ? '0.1' : '0.01'}
+                        step={selfCurrency === 'MAT' ? '0.1' : 'any'}
                         required
                         inputMode="decimal"
                         value={selfAmount}
@@ -2866,9 +3260,14 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                         className="w-full min-h-[52px] pl-4 pr-16 py-2.5 text-2xl font-bold font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-emerald-700"
                       />
                       <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-mono font-bold text-slate-500">
-                        EMR
+                        {selfCurrency === 'MAT' ? 'ION' : 'EMR'}
                       </span>
                     </div>
+                    {selfCurrency === 'MAT' && Number(selfAmount) > 0 && (
+                      <p className="text-[11px] font-mono text-indigo-800">
+                        {formatDecimalIonBreakdown(Number(selfAmount))}
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-1.5">
@@ -2896,11 +3295,191 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                     className="w-full min-h-[48px] px-5 py-3 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <ArrowLeftRight className="w-4 h-4" />
-                    <span>{busy ? 'Transferring...' : 'Transfer Now'}</span>
+                    <span>
+                      {busy
+                        ? 'Transferring...'
+                        : selfCurrency === 'MAT'
+                        ? 'Transfer MAT (ION) Now'
+                        : 'Transfer Now'}
+                    </span>
                   </button>
                 </form>
               )}
             </div>
+          )}
+
+          {mode === 'exchange' && (
+            <form
+              onSubmit={handleSelfExchange}
+              className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5 shadow-2xs"
+            >
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Self Currency Exchange (ION ↔ EMR)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Rate: 1 ION = {emrPerIon.toLocaleString()} EMR · Automatic tiered exchange fee
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Bank Account
+                </label>
+                <select
+                  value={effectiveExBank?.id || ''}
+                  onChange={(e) => setExBankId(e.target.value)}
+                  className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl"
+                >
+                  {myBanks.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.docId} · {b.accountLabel || b.accountType} ({(b.emeraldBalance ?? 0).toLocaleString()} EMR · {(b.matVaultIon ?? 0).toFixed(1)} ION)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">Direction</label>
+                  <select
+                    value={exDir}
+                    onChange={(e) => setExDir(e.target.value as CurrencyExchangeDir)}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl"
+                  >
+                    <option value="MAT_TO_EMR">MAT (ION) → Emeralds (EMR)</option>
+                    <option value="EMR_TO_MAT">Emeralds (EMR) → MAT (ION)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">Calculation Mode</label>
+                  <select
+                    value={exMode}
+                    onChange={(e) => setExMode(e.target.value as CurrencyExchangeMode)}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl"
+                  >
+                    <option value="spend">
+                      Convert Exact {exDir === 'MAT_TO_EMR' ? 'ION' : 'EMR'} I Have
+                    </option>
+                    <option value="receive">
+                      Receive Exact {exDir === 'MAT_TO_EMR' ? 'EMR' : 'ION'} (Auto-Add Tax)
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {exMode === 'spend'
+                    ? `Amount to Convert (${exDir === 'MAT_TO_EMR' ? 'ION' : 'EMR'})`
+                    : `Exact Target Wanted (${exDir === 'MAT_TO_EMR' ? 'EMR' : 'ION'})`}
+                </label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    min="0.1"
+                    step="any"
+                    required
+                    inputMode="decimal"
+                    value={exAmount}
+                    onChange={(e) => setExAmount(e.target.value)}
+                    placeholder={exMode === 'receive' ? '100000' : '0'}
+                    className="w-full min-h-[52px] pl-4 pr-16 py-2.5 text-2xl font-bold font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-emerald-700"
+                  />
+                  <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-mono font-bold text-slate-500">
+                    {(exMode === 'spend') === (exDir === 'MAT_TO_EMR') ? 'ION' : 'EMR'}
+                  </span>
+                </div>
+              </div>
+
+              {Number(exAmount) > 0 && (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-700">
+                      Tier Applied: {exQuote.tierLabel}
+                    </span>
+                    <span className="font-mono font-bold text-emerald-800">
+                      {exQuote.feePct}% Fee
+                    </span>
+                  </div>
+                  <p className="font-mono text-slate-800">{exQuote.formulaText}</p>
+                  <div className="pt-2 border-t border-slate-200 grid grid-cols-2 gap-3">
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">You Pay (Deducted)</span>
+                      <span className="font-mono font-bold text-red-700">
+                        {exDir === 'MAT_TO_EMR'
+                          ? `-${exQuote.sourceDebitIon.toFixed(1)} ION`
+                          : `-${exQuote.sourceDebitEmr.toLocaleString()} EMR`}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">You Receive (Credited)</span>
+                      <span className="font-mono font-bold text-emerald-700">
+                        {exDir === 'MAT_TO_EMR'
+                          ? `+${exQuote.targetCreditEmr.toLocaleString()} EMR`
+                          : `+${exQuote.targetCreditIon.toFixed(1)} ION`}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-1.5">
+                <p className="text-[11px] font-semibold text-slate-700">
+                  Self-Exchange Fee Tiers (EMR ↔ ION)
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] font-mono">
+                  {EXCHANGE_FEE_TIERS.map((t) => {
+                    const active = Number(exAmount) > 0 && exQuote.feePct === t.feePct;
+                    return (
+                      <div
+                        key={t.label}
+                        className={`px-2 py-1 rounded border flex items-center justify-between gap-1 ${
+                          active
+                            ? 'bg-emerald-50 border-emerald-500 text-emerald-900 font-bold'
+                            : 'bg-slate-50 border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        <span className="truncate">{t.label}</span>
+                        <span>{t.feePct}%</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Note <span className="font-normal text-slate-400">(optional)</span>
+                </label>
+                <input
+                  type="text"
+                  maxLength={100}
+                  value={exNote}
+                  onChange={(e) => setExNote(e.target.value)}
+                  placeholder="Exchange memo..."
+                  className="w-full min-h-[44px] px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-emerald-700"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy || !effectiveExBank || Number(exAmount) <= 0}
+                className="w-full min-h-[48px] px-5 py-3 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <ArrowLeftRight className="w-4 h-4" />
+                <span>
+                  {busy
+                    ? 'Converting...'
+                    : Number(exAmount) > 0
+                    ? exDir === 'MAT_TO_EMR'
+                      ? `Convert ${exQuote.sourceDebitIon.toFixed(1)} ION → ${exQuote.targetCreditEmr.toLocaleString()} EMR`
+                      : `Convert ${exQuote.sourceDebitEmr.toLocaleString()} EMR → ${exQuote.targetCreditIon.toFixed(1)} ION`
+                    : 'Convert Currency'}
+                </span>
+              </button>
+            </form>
           )}
         </div>
 
@@ -2908,10 +3487,20 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         <div className="lg:col-span-5 space-y-5">
           {/* Compact Balance & Dues Strip */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-            <p className="text-xs font-semibold text-slate-500">Available to Spend</p>
-            <p className="text-2xl font-bold font-mono tabular-nums text-slate-900">
-              {totalEmr.toLocaleString()} EMR
-            </p>
+            <div className="flex items-end justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-slate-500">Available to Spend</p>
+                <p className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+                  {totalEmr.toLocaleString()} EMR
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-[11px] font-semibold text-slate-500">MAT Vault</p>
+                <p className="text-base font-bold font-mono tabular-nums text-indigo-800">
+                  {totalMatIon.toFixed(1)} ION
+                </p>
+              </div>
+            </div>
             <div className="pt-2.5 border-t border-slate-100 grid grid-cols-2 gap-3 text-xs">
               <div>
                 <p className="text-slate-500">RuPay Credit Avail.</p>

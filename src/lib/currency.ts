@@ -486,6 +486,218 @@ export function calculateMatToEmrWithFee(
   };
 }
 
+export interface ExchangeFeeTier {
+  label: string;
+  minInclusive: number;
+  maxInclusive: number | null; // null = no upper bound
+  feePct: number;
+}
+
+export const EXCHANGE_FEE_TIERS: ExchangeFeeTier[] = [
+  { label: '< 1,000', minInclusive: 0, maxInclusive: 999.9999, feePct: 5.0 },
+  { label: '1,000 – 9,999', minInclusive: 1000, maxInclusive: 9999.9999, feePct: 4.5 },
+  { label: '10,000 – 14,999', minInclusive: 10000, maxInclusive: 14999.9999, feePct: 4.0 },
+  { label: '15,000 – 19,999', minInclusive: 15000, maxInclusive: 19999.9999, feePct: 3.5 },
+  { label: '20,000 – 49,999', minInclusive: 20000, maxInclusive: 49999.9999, feePct: 3.0 },
+  { label: '50,000 – 100,000', minInclusive: 50000, maxInclusive: 100000, feePct: 2.5 },
+  { label: '100,000+ / > 200,000', minInclusive: 100000.0001, maxInclusive: null, feePct: 2.0 },
+];
+
+export function getTieredExchangeFeePct(amount: number): number {
+  const safe = Math.max(0, Number(amount) || 0);
+  if (safe < 1000) return 5.0;
+  if (safe < 10000) return 4.5;
+  if (safe < 15000) return 4.0;
+  if (safe < 20000) return 3.5;
+  if (safe < 50000) return 3.0;
+  if (safe <= 100000) return 2.5;
+  return 2.0;
+}
+
+export function getExchangeFeeTierLabel(amount: number): string {
+  const safe = Math.max(0, Number(amount) || 0);
+  if (safe < 1000) return '< 1,000';
+  if (safe < 10000) return '1,000–9,999';
+  if (safe < 15000) return '10,000–14,999';
+  if (safe < 20000) return '15,000–19,999';
+  if (safe < 50000) return '20,000–49,999';
+  if (safe <= 100000) return '50,000–100,000';
+  if (safe <= 200000) return '100,000–200,000';
+  return '> 200,000';
+}
+
+export type CurrencyExchangeDir = 'MAT_TO_EMR' | 'EMR_TO_MAT';
+export type CurrencyExchangeMode = 'spend' | 'receive';
+
+export interface CurrencyExchangeQuote {
+  dir: CurrencyExchangeDir;
+  mode: CurrencyExchangeMode;
+  emrPerIon: number;
+  feePct: number;
+  tierLabel: string;
+  isCustomFee: boolean;
+  sourceDebitEmr: number;
+  sourceDebitIon: number;
+  targetCreditEmr: number;
+  targetCreditIon: number;
+  grossEmr: number;
+  feeEmr: number;
+  grossIon: number;
+  feeIon: number;
+  formulaText: string;
+}
+
+/**
+ * Computes bidirectional EMR <-> ION currency exchange with tiered fees or teller custom rates.
+ * - mode === 'spend': deducts exact input amount from source and subtracts fee %.
+ * - mode === 'receive': exact-target gross-up where X - X*(feePct/100) = targetAmount.
+ */
+export function calculateCurrencyExchange(params: {
+  dir: CurrencyExchangeDir;
+  mode: CurrencyExchangeMode;
+  amount: number;
+  emrPerIon: number;
+  customFeePct?: number | null;
+}): CurrencyExchangeQuote {
+  const { dir, mode } = params;
+  const safeAmt = Math.max(0, Number(params.amount) || 0);
+  const rate = Math.max(0.0001, Number(params.emrPerIon) || 1);
+  const hasCustomFee =
+    params.customFeePct !== undefined &&
+    params.customFeePct !== null &&
+    Number.isFinite(Number(params.customFeePct));
+  const feePct = hasCustomFee
+    ? Math.min(50, Math.max(0, Number(params.customFeePct)))
+    : getTieredExchangeFeePct(safeAmt);
+  const tierLabel = hasCustomFee ? 'Custom Teller Rate' : getExchangeFeeTierLabel(safeAmt);
+  const r = feePct / 100;
+
+  if (safeAmt <= 0) {
+    return {
+      dir,
+      mode,
+      emrPerIon: rate,
+      feePct,
+      tierLabel,
+      isCustomFee: hasCustomFee,
+      sourceDebitEmr: 0,
+      sourceDebitIon: 0,
+      targetCreditEmr: 0,
+      targetCreditIon: 0,
+      grossEmr: 0,
+      feeEmr: 0,
+      grossIon: 0,
+      feeIon: 0,
+      formulaText: 'Enter an amount greater than 0',
+    };
+  }
+
+  if (dir === 'MAT_TO_EMR') {
+    if (mode === 'spend') {
+      const sourceDebitIon = roundIonTenths(safeAmt);
+      const grossEmr = ionToEmr(sourceDebitIon, rate);
+      const feeEmr = Number(((grossEmr * feePct) / 100).toFixed(2));
+      const targetCreditEmr = Number(Math.max(0, grossEmr - feeEmr).toFixed(2));
+      const feeIon = roundIonTenths((sourceDebitIon * feePct) / 100);
+      return {
+        dir,
+        mode,
+        emrPerIon: rate,
+        feePct,
+        tierLabel,
+        isCustomFee: hasCustomFee,
+        sourceDebitEmr: 0,
+        sourceDebitIon,
+        targetCreditEmr,
+        targetCreditIon: 0,
+        grossEmr,
+        feeEmr,
+        grossIon: sourceDebitIon,
+        feeIon,
+        formulaText: `${grossEmr.toLocaleString()} EMR - ${feeEmr.toLocaleString()} EMR (${feePct}%) = ${targetCreditEmr.toLocaleString()} EMR`,
+      };
+    }
+
+    // mode === 'receive': user wants exact targetCreditEmr => X - X*(feePct/100) = target
+    const targetCreditEmr = Number(safeAmt.toFixed(2));
+    const grossEmr = Number((targetCreditEmr / (1 - r)).toFixed(2));
+    const feeEmr = Number(Math.max(0, grossEmr - targetCreditEmr).toFixed(2));
+    const sourceDebitIon = Math.ceil((grossEmr / rate) * 10 - 1e-9) / 10;
+    const feeIon = roundIonTenths((sourceDebitIon * feePct) / 100);
+    return {
+      dir,
+      mode,
+      emrPerIon: rate,
+      feePct,
+      tierLabel,
+      isCustomFee: hasCustomFee,
+      sourceDebitEmr: 0,
+      sourceDebitIon,
+      targetCreditEmr,
+      targetCreditIon: 0,
+      grossEmr,
+      feeEmr,
+      grossIon: sourceDebitIon,
+      feeIon,
+      formulaText: `${grossEmr.toLocaleString()} EMR - ${feeEmr.toLocaleString()} EMR (${feePct}%) = ${targetCreditEmr.toLocaleString()} EMR`,
+    };
+  }
+
+  // EMR_TO_MAT
+  if (mode === 'spend') {
+    const sourceDebitEmr = Number(safeAmt.toFixed(2));
+    const grossIon = sourceDebitEmr / rate;
+    const feeEmr = Number(((sourceDebitEmr * feePct) / 100).toFixed(2));
+    const netEmrAfterFee = Math.max(0, sourceDebitEmr - feeEmr);
+    const targetCreditIon = roundIonTenths(netEmrAfterFee / rate);
+    const feeIon = roundIonTenths(Math.max(0, grossIon - targetCreditIon));
+    return {
+      dir,
+      mode,
+      emrPerIon: rate,
+      feePct,
+      tierLabel,
+      isCustomFee: hasCustomFee,
+      sourceDebitEmr,
+      sourceDebitIon: 0,
+      targetCreditEmr: 0,
+      targetCreditIon,
+      grossEmr: sourceDebitEmr,
+      feeEmr,
+      grossIon: roundIonTenths(grossIon),
+      feeIon,
+      formulaText: `${roundIonTenths(grossIon).toLocaleString()} ION - ${feeIon.toLocaleString()} ION (${feePct}%) = ${targetCreditIon.toLocaleString()} ION`,
+    };
+  }
+
+  // mode === 'receive': user wants exact targetCreditIon => X - X*(feePct/100) = target
+  const targetCreditIon = roundIonTenths(safeAmt);
+  const rawGrossIon = targetCreditIon / (1 - r);
+  const grossIon = Math.ceil(rawGrossIon * 10 - 1e-9) / 10;
+  const feeIon = roundIonTenths(Math.max(0, grossIon - targetCreditIon));
+  const sourceDebitEmr = Number((rawGrossIon * rate).toFixed(2));
+  const baseEmrValue = Number((targetCreditIon * rate).toFixed(2));
+  const feeEmr = Number(Math.max(0, sourceDebitEmr - baseEmrValue).toFixed(2));
+  return {
+    dir,
+    mode,
+    emrPerIon: rate,
+    feePct,
+    tierLabel,
+    isCustomFee: hasCustomFee,
+    sourceDebitEmr,
+    sourceDebitIon: 0,
+    targetCreditEmr: 0,
+    targetCreditIon,
+    grossEmr: sourceDebitEmr,
+    feeEmr,
+    grossIon,
+    feeIon,
+    formulaText: `${grossIon.toLocaleString()} ION - ${feeIon.toLocaleString()} ION (${feePct}%) = ${targetCreditIon.toLocaleString()} ION`,
+  };
+}
+
+
 export interface EvaluatedPhysicalCurrency {
   totalEmr: number;
   netUnits: number;
