@@ -879,6 +879,10 @@ export function CardRewardsAndGamblePanel({
   };
 
   const handleOpenUpgradeRewards = (card: FinanceRecord) => {
+    if (!canManageRewards && !isGovTeller) {
+      notify('Only a Bank Teller or Manager can change a card’s rewards tier.', 'error');
+      return;
+    }
     if (upgradingCardId === card.id) {
       setUpgradingCardId(null);
       return;
@@ -893,16 +897,18 @@ export function CardRewardsAndGamblePanel({
   };
 
   const handleConfirmUpgradeRewards = async (card: FinanceRecord) => {
+    const isTellerEdit = canManageRewards || isGovTeller;
+    if (!isTellerEdit) {
+      notify('Only a Bank Teller or Manager can change a card’s rewards tier.', 'error');
+      return;
+    }
     const targetRT = rewardTiers.find((rt) => rt.id === upgradeTargetRTierId);
     if (!targetRT) return;
-    const isTellerEdit = canManageRewards || isGovTeller;
-    const targetCT = isTellerEdit
-      ? cardTiers.find(
-          (t) =>
-            t.id === upgradeTargetCTierId &&
-            (!card.cardNetwork || t.networks.includes(card.cardNetwork as 'Visa' | 'Mastercard'))
-        )
-      : undefined;
+    const targetCT = cardTiers.find(
+      (t) =>
+        t.id === upgradeTargetCTierId &&
+        (!card.cardNetwork || t.networks.includes(card.cardNetwork as 'Visa' | 'Mastercard'))
+    );
 
     if (
       targetCT &&
@@ -1822,26 +1828,27 @@ export function CardRewardsAndGamblePanel({
                           Reward Tier R{rTier.rank}
                           {cardBoost > 0 ? ` · +${cardBoost}% extra cashback` : ''}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenUpgradeRewards(card)}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded hover:bg-indigo-100 cursor-pointer"
-                        >
-                          <TrendingUp className="w-3 h-3" />
-                          {isUpgrading
-                            ? 'Close'
-                            : canManageRewards || isGovTeller
-                            ? 'Change Tier / Rewards'
-                            : 'Upgrade Rewards'}
-                        </button>
+                        {canManageRewards || isGovTeller ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenUpgradeRewards(card)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded hover:bg-indigo-100 cursor-pointer"
+                          >
+                            <TrendingUp className="w-3 h-3" />
+                            {isUpgrading ? 'Close' : 'Change Tier / Rewards'}
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500">
+                            <Lock className="w-3 h-3 text-slate-400" />
+                            Teller / Manager only
+                          </span>
+                        )}
                       </div>
 
-                      {isUpgrading && (
+                      {isUpgrading && (canManageRewards || isGovTeller) && (
                         <div className="bg-white border border-indigo-200 rounded-md p-2.5 space-y-2 text-[11px]">
                           <p className="font-semibold text-indigo-950">
-                            {canManageRewards || isGovTeller
-                              ? 'Change Card Tier & Rewards Settings'
-                              : 'Upgrade Rewards Settings'}
+                            Change Card Tier &amp; Rewards Settings
                           </p>
                           {(canManageRewards || isGovTeller) && (
                             <div>

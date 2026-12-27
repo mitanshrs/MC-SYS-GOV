@@ -81,6 +81,18 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || (data[field] is list && data[field].size() <= maxItems);
     }
 
+    function isStrMax(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNonNegNum(val) {
+      return val is number && val >= 0;
+    }
+
+    function isRangeNum(val, maxVal) {
+      return val is number && val >= 0 && val <= maxVal;
+    }
+
     function isValidApprovalStatus(val) {
       return val in ['Pending_Gov_Worker', 'Pending_Official_Gov', 'Approved', 'Declined'];
     }
@@ -843,38 +855,59 @@ service cloud.firestore {
     }
 
     function isValidDepositCheckFields(data) {
-      return isValidOptionalString(data, 'citizenDocId', 40)
-        && isValidOptionalString(data, 'bankAccountId', 128)
-        && isValidOptionalString(data, 'bankDocId', 40)
-        && isValidOptionalString(data, 'branchCode', 32)
-        && isValidOptionalString(data, 'branchName', 120)
-        && isValidOptionalString(data, 'depositTxId', 40)
-        && isValidOptionalEnum(data, 'chestStatus', ['InChest', 'InSafe', 'HeldMismatch'])
-        && isValidOptionalEnum(data, 'verificationStatus', ['PendingCheck', 'RecheckRequired', 'Verified', 'ReversedMismatch', 'Closed'])
-        && isValidOptionalEnum(data, 'depositAssetType', ['EMR', 'MAT', 'MIXED'])
-        && isValidOptionalNonNegNumber(data, 'expectedEmr')
-        && isValidOptionalNonNegNumber(data, 'expectedMatIon')
-        && isValidOptionalNonNegNumber(data, 'creditedEmr')
-        && isValidOptionalNonNegNumber(data, 'creditedMatIon')
-        && isValidOptionalBool(data, 'conversionApplied')
-        && isValidOptionalNonNegNumber(data, 'conversionFeePct')
-        && isValidOptionalNonNegNumber(data, 'conversionFeeEmr')
-        && isValidOptionalNonNegNumber(data, 'stacksUsed')
-        && isValidOptionalBool(data, 'boxUsed')
-        && isValidOptionalString(data, 'expectedCountsSummary', 320)
-        && isValidOptionalString(data, 'counted1Summary', 320)
-        && isValidOptionalString(data, 'counted2Summary', 320)
-        && isValidOptionalNonNegNumber(data, 'mismatchAttempts')
-        && (!('mismatchAttempts' in data) || data.mismatchAttempts == null || data.mismatchAttempts <= 10)
-        && isValidOptionalString(data, 'reversalTxId', 40)
-        && isValidOptionalEnum(data, 'depositorCheckStatus', ['Pending', 'Responded'])
-        && isValidOptionalString(data, 'depositorResponse', 320)
-        && isValidOptionalEnum(data, 'tellerCheckStatus', ['Pending', 'Responded'])
-        && isValidOptionalString(data, 'tellerResponse', 320)
-        && isValidOptionalString(data, 'status', 40)
-        && isValidOptionalString(data, 'madeByMark', 80)
-        && isValidOptionalString(data, 'approvedByMark', 80)
-        && isValidOptionalString(data, 'approvalStatus', 40);
+      return isStrMax(data.get('citizenDocId', ''), 40)
+        && isStrMax(data.get('bankAccountId', ''), 128)
+        && isStrMax(data.get('bankDocId', ''), 40)
+        && isStrMax(data.get('branchCode', ''), 32)
+        && isStrMax(data.get('branchName', ''), 120)
+        && isStrMax(data.get('depositTxId', ''), 40)
+        && data.get('chestStatus', 'InChest') in ['InChest', 'InSafe', 'HeldMismatch']
+        && data.get('verificationStatus', 'PendingCheck') in ['PendingCheck', 'RecheckRequired', 'Verified', 'ReversedMismatch', 'Closed']
+        && data.get('depositAssetType', 'EMR') in ['EMR', 'MAT', 'MIXED']
+        && isNonNegNum(data.get('expectedEmr', 0))
+        && isNonNegNum(data.get('expectedMatIon', 0))
+        && isNonNegNum(data.get('creditedEmr', 0))
+        && isNonNegNum(data.get('creditedMatIon', 0))
+        && data.get('conversionApplied', false) is bool
+        && isNonNegNum(data.get('conversionFeePct', 0))
+        && isNonNegNum(data.get('conversionFeeEmr', 0))
+        && isNonNegNum(data.get('stacksUsed', 0))
+        && data.get('boxUsed', false) is bool
+        && isStrMax(data.get('expectedCountsSummary', ''), 320)
+        && isStrMax(data.get('counted1Summary', ''), 320)
+        && isStrMax(data.get('counted2Summary', ''), 320)
+        && isRangeNum(data.get('mismatchAttempts', 0), 10)
+        && isStrMax(data.get('reversalTxId', ''), 40)
+        && data.get('depositorCheckStatus', 'Pending') in ['Pending', 'Responded']
+        && isStrMax(data.get('depositorResponse', ''), 320)
+        && data.get('tellerCheckStatus', 'Pending') in ['Pending', 'Responded']
+        && isStrMax(data.get('tellerResponse', ''), 320)
+        && isStrMax(data.get('status', ''), 40)
+        && isStrMax(data.get('madeByMark', ''), 80)
+        && isStrMax(data.get('approvedByMark', ''), 80)
+        && isStrMax(data.get('approvalStatus', ''), 40);
+    }
+
+    function isValidDepositCheckUpdate(data, diffKeys) {
+      return diffKeys.hasOnly([
+          'chestStatus', 'verificationStatus', 'counted1Summary', 'counted2Summary',
+          'mismatchAttempts', 'reversalTxId', 'depositorCheckStatus',
+          'depositorResponse', 'tellerCheckStatus', 'tellerResponse',
+          'status', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
+        ])
+        && (!diffKeys.hasAny(['chestStatus']) || data.get('chestStatus', 'InChest') in ['InChest', 'InSafe', 'HeldMismatch'])
+        && (!diffKeys.hasAny(['verificationStatus']) || data.get('verificationStatus', 'PendingCheck') in ['PendingCheck', 'RecheckRequired', 'Verified', 'ReversedMismatch', 'Closed'])
+        && (!diffKeys.hasAny(['counted1Summary']) || isStrMax(data.get('counted1Summary', ''), 320))
+        && (!diffKeys.hasAny(['counted2Summary']) || isStrMax(data.get('counted2Summary', ''), 320))
+        && (!diffKeys.hasAny(['mismatchAttempts']) || isRangeNum(data.get('mismatchAttempts', 0), 10))
+        && (!diffKeys.hasAny(['reversalTxId']) || isStrMax(data.get('reversalTxId', ''), 40))
+        && (!diffKeys.hasAny(['depositorCheckStatus']) || data.get('depositorCheckStatus', 'Pending') in ['Pending', 'Responded'])
+        && (!diffKeys.hasAny(['depositorResponse']) || isStrMax(data.get('depositorResponse', ''), 320))
+        && (!diffKeys.hasAny(['tellerCheckStatus']) || data.get('tellerCheckStatus', 'Pending') in ['Pending', 'Responded'])
+        && (!diffKeys.hasAny(['tellerResponse']) || isStrMax(data.get('tellerResponse', ''), 320))
+        && (!diffKeys.hasAny(['status']) || isStrMax(data.get('status', ''), 40))
+        && (!diffKeys.hasAny(['approvedByMark']) || isStrMax(data.get('approvedByMark', ''), 80))
+        && (!diffKeys.hasAny(['approvalStatus']) || isStrMax(data.get('approvalStatus', ''), 40));
     }
 
     function isValidDepositCheckRecord(data) {
@@ -1045,14 +1078,7 @@ service cloud.firestore {
               'paidByBankDocId', 'paidByCardLast4', 'paidMethod', 'paidTxId',
               'status', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
             ])) ||
-          (data.kind == 'deposit_check'
-            && isValidDepositCheckFields(data)
-            && diffKeys.hasOnly([
-              'chestStatus', 'verificationStatus', 'counted1Summary', 'counted2Summary',
-              'mismatchAttempts', 'reversalTxId', 'depositorCheckStatus',
-              'depositorResponse', 'tellerCheckStatus', 'tellerResponse',
-              'status', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
-            ])) ||
+          (data.kind == 'deposit_check' && isValidDepositCheckUpdate(data, diffKeys)) ||
           (data.kind == 'tax'
             && isValidTaxFields(data)
             && diffKeys.hasOnly([
