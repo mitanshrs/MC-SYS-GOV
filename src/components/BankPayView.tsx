@@ -1717,7 +1717,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         };
 
         await upsertDoc('finance', effectiveSelfFrom.id, {
-          emeraldBalance: Number(((effectiveSelfFrom.emeraldBalance ?? 0) - amt).toFixed(2)),
+          emeraldBalance: Number(Math.max(0, (effectiveSelfFrom.emeraldBalance ?? 0) - amt).toFixed(2)),
           transactions: [outTx, ...(effectiveSelfFrom.transactions || [])].slice(0, 100),
         });
 

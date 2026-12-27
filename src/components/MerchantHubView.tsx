@@ -1061,7 +1061,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
           }${taxSuffix}`,
         };
         await upsertDoc('finance', customerBank.id, {
-          emeraldBalance: Number(((customerBank.emeraldBalance ?? 0) - customerChargeEmr).toFixed(2)),
+          emeraldBalance: Number(Math.max(0, (customerBank.emeraldBalance ?? 0) - customerChargeEmr).toFixed(2)),
           transactions: [custTx, ...(customerBank.transactions || [])].slice(0, 100),
         });
       }
@@ -1236,6 +1236,20 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       return;
     }
 
+    if (card.cardType !== 'Credit') {
+      if (!linkedBank) {
+        notify('Linked customer bank account not found.', 'error');
+        return;
+      }
+      if ((linkedBank.emeraldBalance ?? 0) < customerChargeEmr) {
+        notify(
+          `Declined — insufficient customer bank balance (${(linkedBank.emeraldBalance ?? 0).toLocaleString()} EMR available, need ${customerChargeEmr.toLocaleString()} EMR).`,
+          'error'
+        );
+        return;
+      }
+    }
+
     const authCheck = getCardVerificationRequirement(card, customerChargeEmr);
     let authMethodLabel = `Card Number (< ${authCheck.expThresholdPct}% of limit)`;
 
@@ -1350,7 +1364,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
           }${cardTaxSuffix}`,
         };
         await upsertDoc('finance', linkedBank.id, {
-          emeraldBalance: Number(((linkedBank.emeraldBalance ?? 0) - customerChargeEmr).toFixed(2)),
+          emeraldBalance: Number(Math.max(0, (linkedBank.emeraldBalance ?? 0) - customerChargeEmr).toFixed(2)),
           transactions: [custTx, ...(linkedBank.transactions || [])].slice(0, 100),
         });
       }
@@ -1617,7 +1631,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
 
       await upsertDoc('finance', merchantPrimaryBank.id, {
         emeraldBalance: Number(
-          ((merchantPrimaryBank.emeraldBalance ?? 0) - unremittedSalesTaxEmr).toFixed(2)
+          Math.max(0, (merchantPrimaryBank.emeraldBalance ?? 0) - unremittedSalesTaxEmr).toFixed(2)
         ),
         transactions: [taxTx, ...(merchantPrimaryBank.transactions || [])].slice(0, 100),
       });
@@ -1685,7 +1699,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       };
 
       await upsertDoc('finance', merchantPrimaryBank.id, {
-        emeraldBalance: Number(((merchantPrimaryBank.emeraldBalance ?? 0) - dueEmr).toFixed(2)),
+        emeraldBalance: Number(Math.max(0, (merchantPrimaryBank.emeraldBalance ?? 0) - dueEmr).toFixed(2)),
         transactions: [taxTx, ...(merchantPrimaryBank.transactions || [])].slice(0, 100),
       });
 
