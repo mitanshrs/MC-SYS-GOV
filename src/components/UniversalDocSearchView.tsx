@@ -10,6 +10,11 @@ import {
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import { formatMat } from '../lib/currency';
+import {
+  buildTransactionUndoPlan,
+  executeTransactionUndoPlan,
+  TransactionUndoPlan,
+} from '../lib/transactionUndo';
 import { getPassUsageSummary, isPassFullyUsed, isPassReadyForUse } from '../lib/transit';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
 
@@ -38,6 +43,8 @@ export type GovTargetTab =
 type DeleteTarget =
   | { mode: 'collection'; subcollection: string; id: string }
   | { mode: 'civicRecord'; citizenId: string; recordDocId: string }
+  | { mode: 'transaction'; bankId: string; txEntryId: string; txId: string }
+  | { mode: 'depositCheck'; depositCheckId: string; depositTxId?: string }
   | { mode: 'unsupported'; reason: string };
 
 interface IndexedDocument {
@@ -93,6 +100,8 @@ export function UniversalDocSearchView({
     quickPayCodes,
     paymentRequests,
     depositChecks,
+    cardCashbacks,
+    cardGambles,
     taxBills,
     scanLogs,
     operatorSession,
@@ -548,43 +557,67 @@ export function UniversalDocSearchView({
       for (const tx of bk.transactions || []) {
         if (!tx.txId) continue;
         const txPrefix = tx.txId.split('-')[0] || 'TXN';
-        if (
-          txPrefix !== 'DP' &&
-          txPrefix !== 'WD' &&
-          txPrefix !== 'UP' &&
-          txPrefix !== 'CC' &&
-          txPrefix !== 'PN' &&
-          txPrefix !== 'PR'
-        ) {
-          continue;
-        }
+        const txTypeLabel =
+          txPrefix === 'DP'
+            ? tx.type === 'InterestPayout'
+              ? 'Bank Interest Receipt'
+              : 'Bank Deposit Receipt'
+            : txPrefix === 'WD'
+            ? 'Bank Withdrawal Receipt'
+            : txPrefix === 'CC'
+            ? tx.type === 'CreditCardBill'
+              ? 'Credit Card Bill Receipt'
+              : 'Credit Card Receipt'
+            : txPrefix === 'QP'
+            ? 'Quick Pay Receipt'
+            : txPrefix === 'PN'
+            ? 'Payment Number Receipt'
+            : txPrefix === 'PR'
+            ? 'Priority Queue Fee Receipt'
+            : txPrefix === 'MR'
+            ? 'Merchant Tax Receipt'
+            : txPrefix === 'RF'
+            ? tx.type === 'DepositReversal'
+              ? 'Deposit Reversal Receipt'
+              : 'Fraud Refund Receipt'
+            : txPrefix === 'TR'
+            ? 'Bank Transfer Receipt'
+            : txPrefix === 'IN'
+            ? 'Interest Payout Receipt'
+            : txPrefix === 'CB'
+            ? 'Card Cashback Receipt'
+            : txPrefix === 'RW'
+            ? 'Reward / Points Receipt'
+            : txPrefix === 'GM'
+            ? 'Mastercard Gamble Receipt'
+            : txPrefix === 'UP'
+            ? 'Instant UPI Receipt'
+            : `${tx.type} Receipt`;
         items.push({
           key: `btx:${bk.id}:${tx.id}`,
           docId: tx.txId,
           prefix: txPrefix,
-          typeLabel:
-            txPrefix === 'DP'
-              ? 'Bank Deposit Receipt'
-              : txPrefix === 'WD'
-              ? 'Bank Withdrawal Receipt'
-              : txPrefix === 'CC'
-              ? 'Credit Card Receipt'
-              : txPrefix === 'PN'
-              ? 'Payment Number Receipt'
-              : txPrefix === 'PR'
-              ? 'Priority Queue Fee Receipt'
-              : 'Instant UPI Receipt',
+          typeLabel: txTypeLabel,
           category: 'finance',
           title: `${tx.type} · ${owner ? owner.username : bk.citizenDocId || bk.docId}`,
           subtitle: `${bk.docId}${tx.branchCode ? ` · Branch ${tx.branchCode}` : ''}${tx.counterparty ? ` · ${tx.counterparty}` : ''} · ${tx.timestamp}`,
-          status: txPrefix === 'WD' ? 'Withdrawn' : txPrefix === 'DP' ? 'Deposited' : 'Settled',
-          statusTone: txPrefix === 'WD' ? 'amber' : 'emerald',
+          status:
+            txPrefix === 'WD'
+              ? 'Withdrawn'
+              : txPrefix === 'DP'
+              ? 'Deposited'
+              : txPrefix === 'RF'
+              ? 'Reversed'
+              : 'Settled',
+          statusTone: txPrefix === 'WD' || txPrefix === 'RF' ? 'amber' : 'emerald',
           amountIon: tx.amountIon !== undefined ? Math.abs(tx.amountIon) : undefined,
           madeByMark: tx.tellerMark,
           targetTab: 'bank',
           deleteTarget: {
-            mode: 'unsupported',
-            reason: `Embedded receipt inside bank ledger ${bk.docId}. Delete bank account ${bk.docId} if removing the account.`,
+            mode: 'transaction',
+            bankId: bk.id,
+            txEntryId: tx.id,
+            txId: tx.txId,
           },
           searchTokens: [
             tx.txId,
@@ -1209,7 +1242,11 @@ export function UniversalDocSearchView({
         approvedByMark: dc.approvedByMark,
         approvalStatus: dc.approvalStatus,
         targetTab: 'bank',
-        deleteTarget: { mode: 'collection', subcollection: 'finance', id: dc.id },
+        deleteTarget: {
+          mode: 'depositCheck',
+          depositCheckId: dc.id,
+          depositTxId: dc.depositTxId,
+        },
         searchTokens: [
           dc.docId,
           dc.depositTxId || '',
@@ -1435,6 +1472,85 @@ export function UniversalDocSearchView({
     return allDocs.find((d) => d.docId.toLowerCase() === clean) || null;
   }, [manualDeleteId, allDocs]);
 
+  const getUndoPlanForDoc = (docItem: IndexedDocument | null): TransactionUndoPlan | null => {
+    const target = docItem?.deleteTarget;
+    if (!target) return null;
+    if (target.mode === 'transaction') {
+      return buildTransactionUndoPlan({
+        txId: target.txId,
+        targetBankId: target.bankId,
+        targetTxEntryId: target.txEntryId,
+        bankAccounts,
+        bankCards,
+        merchants,
+        quickPayCodes,
+        paymentRequests,
+        depositChecks,
+        taxBills,
+        cardCashbacks,
+        cardGambles,
+        shops,
+        emrPerIon,
+      });
+    }
+    if (target.mode === 'depositCheck') {
+      return buildTransactionUndoPlan({
+        txId: target.depositTxId,
+        targetDepositCheckId: target.depositCheckId,
+        bankAccounts,
+        bankCards,
+        merchants,
+        quickPayCodes,
+        paymentRequests,
+        depositChecks,
+        taxBills,
+        cardCashbacks,
+        cardGambles,
+        shops,
+        emrPerIon,
+      });
+    }
+    return null;
+  };
+
+  const manualUndoPlan = useMemo(
+    () => getUndoPlanForDoc(manualMatchedDoc),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      manualMatchedDoc,
+      bankAccounts,
+      bankCards,
+      merchants,
+      quickPayCodes,
+      paymentRequests,
+      depositChecks,
+      taxBills,
+      cardCashbacks,
+      cardGambles,
+      shops,
+      emrPerIon,
+    ]
+  );
+
+  const selectedUndoPlan = useMemo(
+    () => getUndoPlanForDoc(selectedDoc),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      selectedDoc,
+      bankAccounts,
+      bankCards,
+      merchants,
+      quickPayCodes,
+      paymentRequests,
+      depositChecks,
+      taxBills,
+      cardCashbacks,
+      cardGambles,
+      shops,
+      emrPerIon,
+    ]
+  );
+
   const executeUniversalDelete = async (
     docItem: IndexedDocument,
     typedConfirmation: string
@@ -1460,7 +1576,25 @@ export function UniversalDocSearchView({
 
     setDeletingDoc(true);
     try {
-      if (target.mode === 'civicRecord') {
+      if (target.mode === 'transaction' || target.mode === 'depositCheck') {
+        const plan = getUndoPlanForDoc(docItem);
+        if (!plan) {
+          notify('Could not build transaction undo plan.', 'error');
+          return;
+        }
+        await executeTransactionUndoPlan(plan, {
+          bankAccounts,
+          bankCards,
+          merchants,
+          shops,
+          upsertDoc,
+          removeDoc,
+        });
+        notify(
+          `Undid & deleted ${docItem.docId}: ${plan.summaryLines.slice(0, 3).join(' · ')}`,
+          'success'
+        );
+      } else if (target.mode === 'civicRecord') {
         const cz = citizens.find((c) => c.id === target.citizenId);
         if (!cz) {
           notify('Parent Citizen record not found.', 'error');
@@ -1600,6 +1734,16 @@ export function UniversalDocSearchView({
                       {manualMatchedDoc.deleteTarget.reason}
                     </p>
                   )}
+                  {manualUndoPlan && (
+                    <div className="mt-1.5 bg-amber-50 border border-amber-200 rounded px-2.5 py-2 text-[11px] text-amber-900 space-y-0.5">
+                      <div className="font-bold">Full Transaction Undo Preview:</div>
+                      {manualUndoPlan.summaryLines.map((line, i) => (
+                        <div key={i} className="font-mono">
+                          • {line}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1641,7 +1785,13 @@ export function UniversalDocSearchView({
                 className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-700 rounded-lg hover:bg-red-800 disabled:opacity-40 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>{deletingDoc ? 'Deleting...' : 'Permanently Delete Document'}</span>
+                <span>
+                  {deletingDoc
+                    ? 'Undoing & Deleting...'
+                    : manualUndoPlan
+                    ? 'Undo Transaction & Delete'
+                    : 'Permanently Delete Document'}
+                </span>
               </button>
             </div>
           </div>
@@ -1884,10 +2034,27 @@ export function UniversalDocSearchView({
                     <div className="bg-red-50/70 border border-red-200 rounded-lg p-3.5 space-y-2.5">
                       <div className="flex items-center gap-1.5 text-xs font-bold text-red-900">
                         <Trash2 className="w-3.5 h-3.5 text-red-700" />
-                        <span>Delete Document (Manual ID Required)</span>
+                        <span>
+                          {selectedUndoPlan
+                            ? 'Undo & Delete Transaction (Manual ID Required)'
+                            : 'Delete Document (Manual ID Required)'}
+                        </span>
                       </div>
+                      {selectedUndoPlan && (
+                        <div className="bg-amber-50 border border-amber-200 rounded px-2.5 py-2 text-[11px] text-amber-900 space-y-0.5">
+                          <div className="font-bold">Full Undo Preview (removes/restores balances & linked records):</div>
+                          {selectedUndoPlan.summaryLines.map((line, i) => (
+                            <div key={i} className="font-mono">
+                              • {line}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                       <p className="text-[11px] text-red-800">
-                        Type <span className="font-mono font-bold">{selectedDoc.docId}</span> manually below (paste blocked) to permanently delete this record.
+                        Type <span className="font-mono font-bold">{selectedDoc.docId}</span> manually below (paste blocked) to{' '}
+                        {selectedUndoPlan
+                          ? 'fully undo this transaction and delete its record.'
+                          : 'permanently delete this record.'}
                       </p>
                       <div className="flex flex-wrap items-center gap-2">
                         <input
@@ -1917,7 +2084,13 @@ export function UniversalDocSearchView({
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-red-700 rounded-md hover:bg-red-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          <span>{deletingDoc ? 'Deleting...' : 'Confirm Delete'}</span>
+                          <span>
+                            {deletingDoc
+                              ? 'Undoing...'
+                              : selectedUndoPlan
+                              ? 'Undo & Delete'
+                              : 'Confirm Delete'}
+                          </span>
                         </button>
                       </div>
                     </div>
