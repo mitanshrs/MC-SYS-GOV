@@ -90,7 +90,13 @@ interface PendingPinRequest {
 
 const QUICK_EMR_AMOUNTS = [10, 25, 50, 100, 500];
 
-export function BankPayView({ citizen }: { citizen: Citizen }) {
+export function BankPayView({
+  citizen,
+  viewScope = 'all',
+}: {
+  citizen: Citizen;
+  viewScope?: 'all' | 'pay' | 'bills';
+}) {
   const {
     registry,
     citizens,
@@ -151,7 +157,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     [taxBills, citizen.docId]
   );
 
-  const [mode, setMode] = useState<PayMode>('send');
+  const [mode, setMode] = useState<PayMode>(
+    viewScope === 'bills' ? 'bills' : 'send'
+  );
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState<PaymentReceipt | null>(null);
   const [pinRequest, setPinRequest] = useState<PendingPinRequest | null>(null);
@@ -2435,93 +2443,103 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
 
   return (
     <div className="space-y-5">
-      {/* Header & Mode Switcher */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg sm:text-xl font-bold text-slate-900">
-            Pay &amp; Transfer
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Send UPI or RuPay Credit payments, pay Payment Numbers &amp; Dynamic QR, manage Quick Pay, and settle bills
-          </p>
-        </div>
+      {/* Header & Mode Switcher (hidden when embedded in Bills menu) */}
+      {viewScope !== 'bills' && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-lg sm:text-xl font-bold text-slate-900">
+              Pay &amp; Transfer
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {viewScope === 'pay'
+                ? 'Send UPI or RuPay Credit payments, pay Payment Numbers & Dynamic QR, manage Quick Pay, self-transfer, or exchange'
+                : 'Send UPI or RuPay Credit payments, pay Payment Numbers & Dynamic QR, manage Quick Pay, and settle bills'}
+            </p>
+          </div>
 
-        {/* Clean Segmented Mode Tabs */}
-        <div className="inline-grid grid-cols-6 bg-white border border-slate-200 rounded-xl p-1 gap-1 self-start sm:self-auto w-full sm:w-auto overflow-x-auto">
-          <button
-            type="button"
-            onClick={() => setMode('send')}
-            className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
-              mode === 'send'
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-            }`}
+          {/* Clean Segmented Mode Tabs */}
+          <div
+            className={`inline-grid ${
+              viewScope === 'pay' ? 'grid-cols-5' : 'grid-cols-6'
+            } bg-white border border-slate-200 rounded-xl p-1 gap-1 self-start sm:self-auto w-full sm:w-auto overflow-x-auto`}
           >
-            <Send className="w-3.5 h-3.5" />
-            <span>Send</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('paynum')}
-            className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
-              mode === 'paynum'
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-            }`}
-          >
-            <Hash className="w-3.5 h-3.5" />
-            <span>Pay #{incomingPayRequests.length > 0 ? ` (${incomingPayRequests.length})` : ''}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('quickpay')}
-            className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
-              mode === 'quickpay'
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-            }`}
-          >
-            <Nfc className="w-3.5 h-3.5" />
-            <span>Quick Pay</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('bills')}
-            className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
-              mode === 'bills'
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-            }`}
-          >
-            <Receipt className="w-3.5 h-3.5" />
-            <span>Bills{billsBadgeCount > 0 ? ` (${billsBadgeCount})` : ''}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('self')}
-            className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
-              mode === 'self'
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-            }`}
-          >
-            <ArrowLeftRight className="w-3.5 h-3.5" />
-            <span>Self</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('exchange')}
-            className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
-              mode === 'exchange'
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Exchange</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setMode('send')}
+              className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+                mode === 'send'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Send</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('paynum')}
+              className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+                mode === 'paynum'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              <Hash className="w-3.5 h-3.5" />
+              <span>Pay #{incomingPayRequests.length > 0 ? ` (${incomingPayRequests.length})` : ''}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('quickpay')}
+              className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+                mode === 'quickpay'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              <Nfc className="w-3.5 h-3.5" />
+              <span>Quick Pay</span>
+            </button>
+            {viewScope !== 'pay' && (
+              <button
+                type="button"
+                onClick={() => setMode('bills')}
+                className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+                  mode === 'bills'
+                    ? 'bg-emerald-700 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                <span>Bills{billsBadgeCount > 0 ? ` (${billsBadgeCount})` : ''}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setMode('self')}
+              className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+                mode === 'self'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>Self</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('exchange')}
+              className={`min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+                mode === 'exchange'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Exchange</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Payment Confirmation Receipt */}
       {receipt && (
@@ -2571,8 +2589,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
 
       {/* Main 12-Column Responsive Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Focal Payment Workspace (7 cols on desktop) */}
-        <div className="lg:col-span-7 space-y-5">
+        {/* Focal Payment Workspace (7 cols on desktop, full width when embedded in Bills) */}
+        <div className={viewScope === 'bills' ? 'lg:col-span-12 space-y-5' : 'lg:col-span-7 space-y-5'}>
           {mode === 'send' && (
             <form
               onSubmit={(e) => void handleSendSubmit(e)}
@@ -3778,6 +3796,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         </div>
 
         {/* Side Column: Snapshot + Recent Payments (5 cols on desktop) */}
+        {viewScope !== 'bills' && (
         <div className="lg:col-span-5 space-y-5">
           {/* Compact Balance & Dues Strip */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
@@ -3980,6 +3999,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             )}
           </div>
         </div>
+        )}
       </div>
 
       {/* PIN / Device Auth Modal */}

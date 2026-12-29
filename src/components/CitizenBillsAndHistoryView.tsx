@@ -26,6 +26,8 @@ import { generateBankTxId, roundEmrPrice } from '../lib/currency';
 import { BillItemsEditor } from './BillItemsEditor';
 import { BillReceiptModal } from './BillReceiptModal';
 import { CitizenCodeInput } from './CitizenCodeInput';
+import { BankPayView } from './BankPayView';
+import { calculateMonthlyCreditCardInterest } from '../lib/bankEconomics';
 
 type HistoryFilter = 'all' | 'cash' | 'bank' | 'card' | 'upi' | 'refund';
 type BillScopeFilter = 'all' | 'personal' | 'business';
@@ -43,6 +45,8 @@ export function CitizenBillsAndHistoryView({
     registry,
     citizens,
     bankAccounts,
+    bankCards,
+    taxBills,
     merchants,
     bills,
     operatorSession,
@@ -56,10 +60,25 @@ export function CitizenBillsAndHistoryView({
   const [lookupQuery, setLookupQuery] = useState(
     scopedCitizen ? scopedCitizen.docId : ''
   );
+  const [billsSection, setBillsSection] = useState<'receipts' | 'dues'>('receipts');
   const [scopeFilter, setScopeFilter] = useState<BillScopeFilter>('all');
   const [filter, setFilter] = useState<HistoryFilter>('all');
   const [textFilter, setTextFilter] = useState('');
   const [selectedBill, setSelectedBill] = useState<TransactionBill | null>(null);
+
+  const unpaidDuesCount = useMemo(() => {
+    if (!isScoped || !scopedCitizen) return 0;
+    const dueCards = bankCards.filter(
+      (c) =>
+        c.citizenDocId === scopedCitizen.docId &&
+        c.cardType === 'Credit' &&
+        calculateMonthlyCreditCardInterest(c).totalDueEmr > 0
+    ).length;
+    const unpaidTaxes = taxBills.filter(
+      (t) => t.citizenDocId === scopedCitizen.docId && t.status !== 'Paid'
+    ).length;
+    return dueCards + unpaidTaxes;
+  }, [isScoped, scopedCitizen, bankCards, taxBills]);
 
   // Cash Transaction Registration drawer/form (for staff or citizen self-registering cash paid)
   const [showCashForm, setShowCashForm] = useState(false);
@@ -304,6 +323,42 @@ export function CitizenBillsAndHistoryView({
 
   return (
     <div className="space-y-5">
+      {isScoped && scopedCitizen && (
+        <div className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-2xl p-1.5 w-full sm:w-fit">
+          <button
+            type="button"
+            onClick={() => setBillsSection('receipts')}
+            className={`flex-1 sm:flex-initial min-h-[38px] px-4 py-1.5 text-xs font-semibold rounded-xl transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${
+              billsSection === 'receipts'
+                ? 'bg-emerald-700 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <Receipt className="w-3.5 h-3.5" />
+            <span>Receipts &amp; History</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setBillsSection('dues')}
+            className={`flex-1 sm:flex-initial min-h-[38px] px-4 py-1.5 text-xs font-semibold rounded-xl transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${
+              billsSection === 'dues'
+                ? 'bg-emerald-700 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <CreditCard className="w-3.5 h-3.5" />
+            <span>
+              Pay Card &amp; Tax Bills
+              {unpaidDuesCount > 0 ? ` (${unpaidDuesCount})` : ''}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {isScoped && scopedCitizen && billsSection === 'dues' ? (
+        <BankPayView citizen={scopedCitizen} viewScope="bills" />
+      ) : (
+      <>
       {/* Header & Controls */}
       <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -722,6 +777,8 @@ export function CitizenBillsAndHistoryView({
         onClose={() => setSelectedBill(null)}
         onNotify={notify}
       />
+      </>
+      )}
     </div>
   );
 }

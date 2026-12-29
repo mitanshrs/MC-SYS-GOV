@@ -10,10 +10,12 @@ import {
   Landmark,
   Lock,
   LogOut,
+  MoreHorizontal,
   Receipt,
   Send,
   ShieldCheck,
   Store,
+  X,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import { verifySecret } from '../lib/security';
@@ -32,14 +34,13 @@ import {
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { CivicBankView } from './CivicBankView';
 import { BankPayView } from './BankPayView';
-import { MerchantHubView } from './MerchantHubView';
 import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { BankSecurityPinsPanel } from './BankSecurityPinsPanel';
 import { InstallAppsModal, PWAInstallButton } from './InstallAppsHub';
 import { MoneyItemCalculatorPanel } from './MoneyItemCalculatorPanel';
 import { CitizenBillsAndHistoryView } from './CitizenBillsAndHistoryView';
 
-type BankAppTab = 'pay' | 'bills' | 'merchant' | 'banking' | 'alerts' | 'calculator' | 'security';
+type BankAppTab = 'banking' | 'pay' | 'bills' | 'alerts' | 'calculator' | 'security';
 
 export function CivicBankApp() {
   const {
@@ -60,6 +61,7 @@ export function CivicBankApp() {
   const { isInstalled } = usePWAInstall();
   const [tab, setTab] = useState<BankAppTab>('banking');
   const [showAppsModal, setShowAppsModal] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
 
   // Lock screen state (enforced whenever Bank PIN, One-Time PIN, or Device Auth is configured)
   const isOtpMode = isCitizenOtpMode(activeCitizen);
@@ -402,18 +404,16 @@ export function CivicBankApp() {
     );
   }
 
-  const navItems: {
+  const essentialNavItems: {
     id: BankAppTab;
     label: string;
     mobileLabel: string;
     icon: React.ComponentType<{ className?: string }>;
     count?: number;
   }[] = [
-    { id: 'banking', label: 'Accounts, Cards & UPI', mobileLabel: 'Accounts', icon: Landmark },
-    { id: 'pay', label: 'Pay & Quick Pay', mobileLabel: 'Pay', icon: Send },
-    { id: 'bills', label: 'Bills & All History', mobileLabel: 'Bills', icon: Receipt },
-    { id: 'merchant', label: 'Merchant & POS', mobileLabel: 'Merchant', icon: Store },
-    { id: 'calculator', label: 'Item & Carry Calc', mobileLabel: 'Calc', icon: Calculator },
+    { id: 'banking', label: 'Accounts & Cards', mobileLabel: 'Accounts', icon: Landmark },
+    { id: 'pay', label: 'Pay & Transfer', mobileLabel: 'Pay', icon: Send },
+    { id: 'bills', label: 'Bills & Dues', mobileLabel: 'Bills', icon: Receipt },
     {
       id: 'alerts',
       label: 'Requests & Alerts',
@@ -421,13 +421,20 @@ export function CivicBankApp() {
       icon: Bell,
       count: alertBadge > 0 ? alertBadge : undefined,
     },
-    { id: 'security', label: 'PINs & Device Auth', mobileLabel: 'PINs', icon: KeyRound },
   ];
+
+  const isInMoreTab = tab === 'calculator' || tab === 'security';
+  const activeTabLabel =
+    tab === 'calculator'
+      ? 'Item & Carry Calculator'
+      : tab === 'security'
+        ? 'PINs, OTP & Push Alerts'
+        : essentialNavItems.find((n) => n.id === tab)?.label || 'Accounts & Cards';
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
       {/* Desktop / Tablet Sidebar Rail */}
-      <aside className="hidden lg:flex flex-col w-64 shrink-0 sticky top-0 h-screen bg-white border-r border-slate-200">
+      <aside className="hidden lg:flex flex-col w-60 shrink-0 sticky top-0 h-screen bg-white border-r border-slate-200">
         <div className="px-5 py-4 border-b border-slate-200 bg-emerald-700 text-white">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
@@ -449,14 +456,17 @@ export function CivicBankApp() {
         </div>
 
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {navItems.map((item) => {
+          {essentialNavItems.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => {
+                  setTab(item.id);
+                  setShowMoreMenu(false);
+                }}
                 className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                   active
                     ? 'bg-emerald-50 text-emerald-900'
@@ -479,6 +489,29 @@ export function CivicBankApp() {
               </button>
             );
           })}
+
+          <div className="pt-2 mt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setShowMoreMenu(true)}
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                isInMoreTab
+                  ? 'bg-emerald-50 text-emerald-900'
+                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <MoreHorizontal
+                  className={`w-4 h-4 shrink-0 ${
+                    isInMoreTab ? 'text-emerald-700' : 'text-slate-400'
+                  }`}
+                />
+                <span className="truncate">
+                  {isInMoreTab ? `More (${activeTabLabel})` : 'More Tools & Settings'}
+                </span>
+              </span>
+            </button>
+          </div>
         </nav>
 
         <div className="p-3 border-t border-slate-200 space-y-1.5">
@@ -494,52 +527,11 @@ export function CivicBankApp() {
           )}
           <button
             type="button"
-            onClick={() => setShowAppsModal(true)}
-            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer whitespace-nowrap"
+            onClick={() => setShowMoreMenu(true)}
+            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer whitespace-nowrap"
           >
-            <Download className="w-4 h-4 text-emerald-700" />
-            <span>{isInstalled ? 'Switch / Install Apps' : 'Install Bank / CZ / Worker'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => switchWorkspace('cz', 'citizen')}
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer whitespace-nowrap"
-          >
-            <span className="flex items-center gap-2">
-              <ExternalLink className="w-4 h-4" />
-              <span>{lockedAppMode ? 'Open CZ App' : 'Open Full CZ Portal'}</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => switchWorkspace('worker', 'gov')}
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer whitespace-nowrap"
-          >
-            <span className="flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-slate-500" />
-              <span>
-                {lockedAppMode
-                  ? 'Open Work App'
-                  : operatorSession
-                  ? 'Switch to Work'
-                  : 'Open Gov Worker'}
-              </span>
-            </span>
-            {lockedAppMode ? (
-              <ExternalLink className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-            ) : (
-              operatorSession && (
-                <span className="text-[10px] font-mono text-emerald-700 font-semibold">Live</span>
-              )
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={signOutCitizen}
-            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-lg cursor-pointer whitespace-nowrap"
-          >
-            <LogOut className="w-4 h-4" />
-            <span>Sign Out CZ</span>
+            <ExternalLink className="w-4 h-4 text-slate-400" />
+            <span>Apps, Portal &amp; Sign Out</span>
           </button>
         </div>
       </aside>
@@ -562,9 +554,7 @@ export function CivicBankApp() {
               <div className="hidden lg:block text-xs text-slate-500 truncate">
                 <span className="font-semibold text-emerald-700">Civic Bank App</span>
                 <span className="mx-2">/</span>
-                <span className="font-semibold text-slate-900">
-                  {navItems.find((n) => n.id === tab)?.label}
-                </span>
+                <span className="font-semibold text-slate-900">{activeTabLabel}</span>
               </div>
             </div>
           </div>
@@ -637,17 +627,13 @@ export function CivicBankApp() {
             </div>
           )}
 
-          {tab === 'pay' && <BankPayView citizen={activeCitizen} />}
+          {tab === 'pay' && <BankPayView citizen={activeCitizen} viewScope="pay" />}
 
           {tab === 'bills' && (
             <CitizenBillsAndHistoryView
               scopedCitizen={activeCitizen}
               allowCashRegistration
             />
-          )}
-
-          {tab === 'merchant' && (
-            <MerchantHubView scopedCitizenDocId={activeCitizen.docId} />
           )}
 
           {tab === 'banking' && (
@@ -676,17 +662,20 @@ export function CivicBankApp() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (Thumb-Friendly, Safe Area Aware) */}
+      {/* Mobile Bottom Navigation Bar (Essentials + More) */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 pb-safe">
-        <div className="grid grid-cols-7 h-14">
-          {navItems.map((item) => {
+        <div className="grid grid-cols-5 h-14">
+          {essentialNavItems.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => {
+                  setTab(item.id);
+                  setShowMoreMenu(false);
+                }}
                 className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
                   active ? 'text-emerald-700' : 'text-slate-500'
                 }`}
@@ -703,8 +692,187 @@ export function CivicBankApp() {
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setShowMoreMenu(true)}
+            className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
+              isInMoreTab || showMoreMenu ? 'text-emerald-700' : 'text-slate-500'
+            }`}
+          >
+            <MoreHorizontal className="w-5 h-5" />
+            <span className="truncate whitespace-nowrap">More</span>
+          </button>
         </div>
       </nav>
+
+      {/* More Menu Drawer / Modal */}
+      {showMoreMenu && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowMoreMenu(false)}
+        >
+          <div
+            className="w-full sm:max-w-sm bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl p-5 pb-safe space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">More Bank Tools &amp; Menu</h2>
+                <p className="text-[11px] text-slate-500">
+                  Secondary settings, calculators, and workspace switches
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMoreMenu(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                aria-label="Close more menu"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-1">
+                Tools &amp; Security
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('security');
+                  setShowMoreMenu(false);
+                }}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 text-xs font-semibold rounded-xl cursor-pointer text-left ${
+                  tab === 'security'
+                    ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                    : 'text-slate-800 hover:bg-slate-50 border border-transparent'
+                }`}
+              >
+                <KeyRound className="w-4 h-4 text-emerald-700 shrink-0" />
+                <div className="min-w-0">
+                  <p>PINs, One-Time OTP &amp; Push Alerts</p>
+                  <p className="text-[10px] font-normal text-slate-500">
+                    Fixed/30s PIN, Device Auth &amp; alert preferences
+                  </p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('calculator');
+                  setShowMoreMenu(false);
+                }}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 text-xs font-semibold rounded-xl cursor-pointer text-left ${
+                  tab === 'calculator'
+                    ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                    : 'text-slate-800 hover:bg-slate-50 border border-transparent'
+                }`}
+              >
+                <Calculator className="w-4 h-4 text-blue-700 shrink-0" />
+                <div className="min-w-0">
+                  <p>Item &amp; Carry Calculator</p>
+                  <p className="text-[10px] font-normal text-slate-500">
+                    Convert money, ION &amp; EMR to item quantities
+                  </p>
+                </div>
+              </button>
+            </div>
+
+            <div className="space-y-1.5 pt-2 border-t border-slate-100">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-1">
+                Other Apps &amp; Workspaces
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  switchWorkspace('cz', 'citizen');
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 rounded-xl cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Store className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>Merchants &amp; POS (in CZ Portal)</span>
+                </span>
+                <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  switchWorkspace('cz', 'citizen');
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 rounded-xl cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <ExternalLink className="w-4 h-4 text-slate-500 shrink-0" />
+                  <span>{lockedAppMode ? 'Open CZ App' : 'Open Full CZ Portal'}</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  switchWorkspace('worker', 'gov');
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 rounded-xl cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Building2 className="w-4 h-4 text-slate-500 shrink-0" />
+                  <span>
+                    {lockedAppMode
+                      ? 'Open Work App'
+                      : operatorSession
+                        ? 'Switch to Work'
+                        : 'Open Gov Worker'}
+                  </span>
+                </span>
+                {operatorSession && !lockedAppMode && (
+                  <span className="text-[10px] font-mono text-emerald-700 font-semibold">Live</span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  setShowAppsModal(true);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 rounded-xl cursor-pointer"
+              >
+                <Download className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>{isInstalled ? 'Switch / Install Apps' : 'Install Bank / CZ / Worker'}</span>
+              </button>
+            </div>
+
+            <div className="space-y-1.5 pt-2 border-t border-slate-100">
+              {lockEnabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreMenu(false);
+                    setUnlocked(false);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-xl cursor-pointer"
+                >
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span>Lock Bank App</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  signOutCitizen();
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2.5 text-xs font-medium text-red-700 hover:bg-red-50 rounded-xl cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
+                <span>Sign Out CZ</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <InstallAppsModal open={showAppsModal} onClose={() => setShowAppsModal(false)} />
     </div>
