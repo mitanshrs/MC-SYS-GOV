@@ -501,6 +501,40 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidTransactionBill(data) {
+      return data.keys().hasAll([
+          'docId', 'paymentMode', 'isCashRegistered', 'buyerCitizenDocId', 'buyerUsername',
+          'items', 'subtotalEmr', 'taxEmr', 'totalEmr', 'status', 'madeByMark', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'docId', 'txId', 'paymentMode', 'isCashRegistered', 'buyerCitizenDocId', 'buyerUsername',
+          'sellerMerchantDocId', 'sellerName', 'sellerCitizenDocId', 'branchCode',
+          'items', 'subtotalEmr', 'taxEmr', 'cardTaxEmr', 'totalEmr', 'totalIon',
+          'status', 'note', 'madeByMark', 'createdAt', 'updatedAt'
+        ])
+        && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
+        && isValidOptionalString(data, 'txId', 48)
+        && data.paymentMode in ['Cash', 'Bank', 'DebitCard', 'CreditCard', 'UPI', 'QuickPay', 'PaymentNumber', 'MATVault', 'Escrow', 'Other']
+        && data.isCashRegistered is bool
+        && data.buyerCitizenDocId is string && data.buyerCitizenDocId.size() >= 1 && data.buyerCitizenDocId.size() <= 40
+        && data.buyerUsername is string && data.buyerUsername.size() >= 1 && data.buyerUsername.size() <= 40
+        && isValidOptionalString(data, 'sellerMerchantDocId', 40)
+        && isValidOptionalString(data, 'sellerName', 120)
+        && isValidOptionalString(data, 'sellerCitizenDocId', 40)
+        && isValidOptionalString(data, 'branchCode', 32)
+        && data.items is list && data.items.size() <= 80
+        && data.subtotalEmr is number && data.subtotalEmr >= 0
+        && data.taxEmr is number && data.taxEmr >= 0
+        && isValidOptionalNonNegNumber(data, 'cardTaxEmr')
+        && data.totalEmr is number && data.totalEmr >= 0
+        && isValidOptionalNonNegNumber(data, 'totalIon')
+        && data.status in ['Paid', 'Pending', 'Refunded']
+        && isValidOptionalString(data, 'note', 280)
+        && data.madeByMark is string && data.madeByMark.size() >= 1 && data.madeByMark.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Finance Record Validation (Partitioned by `kind` to stay well under
     // Firestore's 1,000-expression evaluation limit per request)
@@ -1434,6 +1468,27 @@ service cloud.firestore {
             'points', 'notes', 'colorHint', 'approvedByMark', 'createdAt', 'updatedAt'
           ]);
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(featureId) && (isAdmin() || isRegistryMember(registryId));
+      }
+
+      match /bills/{billId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(billId) && (isAdmin() || isRegistryMember(registryId));
+        allow list: if isSignedIn() && (isAdmin() || isRegistryMember(registryId));
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(billId)
+          && (isAdmin() || isRegistryMember(registryId))
+          && isValidTransactionBill(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(billId)
+          && (isAdmin() || isRegistryMember(registryId))
+          && isValidTransactionBill(incoming())
+          && incoming().docId == existing().docId
+          && isValidImmutableCreatedAt()
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'txId', 'items', 'subtotalEmr', 'taxEmr', 'cardTaxEmr',
+            'totalEmr', 'totalIon', 'status', 'note', 'createdAt', 'updatedAt'
+          ]);
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(billId) && (isAdmin() || isRegistryMember(registryId));
       }
     }
 

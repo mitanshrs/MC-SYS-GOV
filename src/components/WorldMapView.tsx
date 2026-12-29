@@ -87,6 +87,13 @@ import {
   roundIonPrice,
 } from '../lib/housingHelpers';
 import {
+  CUSTOM_OPTION_VALUE,
+  collectMenuCategoryOptions,
+  collectMenuSizeOptions,
+  collectMenuSubGroupOptions,
+  groupMenuItemsByCategoryAndSubGroup,
+} from '../lib/menuCategories';
+import {
   ApartmentBlockDef,
   GalleryTerrainItem,
   GroundFloorMode,
@@ -707,9 +714,17 @@ export function WorldMapView({
   const [fMenuItems, setFMenuItems] = useState<StoreMenuItem[]>([]);
   const [newMenuName, setNewMenuName] = useState('');
   const [newMenuCat, setNewMenuCat] = useState('');
+  const [newMenuCustomCat, setNewMenuCustomCat] = useState('');
+  const [newMenuSubGroup, setNewMenuSubGroup] = useState('');
+  const [newMenuSizeOption, setNewMenuSizeOption] = useState('');
+  const [newMenuCustomSize, setNewMenuCustomSize] = useState('');
   const [newMenuDesc, setNewMenuDesc] = useState('');
   const [newMenuPriceEmr, setNewMenuPriceEmr] = useState('');
   const [newMenuPriceIon, setNewMenuPriceIon] = useState('');
+  const [openEditorMenuCats, setOpenEditorMenuCats] = useState<Record<string, boolean>>({});
+  const [openEditorMenuSubs, setOpenEditorMenuSubs] = useState<Record<string, boolean>>({});
+  const [openPublicMenuCats, setOpenPublicMenuCats] = useState<Record<string, boolean>>({});
+  const [openPublicMenuSubs, setOpenPublicMenuSubs] = useState<Record<string, boolean>>({});
   const [fManagerIds, setFManagerIds] = useState<string[]>([]);
   const [newManagerIdInput, setNewManagerIdInput] = useState('');
   const [fBuildingOrComplex, setFBuildingOrComplex] = useState('');
@@ -986,7 +1001,9 @@ export function WorldMapView({
         return boxMatchesPinInfo(mf.minX, mf.maxX, mf.minZ, mf.maxZ, searchedPinTarget);
       }
       if (!q) return true;
-      const menuText = (mf.menuItems || []).map((it) => `${it.name} ${it.category || ''}`).join(' ');
+      const menuText = (mf.menuItems || [])
+        .map((it) => `${it.name} ${it.category || ''} ${it.subGroup || ''} ${it.sizeOption || ''}`)
+        .join(' ');
       const hay = [
         mf.name,
         mf.docId,
@@ -1891,6 +1908,8 @@ export function WorldMapView({
           name: it.name.trim().slice(0, 80),
           ...(it.description?.trim() ? { description: it.description.trim().slice(0, 180) } : {}),
           ...(it.category?.trim() ? { category: it.category.trim().slice(0, 40) } : {}),
+          ...(it.subGroup?.trim() ? { subGroup: it.subGroup.trim().slice(0, 40) } : {}),
+          ...(it.sizeOption?.trim() ? { sizeOption: it.sizeOption.trim().slice(0, 40) } : {}),
           ...(it.priceEmr !== undefined && Number.isFinite(it.priceEmr) ? { priceEmr: Math.max(0, Math.round(it.priceEmr)) } : {}),
           ...(it.priceIon !== undefined && Number.isFinite(it.priceIon) ? { priceIon: Math.max(0, Number(it.priceIon)) } : {}),
           available: it.available !== false,
@@ -4230,149 +4249,328 @@ export function WorldMapView({
           )}
 
           {/* Menu / Items Available & Authorized Managers (for stores/listings) */}
-          {(editorMenuGroup === 'store' || fMenuItems.length > 0 || !canEdit) && (
-            <div className="space-y-3 pt-2 border-t border-slate-200 text-xs">
-              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="font-semibold text-slate-900">
-                    Menu / Items Available ({fMenuItems.length})
-                  </h4>
-                  <span className="text-[10px] text-slate-500">
-                    Shown publicly on the map listing
-                  </span>
-                </div>
-                {fMenuItems.length > 0 && (
-                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                    {fMenuItems.map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className={`font-semibold ${item.available ? 'text-slate-900' : 'text-slate-400 line-through'}`}>
-                              {item.name}
-                            </span>
-                            {item.category && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                                {item.category}
-                              </span>
-                            )}
-                            {!item.available && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">
-                                Sold Out
-                              </span>
-                            )}
-                          </div>
-                          {item.description && (
-                            <p className="text-[10px] text-slate-500 truncate">{item.description}</p>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="font-mono text-[11px] font-semibold text-emerald-700">
-                            {[
-                              item.priceEmr !== undefined ? `${item.priceEmr.toLocaleString()} EMR` : '',
-                              item.priceIon !== undefined ? `${item.priceIon.toLocaleString()} ION` : '',
-                            ]
-                              .filter(Boolean)
-                              .join(' · ') || 'Free'}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setFMenuItems((prev) =>
-                                prev.map((x) => (x.id === item.id ? { ...x, available: !x.available } : x))
-                              )
-                            }
-                            className="px-1.5 py-0.5 text-[10px] font-medium border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
-                          >
-                            {item.available ? 'Mark Out' : 'Available'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setFMenuItems((prev) => prev.filter((x) => x.id !== item.id))
-                            }
-                            className="text-rose-600 hover:text-rose-800 cursor-pointer"
-                            title="Remove item"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+          {(editorMenuGroup === 'store' || fMenuItems.length > 0 || !canEdit) && (() => {
+            const editorGroupedMenu = groupMenuItemsByCategoryAndSubGroup(fMenuItems);
+            const editorCategoryOptions = collectMenuCategoryOptions(fMenuItems);
+            const resolvedEditorCat =
+              newMenuCat === CUSTOM_OPTION_VALUE ? newMenuCustomCat.trim() : newMenuCat.trim();
+            const editorSubGroupOptions = collectMenuSubGroupOptions(
+              fMenuItems,
+              resolvedEditorCat || undefined
+            );
+            const editorSizeOptions = collectMenuSizeOptions(fMenuItems);
+            const resolvedEditorSize =
+              newMenuSizeOption === CUSTOM_OPTION_VALUE
+                ? newMenuCustomSize.trim()
+                : newMenuSizeOption.trim();
+
+            const renderEditorItemRow = (item: StoreMenuItem) => (
+              <div
+                key={item.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={`font-semibold ${item.available ? 'text-slate-900' : 'text-slate-400 line-through'}`}>
+                      {item.name}
+                    </span>
+                    {item.sizeOption && (
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                        {item.sizeOption}
+                      </span>
+                    )}
+                    {!item.available && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">
+                        Sold Out
+                      </span>
+                    )}
                   </div>
-                )}
-                <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={newMenuName}
-                    onChange={(e) => setNewMenuName(e.target.value)}
-                    placeholder="Item name (e.g. Emerald Latte)"
-                    className="sm:col-span-2 px-2 py-1 text-xs bg-white border border-slate-300 rounded"
-                  />
-                  <input
-                    type="text"
-                    value={newMenuCat}
-                    onChange={(e) => setNewMenuCat(e.target.value)}
-                    placeholder="Category (e.g. Drinks)"
-                    className="px-2 py-1 text-xs bg-white border border-slate-300 rounded"
-                  />
-                  <input
-                    type="number"
-                    min="0"
-                    value={newMenuPriceEmr}
-                    onChange={(e) => setNewMenuPriceEmr(e.target.value)}
-                    placeholder="EMR price"
-                    className="px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                  />
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.1"
-                    value={newMenuPriceIon}
-                    onChange={(e) => setNewMenuPriceIon(e.target.value)}
-                    placeholder="ION price"
-                    className="px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
-                  />
+                  {item.description && (
+                    <p className="text-[10px] text-slate-500 truncate">{item.description}</p>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono text-[11px] font-semibold text-emerald-700">
+                    {[
+                      item.priceEmr !== undefined ? `${item.priceEmr.toLocaleString()} EMR` : '',
+                      item.priceIon !== undefined ? `${item.priceIon.toLocaleString()} ION` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || 'Free'}
+                  </span>
                   <button
                     type="button"
-                    onClick={() => {
-                      const cleanName = newMenuName.trim();
-                      if (!cleanName) return;
-                      const emr = newMenuPriceEmr.trim() !== '' ? Math.max(0, Math.round(Number(newMenuPriceEmr) || 0)) : undefined;
-                      const ion = newMenuPriceIon.trim() !== '' ? Math.max(0, Number(newMenuPriceIon) || 0) : undefined;
-                      setFMenuItems((prev) => [
-                        ...prev,
-                        {
-                          id: `mi_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                          name: cleanName.slice(0, 80),
-                          category: newMenuCat.trim().slice(0, 40) || undefined,
-                          description: newMenuDesc.trim().slice(0, 180) || undefined,
-                          priceEmr: emr,
-                          priceIon: ion,
-                          available: true,
-                        },
-                      ]);
-                      setNewMenuName('');
-                      setNewMenuCat('');
-                      setNewMenuDesc('');
-                      setNewMenuPriceEmr('');
-                      setNewMenuPriceIon('');
-                    }}
-                    className="px-2.5 py-1 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded cursor-pointer"
+                    onClick={() =>
+                      setFMenuItems((prev) =>
+                        prev.map((x) => (x.id === item.id ? { ...x, available: !x.available } : x))
+                      )
+                    }
+                    className="px-1.5 py-0.5 text-[10px] font-medium border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
                   >
-                    + Add Item
+                    {item.available ? 'Mark Out' : 'Available'}
                   </button>
-                  <input
-                    type="text"
-                    value={newMenuDesc}
-                    onChange={(e) => setNewMenuDesc(e.target.value)}
-                    placeholder="Optional short item description..."
-                    className="sm:col-span-6 px-2 py-1 text-[11px] bg-white border border-slate-300 rounded"
-                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFMenuItems((prev) => prev.filter((x) => x.id !== item.id))
+                    }
+                    className="text-rose-600 hover:text-rose-800 cursor-pointer"
+                    title="Remove item"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
+            );
+
+            return (
+              <div className="space-y-3 pt-2 border-t border-slate-200 text-xs">
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-semibold text-slate-900">
+                      Menu / Items Available ({fMenuItems.length})
+                    </h4>
+                    <span className="text-[10px] text-slate-500">
+                      Grouped by category &amp; sub-group with size options
+                    </span>
+                  </div>
+                  {editorGroupedMenu.length > 0 && (
+                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                      {editorGroupedMenu.map((catGroup) => {
+                        const isCatOpen = openEditorMenuCats[catGroup.category] !== false;
+                        return (
+                          <div
+                            key={catGroup.category}
+                            className="rounded-lg border border-slate-200 bg-white overflow-hidden"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenEditorMenuCats((prev) => ({
+                                  ...prev,
+                                  [catGroup.category]: !isCatOpen,
+                                }))
+                              }
+                              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 bg-slate-100/80 hover:bg-slate-100 text-left cursor-pointer"
+                            >
+                              <span className="flex items-center gap-1.5 font-semibold text-slate-900 text-xs">
+                                {isCatOpen ? (
+                                  <ChevronDown className="w-3.5 h-3.5 text-slate-600" />
+                                ) : (
+                                  <ChevronRight className="w-3.5 h-3.5 text-slate-600" />
+                                )}
+                                <span>{catGroup.category}</span>
+                              </span>
+                              <span className="font-mono text-[10px] text-slate-500">
+                                {catGroup.count} item{catGroup.count === 1 ? '' : 's'}
+                              </span>
+                            </button>
+
+                            {isCatOpen && (
+                              <div className="p-2 space-y-2 bg-slate-50/40">
+                                {catGroup.subGroups.map((sub) => {
+                                  if (!sub.subGroup) {
+                                    return (
+                                      <div key={sub.key} className="space-y-1.5">
+                                        {sub.items.map(renderEditorItemRow)}
+                                      </div>
+                                    );
+                                  }
+                                  const isSubOpen = openEditorMenuSubs[sub.key] !== false;
+                                  return (
+                                    <div
+                                      key={sub.key}
+                                      className="rounded-md border border-slate-200 bg-white overflow-hidden"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setOpenEditorMenuSubs((prev) => ({
+                                            ...prev,
+                                            [sub.key]: !isSubOpen,
+                                          }))
+                                        }
+                                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1 bg-slate-50 hover:bg-slate-100 text-left cursor-pointer"
+                                      >
+                                        <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-700">
+                                          {isSubOpen ? (
+                                            <ChevronDown className="w-3 h-3 text-slate-500" />
+                                          ) : (
+                                            <ChevronRight className="w-3 h-3 text-slate-500" />
+                                          )}
+                                          <span>{sub.subGroup}</span>
+                                        </span>
+                                        <span className="font-mono text-[10px] text-slate-400">
+                                          {sub.items.length}
+                                        </span>
+                                      </button>
+                                      {isSubOpen && (
+                                        <div className="p-1.5 space-y-1.5">
+                                          {sub.items.map(renderEditorItemRow)}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="space-y-2 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-6 gap-2">
+                      <input
+                        type="text"
+                        value={newMenuName}
+                        onChange={(e) => setNewMenuName(e.target.value)}
+                        placeholder="Item name (e.g. Emerald Latte)"
+                        className="sm:col-span-3 px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        value={newMenuPriceEmr}
+                        onChange={(e) => setNewMenuPriceEmr(e.target.value)}
+                        placeholder="EMR price"
+                        className="px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.1"
+                        value={newMenuPriceIon}
+                        onChange={(e) => setNewMenuPriceIon(e.target.value)}
+                        placeholder="ION price"
+                        className="px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cleanName = newMenuName.trim();
+                          if (!cleanName) return;
+                          const emr =
+                            newMenuPriceEmr.trim() !== ''
+                              ? Math.max(0, Math.round(Number(newMenuPriceEmr) || 0))
+                              : undefined;
+                          const ion =
+                            newMenuPriceIon.trim() !== ''
+                              ? Math.max(0, Number(newMenuPriceIon) || 0)
+                              : undefined;
+                          setFMenuItems((prev) => [
+                            ...prev,
+                            {
+                              id: `mi_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                              name: cleanName.slice(0, 80),
+                              category: resolvedEditorCat.slice(0, 40) || undefined,
+                              subGroup: newMenuSubGroup.trim().slice(0, 40) || undefined,
+                              sizeOption: resolvedEditorSize.slice(0, 40) || undefined,
+                              description: newMenuDesc.trim().slice(0, 180) || undefined,
+                              priceEmr: emr,
+                              priceIon: ion,
+                              available: true,
+                            },
+                          ]);
+                          setNewMenuName('');
+                          setNewMenuSubGroup('');
+                          setNewMenuDesc('');
+                          setNewMenuPriceEmr('');
+                          setNewMenuPriceIon('');
+                          if (newMenuCat === CUSTOM_OPTION_VALUE) setNewMenuCustomCat('');
+                          if (newMenuSizeOption === CUSTOM_OPTION_VALUE) setNewMenuCustomSize('');
+                        }}
+                        className="px-2.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded cursor-pointer"
+                      >
+                        + Add Item
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="space-y-1">
+                        <select
+                          value={newMenuCat}
+                          onChange={(e) => setNewMenuCat(e.target.value)}
+                          className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                          aria-label="Menu item category"
+                        >
+                          <option value="">Category (select)</option>
+                          {editorCategoryOptions.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                          <option value={CUSTOM_OPTION_VALUE}>+ Custom category…</option>
+                        </select>
+                        {newMenuCat === CUSTOM_OPTION_VALUE && (
+                          <input
+                            type="text"
+                            maxLength={40}
+                            value={newMenuCustomCat}
+                            onChange={(e) => setNewMenuCustomCat(e.target.value)}
+                            placeholder="Custom category name"
+                            className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                          />
+                        )}
+                      </div>
+
+                      <div>
+                        <input
+                          type="text"
+                          maxLength={40}
+                          list="map-menu-subgroup-options"
+                          value={newMenuSubGroup}
+                          onChange={(e) => setNewMenuSubGroup(e.target.value)}
+                          placeholder="Sub-group (e.g. Hot, Iced, Stone)"
+                          className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                        />
+                        {editorSubGroupOptions.length > 0 && (
+                          <datalist id="map-menu-subgroup-options">
+                            {editorSubGroupOptions.map((sg) => (
+                              <option key={sg} value={sg} />
+                            ))}
+                          </datalist>
+                        )}
+                      </div>
+
+                      <div className="space-y-1">
+                        <select
+                          value={newMenuSizeOption}
+                          onChange={(e) => setNewMenuSizeOption(e.target.value)}
+                          className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded"
+                          aria-label="Menu item size option"
+                        >
+                          <option value="">Size / Unit (optional)</option>
+                          {editorSizeOptions.map((s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          ))}
+                          <option value={CUSTOM_OPTION_VALUE}>+ Custom size…</option>
+                        </select>
+                        {newMenuSizeOption === CUSTOM_OPTION_VALUE && (
+                          <input
+                            type="text"
+                            maxLength={40}
+                            value={newMenuCustomSize}
+                            onChange={(e) => setNewMenuCustomSize(e.target.value)}
+                            placeholder="e.g. 150ml, 2 blocks, 5g"
+                            className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={newMenuDesc}
+                      onChange={(e) => setNewMenuDesc(e.target.value)}
+                      placeholder="Optional short item description..."
+                      className="w-full px-2 py-1.5 text-[11px] bg-white border border-slate-300 rounded"
+                    />
+                  </div>
+                </div>
 
               <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4428,7 +4626,8 @@ export function WorldMapView({
                 </div>
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {/* Shared Exact Coordinates & Notes Bar */}
           {!canEdit && editingFeatureId && (
@@ -5761,48 +5960,139 @@ export function WorldMapView({
                             })()}
                           </div>
                         )}
-                        {selected.item.menuItems && selected.item.menuItems.length > 0 && (
-                          <div className="space-y-1.5">
-                            <p className="text-[11px] font-semibold text-slate-900">
-                              Menu / Items Available ({selected.item.menuItems.length})
-                            </p>
-                            <div className="divide-y divide-slate-100 border border-slate-100 rounded-md max-h-52 overflow-y-auto">
-                              {selected.item.menuItems.map((mi) => (
-                                <div
-                                  key={mi.id}
-                                  className="flex items-start justify-between gap-2 px-2.5 py-1.5 text-[11px] bg-slate-50/50"
-                                >
-                                  <div className="min-w-0">
-                                    <p className={`font-semibold ${mi.available ? 'text-slate-900' : 'text-slate-400 line-through'}`}>
-                                      {mi.name}
-                                      {mi.category && (
-                                        <span className="ml-1.5 text-[10px] font-normal text-slate-500">
-                                          · {mi.category}
-                                        </span>
-                                      )}
-                                    </p>
-                                    {mi.description && (
-                                      <p className="text-[10px] text-slate-500">{mi.description}</p>
-                                    )}
-                                  </div>
-                                  <div className="text-right shrink-0">
-                                    <span className="font-mono font-semibold text-emerald-700">
-                                      {[
-                                        mi.priceEmr !== undefined ? `${mi.priceEmr.toLocaleString()} EMR` : '',
-                                        mi.priceIon !== undefined ? `${mi.priceIon.toLocaleString()} ION` : '',
-                                      ]
-                                        .filter(Boolean)
-                                        .join(' · ') || 'Ask'}
+                        {selected.item.menuItems && selected.item.menuItems.length > 0 && (() => {
+                          const publicGroupedMenu = groupMenuItemsByCategoryAndSubGroup(
+                            selected.item.menuItems
+                          );
+                          const renderPublicItemRow = (mi: StoreMenuItem) => (
+                            <div
+                              key={mi.id}
+                              className="flex items-start justify-between gap-2 px-2.5 py-1.5 text-[11px] bg-white"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <p className={`font-semibold ${mi.available ? 'text-slate-900' : 'text-slate-400 line-through'}`}>
+                                    {mi.name}
+                                  </p>
+                                  {mi.sizeOption && (
+                                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                                      {mi.sizeOption}
                                     </span>
-                                    {!mi.available && (
-                                      <p className="text-[9px] font-semibold text-rose-600">Sold Out</p>
-                                    )}
-                                  </div>
+                                  )}
                                 </div>
-                              ))}
+                                {mi.description && (
+                                  <p className="text-[10px] text-slate-500">{mi.description}</p>
+                                )}
+                              </div>
+                              <div className="text-right shrink-0">
+                                <span className="font-mono font-semibold text-emerald-700">
+                                  {[
+                                    mi.priceEmr !== undefined ? `${mi.priceEmr.toLocaleString()} EMR` : '',
+                                    mi.priceIon !== undefined ? `${mi.priceIon.toLocaleString()} ION` : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ') || 'Ask'}
+                                </span>
+                                {!mi.available && (
+                                  <p className="text-[9px] font-semibold text-rose-600">Sold Out</p>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        )}
+                          );
+
+                          return (
+                            <div className="space-y-1.5">
+                              <p className="text-[11px] font-semibold text-slate-900">
+                                Menu / Items Available ({selected.item.menuItems.length})
+                              </p>
+                              <div className="space-y-1.5 max-h-72 overflow-y-auto pr-0.5">
+                                {publicGroupedMenu.map((catGroup) => {
+                                  const isCatOpen = openPublicMenuCats[catGroup.category] !== false;
+                                  return (
+                                    <div
+                                      key={catGroup.category}
+                                      className="border border-slate-200 rounded-md overflow-hidden bg-white"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setOpenPublicMenuCats((prev) => ({
+                                            ...prev,
+                                            [catGroup.category]: !isCatOpen,
+                                          }))
+                                        }
+                                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 bg-slate-100/80 hover:bg-slate-100 text-left cursor-pointer"
+                                      >
+                                        <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-900">
+                                          {isCatOpen ? (
+                                            <ChevronDown className="w-3.5 h-3.5 text-slate-600" />
+                                          ) : (
+                                            <ChevronRight className="w-3.5 h-3.5 text-slate-600" />
+                                          )}
+                                          <span>{catGroup.category}</span>
+                                        </span>
+                                        <span className="font-mono text-[10px] text-slate-500">
+                                          {catGroup.count}
+                                        </span>
+                                      </button>
+                                      {isCatOpen && (
+                                        <div className="p-1.5 space-y-1.5 bg-slate-50/50">
+                                          {catGroup.subGroups.map((sub) => {
+                                            if (!sub.subGroup) {
+                                              return (
+                                                <div
+                                                  key={sub.key}
+                                                  className="divide-y divide-slate-100 border border-slate-100 rounded overflow-hidden"
+                                                >
+                                                  {sub.items.map(renderPublicItemRow)}
+                                                </div>
+                                              );
+                                            }
+                                            const isSubOpen = openPublicMenuSubs[sub.key] !== false;
+                                            return (
+                                              <div
+                                                key={sub.key}
+                                                className="border border-slate-200 rounded overflow-hidden bg-white"
+                                              >
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setOpenPublicMenuSubs((prev) => ({
+                                                      ...prev,
+                                                      [sub.key]: !isSubOpen,
+                                                    }))
+                                                  }
+                                                  className="w-full flex items-center justify-between gap-2 px-2 py-1 bg-slate-50 hover:bg-slate-100 text-left cursor-pointer"
+                                                >
+                                                  <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-slate-700">
+                                                    {isSubOpen ? (
+                                                      <ChevronDown className="w-3 h-3 text-slate-500" />
+                                                    ) : (
+                                                      <ChevronRight className="w-3 h-3 text-slate-500" />
+                                                    )}
+                                                    <span>{sub.subGroup}</span>
+                                                  </span>
+                                                  <span className="font-mono text-[10px] text-slate-400">
+                                                    {sub.items.length}
+                                                  </span>
+                                                </button>
+                                                {isSubOpen && (
+                                                  <div className="divide-y divide-slate-100">
+                                                    {sub.items.map(renderPublicItemRow)}
+                                                  </div>
+                                                )}
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
 

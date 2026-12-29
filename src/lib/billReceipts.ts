@@ -1,0 +1,490 @@
+import {
+  BankTransaction,
+  BillLineItem,
+  BillPaymentMode,
+  Citizen,
+  FinanceRecord,
+  TransactionBill,
+} from '../types/civic';
+import { emrToIon, generateDocId, roundIonTenths, sanitizeDocKey } from './currency';
+
+export type BillUpsertDocFn = (
+  subcollection: string,
+  id: string,
+  data: Record<string, unknown>,
+  isCreate?: boolean
+) => Promise<void>;
+
+function round2(n: number): number {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+export function sanitizeBillLineItems(items: BillLineItem[]): BillLineItem[] {
+  return items
+    .filter((item) => item && typeof item.name === 'string' && item.name.trim().length > 0)
+    .slice(0, 80)
+    .map((item, idx) => {
+      const qty = Math.max(1, Math.round(Number(item.qty) || 1));
+      const unitPriceEmr = Math.max(0, round2(Number(item.unitPriceEmr) || 0));
+      const totalEmr = round2(unitPriceEmr * qty);
+      const out: BillLineItem = {
+        id: String(item.id || `li_${idx}_${Date.now()}`).slice(0, 48),
+        name: item.name.trim().slice(0, 80),
+        qty,
+        unitPriceEmr,
+        totalEmr,
+      };
+      if (item.category && item.category.trim()) {
+        out.category = item.category.trim().slice(0, 40);
+      }
+      if (item.subGroup && item.subGroup.trim()) {
+        out.subGroup = item.subGroup.trim().slice(0, 40);
+      }
+      if (item.sizeOption && item.sizeOption.trim()) {
+        out.sizeOption = item.sizeOption.trim().slice(0, 40);
+      }
+      if (typeof item.unitPriceIon === 'number' && Number.isFinite(item.unitPriceIon) && item.unitPriceIon >= 0) {
+        out.unitPriceIon = roundIonTenths(item.unitPriceIon);
+        out.totalIon = roundIonTenths(out.unitPriceIon * qty);
+      }
+      return out;
+    });
+}
+
+export function calculateBillTotals(
+  items: BillLineItem[],
+  taxRatePct = 0,
+  cardTaxEmr = 0,
+  emrPerIon = 1
+): {
+  subtotalEmr: number;
+  taxEmr: number;
+  cardTaxEmr: number;
+  totalEmr: number;
+  totalIon: number;
+} {
+  const clean = sanitizeBillLineItems(items);
+  const subtotalEmr = round2(clean.reduce((sum, item) => sum + item.totalEmr, 0));
+  const safeTaxRate = Math.max(0, Math.min(100, Number(taxRatePct) || 0));
+  const taxEmr = round2((subtotalEmr * safeTaxRate) / 100);
+  const safeCardTax = Math.max(0, round2(cardTaxEmr));
+  const totalEmr = round2(subtotalEmr + taxEmr + safeCardTax);
+  const totalIon = emrPerIon > 0 ? roundIonTenths(totalEmr / emrPerIon) : 0;
+  return {
+    subtotalEmr,
+    taxEmr,
+    cardTaxEmr: safeCardTax,
+    totalEmr,
+    totalIon,
+  };
+}
+
+export function inferPaymentModeFromTx(tx: BankTransaction): BillPaymentMode {
+  if (tx.paymentMethod === 'QuickPay' || tx.type === 'QuickPay') return 'QuickPay';
+  if (tx.paymentMethod === 'PaymentNumber' || tx.type === 'PaymentRequest') return 'PaymentNumber';
+  if (tx.paymentMethod === 'UPI' || tx.type === 'UPIPayment' || tx.type === 'CreditCardUPI') {
+    return 'UPI';
+  }
+  if (tx.type === 'CreditCardSpend' || tx.type === 'CreditCardBill') {
+    return tx.cardNetwork === 'RuPay' ? 'CreditCard' : 'DebitCard';
+  }
+  if (tx.paymentMethod === 'CardPOS') return 'DebitCard';
+  if ((tx.amountIon ?? 0) !== 0 && !tx.amountEmr) return 'MATVault';
+  if (tx.type === 'Transfer' || tx.type === 'BranchTransfer' || tx.type === 'Deposit' || tx.type === 'Withdrawal') {
+    return 'Bank';
+  }
+  return 'Other';
+}
+
+export function getBillTimestampIso(bill: TransactionBill): string {
+  const raw = bill.createdAt;
+  if (typeof raw === 'string' && raw.trim()) return raw;
+  if (raw && typeof raw === 'object') {
+    const asTs = raw as { toDate?: () => Date; seconds?: number };
+    if (typeof asTs.toDate === 'function') {
+      try {
+        return asTs.toDate().toISOString();
+      } catch {
+        // Fallback below
+      }
+    }
+    if (typeof asTs.seconds === 'number') {
+      return new Date(asTs.seconds * 1000).toISOString();
+    }
+  }
+  return '';
+}
+
+export function buildSyntheticBillFromTx(params: {
+  tx: BankTransaction;
+  bank: FinanceRecord;
+  citizen?: Citizen;
+  emrPerIon: number;
+}): TransactionBill {
+  const { tx, bank, citizen, emrPerIon } = params;
+  const absEmr = Math.abs(Number(tx.amountEmr) || 0);
+  const absIon = Math.abs(Number(tx.amountIon) || 0);
+  const derivedEmr = absEmr > 0 ? round2(absEmr) : round2(absIon * Math.max(1, emrPerIon));
+  const derivedIon = absIon > 0 ? roundIonTenths(absIon) : emrPerIon > 0 ? emrToIon(derivedEmr, emrPerIon) : 0;
+  const cardTaxEmr = Math.max(0, round2(tx.cardTaxEmr ?? 0));
+  const hasItems = Array.isArray(tx.billItems) && tx.billItems.length > 0;
+  const items: BillLineItem[] = hasItems
+    ? sanitizeBillLineItems(tx.billItems!)
+    : [
+        {
+          id: `syn_${tx.id}`,
+          name: (tx.note || tx.type || 'Transaction').slice(0, 80),
+          qty: 1,
+          unitPriceEmr: Math.max(0, round2(derivedEmr - cardTaxEmr)),
+          totalEmr: Math.max(0, round2(derivedEmr - cardTaxEmr)),
+        },
+      ];
+  const subtotalEmr = round2(items.reduce((s, it) => s + it.totalEmr, 0));
+  const status: TransactionBill['status'] =
+    tx.refunded || tx.disputeStatus === 'Refunded' || tx.type === 'Refund'
+      ? 'Refunded'
+      : 'Paid';
+
+  const isOutgoing = (tx.amountEmr ?? 0) < 0 || (tx.amountIon ?? 0) < 0;
+  const buyerDocId = isOutgoing
+    ? citizen?.docId || bank.citizenDocId || 'UNKNOWN'
+    : tx.counterparty || citizen?.docId || 'CUSTOMER';
+  const buyerUsername = isOutgoing
+    ? citizen?.username || bank.citizenDocId || 'Citizen'
+    : tx.counterparty || 'Customer';
+
+  return {
+    id: `syn_${tx.id}`,
+    docId: tx.billDocId || `BL-${(tx.txId || tx.id).replace(/[^A-Za-z0-9-]/g, '').slice(-12).toUpperCase()}`,
+    txId: tx.txId,
+    paymentMode: inferPaymentModeFromTx(tx),
+    isCashRegistered: false,
+    buyerCitizenDocId: buyerDocId.slice(0, 40),
+    buyerUsername: buyerUsername.slice(0, 40),
+    sellerMerchantDocId: tx.merchantDocId,
+    sellerName: isOutgoing ? tx.merchantName || tx.counterparty : bank.accountLabel || bank.docId,
+    sellerCitizenDocId: !isOutgoing ? bank.citizenDocId : undefined,
+    branchCode: tx.branchCode || bank.branchCode,
+    items,
+    subtotalEmr,
+    taxEmr: 0,
+    cardTaxEmr: cardTaxEmr > 0 ? cardTaxEmr : undefined,
+    totalEmr: derivedEmr,
+    totalIon: derivedIon > 0 ? derivedIon : undefined,
+    status,
+    note: (tx.note || '').slice(0, 280),
+    madeByMark: tx.tellerMark || bank.madeByMark || 'SYSTEM',
+    createdAt: tx.timestamp,
+  };
+}
+
+export async function createTransactionBill(params: {
+  upsertDoc: BillUpsertDocFn;
+  txId?: string;
+  paymentMode: BillPaymentMode;
+  isCashRegistered?: boolean;
+  buyerCitizenDocId: string;
+  buyerUsername: string;
+  sellerMerchantDocId?: string;
+  sellerName?: string;
+  sellerCitizenDocId?: string;
+  branchCode?: string;
+  items: BillLineItem[];
+  subtotalEmr: number;
+  taxEmr: number;
+  cardTaxEmr?: number;
+  totalEmr: number;
+  totalIon?: number;
+  status?: 'Paid' | 'Pending' | 'Refunded';
+  note?: string;
+  madeByMark: string;
+  scopeCode?: string;
+}): Promise<TransactionBill> {
+  const docId = generateDocId('BL', params.scopeCode || (params.isCashRegistered ? 'CSH' : 'TX'));
+  const docKey = sanitizeDocKey(`bill_${docId}_${Date.now()}_${Math.floor(Math.random() * 900 + 100)}`);
+  const cleanItems = sanitizeBillLineItems(params.items);
+
+  const finalItems: BillLineItem[] =
+    cleanItems.length > 0
+      ? cleanItems
+      : [
+          {
+            id: `li_default_${Date.now()}`,
+            name: (params.note || `${params.paymentMode} Transaction`).slice(0, 80),
+            qty: 1,
+            unitPriceEmr: Math.max(0, round2(params.subtotalEmr || params.totalEmr)),
+            totalEmr: Math.max(0, round2(params.subtotalEmr || params.totalEmr)),
+          },
+        ];
+
+  const payload: Record<string, unknown> = {
+    docId: docId.slice(0, 40),
+    paymentMode: params.paymentMode,
+    isCashRegistered: Boolean(params.isCashRegistered ?? params.paymentMode === 'Cash'),
+    buyerCitizenDocId: (params.buyerCitizenDocId || 'UNKNOWN').trim().slice(0, 40),
+    buyerUsername: (params.buyerUsername || params.buyerCitizenDocId || 'Citizen').trim().slice(0, 40),
+    items: finalItems,
+    subtotalEmr: Math.max(0, round2(params.subtotalEmr)),
+    taxEmr: Math.max(0, round2(params.taxEmr)),
+    totalEmr: Math.max(0, round2(params.totalEmr)),
+    status: params.status || 'Paid',
+    madeByMark: (params.madeByMark || 'SYSTEM').trim().slice(0, 80),
+  };
+
+  if (params.txId) payload.txId = params.txId.trim().slice(0, 48);
+  if (params.sellerMerchantDocId) payload.sellerMerchantDocId = params.sellerMerchantDocId.trim().slice(0, 40);
+  if (params.sellerName) payload.sellerName = params.sellerName.trim().slice(0, 120);
+  if (params.sellerCitizenDocId) payload.sellerCitizenDocId = params.sellerCitizenDocId.trim().slice(0, 40);
+  if (params.branchCode) payload.branchCode = params.branchCode.trim().slice(0, 32);
+  if (typeof params.cardTaxEmr === 'number' && params.cardTaxEmr >= 0) {
+    payload.cardTaxEmr = round2(params.cardTaxEmr);
+  }
+  if (typeof params.totalIon === 'number' && params.totalIon >= 0) {
+    payload.totalIon = roundIonTenths(params.totalIon);
+  }
+  if (params.note && params.note.trim()) {
+    payload.note = params.note.trim().slice(0, 280);
+  }
+
+  await params.upsertDoc('bills', docKey, payload, true);
+
+  return {
+    id: docKey,
+    docId: payload.docId as string,
+    txId: payload.txId as string | undefined,
+    paymentMode: payload.paymentMode as BillPaymentMode,
+    isCashRegistered: payload.isCashRegistered as boolean,
+    buyerCitizenDocId: payload.buyerCitizenDocId as string,
+    buyerUsername: payload.buyerUsername as string,
+    sellerMerchantDocId: payload.sellerMerchantDocId as string | undefined,
+    sellerName: payload.sellerName as string | undefined,
+    sellerCitizenDocId: payload.sellerCitizenDocId as string | undefined,
+    branchCode: payload.branchCode as string | undefined,
+    items: finalItems,
+    subtotalEmr: payload.subtotalEmr as number,
+    taxEmr: payload.taxEmr as number,
+    cardTaxEmr: payload.cardTaxEmr as number | undefined,
+    totalEmr: payload.totalEmr as number,
+    totalIon: payload.totalIon as number | undefined,
+    status: payload.status as TransactionBill['status'],
+    note: payload.note as string | undefined,
+    madeByMark: payload.madeByMark as string,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export function formatPrintableBillText(bill: TransactionBill): string {
+  const tsIso = getBillTimestampIso(bill);
+  const tsLabel = tsIso ? new Date(tsIso).toLocaleString() : 'Recorded';
+  const lines: string[] = [
+    '====================================',
+    `CIVIC BILL / RECEIPT  ${bill.docId}`,
+    bill.txId ? `TX ID: ${bill.txId}` : 'TX ID: —',
+    `Date: ${tsLabel}`,
+    `Payment: ${bill.paymentMode}${bill.isCashRegistered ? ' (CASH REGISTERED)' : ''}`,
+    `Status: ${bill.status}`,
+    '------------------------------------',
+    `Buyer: ${bill.buyerUsername} (${bill.buyerCitizenDocId})`,
+  ];
+  if (bill.sellerName || bill.sellerMerchantDocId) {
+    lines.push(
+      `Seller: ${bill.sellerName || ''}${bill.sellerMerchantDocId ? ` (${bill.sellerMerchantDocId})` : ''}`.trim()
+    );
+  }
+  lines.push('------------------------------------');
+  lines.push('ITEMS:');
+  for (const item of bill.items || []) {
+    const sizePart = item.sizeOption ? ` [${item.sizeOption}]` : '';
+    const metaParts = [item.category, item.subGroup].filter(Boolean);
+    const metaPart = metaParts.length > 0 ? ` (${metaParts.join(' / ')})` : '';
+    lines.push(
+      `  ${item.qty}x ${item.name}${sizePart}${metaPart} @ ${item.unitPriceEmr.toLocaleString()} EMR = ${item.totalEmr.toLocaleString()} EMR`
+    );
+  }
+  lines.push('------------------------------------');
+  lines.push(`Subtotal:  ${bill.subtotalEmr.toLocaleString()} EMR`);
+  if (bill.taxEmr > 0) {
+    lines.push(`Tax:       ${bill.taxEmr.toLocaleString()} EMR`);
+  }
+  if ((bill.cardTaxEmr ?? 0) > 0) {
+    lines.push(`Card Tax:  ${(bill.cardTaxEmr ?? 0).toLocaleString()} EMR`);
+  }
+  lines.push(`TOTAL:     ${bill.totalEmr.toLocaleString()} EMR`);
+  if ((bill.totalIon ?? 0) > 0) {
+    lines.push(`ION Eqv:   ${bill.totalIon} ION`);
+  }
+  if (bill.note) {
+    lines.push('------------------------------------');
+    lines.push(`Note: ${bill.note}`);
+  }
+  lines.push(`Issued By: ${bill.madeByMark}`);
+  lines.push('====================================');
+  return lines.join('\n');
+}
+
+export interface UnifiedCitizenTxRow {
+  key: string;
+  timestampIso: string;
+  txId?: string;
+  billDocId?: string;
+  title: string;
+  counterparty: string;
+  paymentMode: BillPaymentMode;
+  isCashRegistered: boolean;
+  amountEmr: number;
+  signedAmountEmr: number;
+  amountIon?: number;
+  status: 'Paid' | 'Pending' | 'Refunded';
+  itemCount: number;
+  bill: TransactionBill;
+  source: 'bill' | 'bank';
+  bankDocId?: string;
+}
+
+export function findAllCitizenTransactionsAndBills(params: {
+  query: string;
+  citizens: Citizen[];
+  bankAccounts: FinanceRecord[];
+  bills: TransactionBill[];
+  emrPerIon: number;
+}): {
+  matchedCitizens: Citizen[];
+  rows: UnifiedCitizenTxRow[];
+} {
+  const q = params.query.trim().toLowerCase();
+  if (!q) {
+    return { matchedCitizens: [], rows: [] };
+  }
+
+  // Exact match preferred when someone types exact CZ ID or username; otherwise substring
+  const exactCitizens = params.citizens.filter(
+    (c) => c.docId.toLowerCase() === q || c.username.toLowerCase() === q
+  );
+  const matchedCitizens =
+    exactCitizens.length > 0
+      ? exactCitizens
+      : params.citizens.filter(
+          (c) =>
+            c.docId.toLowerCase().includes(q) ||
+            c.username.toLowerCase().includes(q)
+        );
+
+  const matchedDocIds = new Set(matchedCitizens.map((c) => c.docId.toLowerCase()));
+  const matchedUsernames = new Set(matchedCitizens.map((c) => c.username.toLowerCase()));
+  // Also allow raw query matching directly on bills even if citizen doc isn't loaded yet
+  matchedDocIds.add(q);
+  matchedUsernames.add(q);
+
+  const billsByTxId = new Map<string, TransactionBill>();
+  const billsByDocId = new Map<string, TransactionBill>();
+  for (const b of params.bills) {
+    if (b.txId) billsByTxId.set(b.txId.toLowerCase(), b);
+    billsByDocId.set(b.docId.toLowerCase(), b);
+  }
+
+  const rows: UnifiedCitizenTxRow[] = [];
+  const coveredBillIds = new Set<string>();
+  const coveredTxIds = new Set<string>();
+
+  // 1. All matching bank transactions across banks owned by matched citizens
+  for (const bank of params.bankAccounts) {
+    const ownerDocIdLower = (bank.citizenDocId || '').toLowerCase();
+    const isMatchedOwner = matchedDocIds.has(ownerDocIdLower);
+    if (!isMatchedOwner) continue;
+    const ownerCitizen = params.citizens.find((c) => c.docId === bank.citizenDocId);
+
+    for (const tx of bank.transactions || []) {
+      const txKey = (tx.txId || '').toLowerCase();
+      const billKey = (tx.billDocId || '').toLowerCase();
+      const linkedBill =
+        (billKey && billsByDocId.get(billKey)) ||
+        (txKey && billsByTxId.get(txKey)) ||
+        undefined;
+
+      if (linkedBill) {
+        coveredBillIds.add(linkedBill.id);
+      }
+      if (txKey) {
+        coveredTxIds.add(txKey);
+      }
+
+      const effectiveBill =
+        linkedBill ||
+        buildSyntheticBillFromTx({
+          tx,
+          bank,
+          citizen: ownerCitizen,
+          emrPerIon: params.emrPerIon,
+        });
+
+      const signedAmountEmr = round2(tx.amountEmr ?? 0);
+      const absEmr = Math.abs(signedAmountEmr) || effectiveBill.totalEmr;
+      rows.push({
+        key: `bank_${bank.id}_${tx.id}`,
+        timestampIso: tx.timestamp || getBillTimestampIso(effectiveBill),
+        txId: tx.txId,
+        billDocId: effectiveBill.docId,
+        title: tx.note || tx.type,
+        counterparty:
+          tx.counterparty || effectiveBill.sellerName || bank.accountLabel || bank.docId,
+        paymentMode: effectiveBill.paymentMode,
+        isCashRegistered: effectiveBill.isCashRegistered,
+        amountEmr: absEmr,
+        signedAmountEmr,
+        amountIon: tx.amountIon ?? effectiveBill.totalIon,
+        status: effectiveBill.status,
+        itemCount: effectiveBill.items?.length || 0,
+        bill: effectiveBill,
+        source: linkedBill ? 'bill' : 'bank',
+        bankDocId: bank.docId,
+      });
+    }
+  }
+
+  // 2. All standalone / cash-registered bills matching buyer CZ ID, buyer username, or seller CZ ID
+  for (const bill of params.bills) {
+    if (coveredBillIds.has(bill.id)) continue;
+    const txLower = (bill.txId || '').toLowerCase();
+    if (txLower && coveredTxIds.has(txLower)) continue;
+
+    const buyerIdLower = (bill.buyerCitizenDocId || '').toLowerCase();
+    const buyerUserLower = (bill.buyerUsername || '').toLowerCase();
+    const sellerIdLower = (bill.sellerCitizenDocId || '').toLowerCase();
+
+    const isBuyerMatch =
+      matchedDocIds.has(buyerIdLower) ||
+      matchedUsernames.has(buyerUserLower) ||
+      (exactCitizens.length === 0 && (buyerIdLower.includes(q) || buyerUserLower.includes(q)));
+    const isSellerMatch =
+      sellerIdLower && matchedDocIds.has(sellerIdLower);
+
+    if (!isBuyerMatch && !isSellerMatch) continue;
+
+    const tsIso = getBillTimestampIso(bill);
+    rows.push({
+      key: `bill_${bill.id}`,
+      timestampIso: tsIso,
+      txId: bill.txId,
+      billDocId: bill.docId,
+      title:
+        bill.items.length > 0
+          ? bill.items.map((i) => `${i.qty}× ${i.name}`).join(', ')
+          : bill.note || `${bill.paymentMode} Bill`,
+      counterparty: isBuyerMatch
+        ? bill.sellerName || bill.sellerMerchantDocId || 'Merchant / Counterparty'
+        : `${bill.buyerUsername} (${bill.buyerCitizenDocId})`,
+      paymentMode: bill.paymentMode,
+      isCashRegistered: bill.isCashRegistered,
+      amountEmr: bill.totalEmr,
+      signedAmountEmr: isBuyerMatch ? -bill.totalEmr : bill.totalEmr,
+      amountIon: bill.totalIon,
+      status: bill.status,
+      itemCount: bill.items?.length || 0,
+      bill,
+      source: 'bill',
+    });
+  }
+
+  rows.sort((a, b) => (b.timestampIso || '').localeCompare(a.timestampIso || ''));
+  return { matchedCitizens, rows };
+}

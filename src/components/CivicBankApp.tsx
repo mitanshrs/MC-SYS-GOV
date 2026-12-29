@@ -10,6 +10,7 @@ import {
   Landmark,
   Lock,
   LogOut,
+  Receipt,
   Send,
   ShieldCheck,
   Store,
@@ -29,8 +30,9 @@ import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { BankSecurityPinsPanel } from './BankSecurityPinsPanel';
 import { InstallAppsModal, PWAInstallButton } from './InstallAppsHub';
 import { MoneyItemCalculatorPanel } from './MoneyItemCalculatorPanel';
+import { CitizenBillsAndHistoryView } from './CitizenBillsAndHistoryView';
 
-type BankAppTab = 'pay' | 'merchant' | 'banking' | 'alerts' | 'calculator' | 'security';
+type BankAppTab = 'pay' | 'bills' | 'merchant' | 'banking' | 'alerts' | 'calculator' | 'security';
 
 export function CivicBankApp() {
   const {
@@ -305,6 +307,7 @@ export function CivicBankApp() {
   }[] = [
     { id: 'banking', label: 'Accounts, Cards & UPI', mobileLabel: 'Accounts', icon: Landmark },
     { id: 'pay', label: 'Pay & Quick Pay', mobileLabel: 'Pay', icon: Send },
+    { id: 'bills', label: 'Bills & All History', mobileLabel: 'Bills', icon: Receipt },
     { id: 'merchant', label: 'Merchant & POS', mobileLabel: 'Merchant', icon: Store },
     { id: 'calculator', label: 'Item & Carry Calc', mobileLabel: 'Calc', icon: Calculator },
     {
@@ -532,6 +535,13 @@ export function CivicBankApp() {
 
           {tab === 'pay' && <BankPayView citizen={activeCitizen} />}
 
+          {tab === 'bills' && (
+            <CitizenBillsAndHistoryView
+              scopedCitizen={activeCitizen}
+              allowCashRegistration
+            />
+          )}
+
           {tab === 'merchant' && (
             <MerchantHubView scopedCitizenDocId={activeCitizen.docId} />
           )}
@@ -564,7 +574,7 @@ export function CivicBankApp() {
 
       {/* Mobile Bottom Navigation Bar (Thumb-Friendly, Safe Area Aware) */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 pb-safe">
-        <div className="grid grid-cols-6 h-14">
+        <div className="grid grid-cols-7 h-14">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;

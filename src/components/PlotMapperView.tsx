@@ -32,6 +32,7 @@ import {
   validateFlexiblePaymentPlan,
   verifyFlexiblePlanInline,
 } from '../lib/flexiblePayment';
+import { createTransactionBill } from '../lib/billReceipts';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
 import {
   ApartmentBlockDef,
@@ -1391,6 +1392,59 @@ export function PlotMapperView({
         },
         true
       );
+
+      if (plotSelection.mode === 'cash' && totalIon > 0) {
+        const cashTotalEmr = ionToEmr(totalIon + priorityFee, emrPerIon);
+        const plotEmr = ionToEmr(totalIon, emrPerIon);
+        const plotItems = [
+          {
+            id: `li_plot_${Date.now()}`,
+            name: `Plot Claim: ${newName.trim()} (${docId})`.slice(0, 80),
+            category: 'Real Estate',
+            subGroup: newAreaCode,
+            sizeOption: `${blocks.length} blocks`,
+            qty: 1,
+            unitPriceEmr: plotEmr,
+            unitPriceIon: totalIon,
+            totalEmr: plotEmr,
+            totalIon,
+          },
+          ...(priorityFee > 0
+            ? [
+                {
+                  id: `li_plot_prio_${Date.now()}`,
+                  name: `Priority Approval Fee (${plotPriorityTier})`.slice(0, 80),
+                  category: 'Services',
+                  qty: 1,
+                  unitPriceEmr: ionToEmr(priorityFee, emrPerIon),
+                  unitPriceIon: priorityFee,
+                  totalEmr: ionToEmr(priorityFee, emrPerIon),
+                  totalIon: priorityFee,
+                },
+              ]
+            : []),
+        ];
+        await createTransactionBill({
+          upsertDoc,
+          paymentMode: 'Cash',
+          isCashRegistered: true,
+          buyerCitizenDocId: targetCzId,
+          buyerUsername: cz?.username || targetCzId,
+          sellerName:
+            effectiveOwnershipType === 'government'
+              ? 'Government Land Registry'
+              : newOwnerGroupLabel.trim() || 'Plot Seller / Builder',
+          items: plotItems,
+          subtotalEmr: cashTotalEmr,
+          taxEmr: 0,
+          totalEmr: cashTotalEmr,
+          totalIon: Number((totalIon + priorityFee).toFixed(2)),
+          status: isInstant ? 'Paid' : 'Pending',
+          note: `Cash plot claim ${docId} (${newAreaCode}, ${blocks.length} blocks)`.slice(0, 280),
+          madeByMark,
+          scopeCode: newAreaCode,
+        });
+      }
 
       if (!isInstant) {
         const usedCash = plotSelection.mode === 'cash';

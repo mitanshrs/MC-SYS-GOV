@@ -18,7 +18,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
-import { BankTransaction, Citizen, FinanceRecord } from '../types/civic';
+import { BankTransaction, Citizen, FinanceRecord, TransactionBill } from '../types/civic';
 import {
   calculateCurrencyExchange,
   CurrencyExchangeDir,
@@ -55,6 +55,8 @@ import { QuickPayCustomerPanel } from './QuickPayCustomerPanel';
 import { DynamicUpiQrCard, formatPaymentNumberDisplay } from './DynamicUpiQrCard';
 import { FlexiblePaymentSelector, PriorityTierPicker } from './FlexiblePaymentSelector';
 import { TransactionRefundControl } from './TransactionRefundControl';
+import { BillReceiptModal } from './BillReceiptModal';
+import { buildSyntheticBillFromTx } from '../lib/billReceipts';
 
 type PayMode = 'send' | 'paynum' | 'quickpay' | 'bills' | 'self' | 'exchange';
 
@@ -88,6 +90,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     bankCards,
     merchants,
     paymentRequests,
+    bills,
     approvals,
     taxBills,
     upsertDoc,
@@ -96,6 +99,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   } = useCivic();
 
   const emrPerIon = registry?.emrPerIon ?? 1;
+
+  const [activeBillModal, setActiveBillModal] = useState<TransactionBill | null>(null);
 
   const myBanks = useMemo(
     () => bankAccounts.filter((b) => b.citizenDocId === citizen.docId),
@@ -3616,16 +3621,40 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                             const srcBank = myBanks.find((b) => b.docId === tx.accountDocId);
                             if (!srcBank) return null;
                             return (
-                              <TransactionRefundControl
-                                tx={tx}
-                                sourceBank={srcBank}
-                                bankAccounts={bankAccounts}
-                                bankCards={bankCards}
-                                merchants={merchants}
-                                upsertDoc={upsertDoc}
-                                notify={notify}
-                                actorMark={`CZ-${citizen.docId}`}
-                              />
+                              <div className="flex flex-wrap items-center gap-3 mt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const linked =
+                                      bills.find(
+                                        (b) =>
+                                          (tx.billDocId && b.docId === tx.billDocId) ||
+                                          (tx.txId && b.txId === tx.txId)
+                                      ) ||
+                                      buildSyntheticBillFromTx({
+                                        tx,
+                                        bank: srcBank,
+                                        citizen,
+                                        emrPerIon,
+                                      });
+                                    setActiveBillModal(linked);
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-700 hover:text-slate-900 underline cursor-pointer"
+                                >
+                                  <Receipt className="w-3 h-3" />
+                                  <span>View Bill</span>
+                                </button>
+                                <TransactionRefundControl
+                                  tx={tx}
+                                  sourceBank={srcBank}
+                                  bankAccounts={bankAccounts}
+                                  bankCards={bankCards}
+                                  merchants={merchants}
+                                  upsertDoc={upsertDoc}
+                                  notify={notify}
+                                  actorMark={`CZ-${citizen.docId}`}
+                                />
+                              </div>
                             );
                           })()}
                         </div>
@@ -3684,6 +3713,12 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           if (action) void action();
         }}
         onCancel={() => setPinRequest(null)}
+      />
+
+      <BillReceiptModal
+        bill={activeBillModal}
+        onClose={() => setActiveBillModal(null)}
+        onNotify={notify}
       />
     </div>
   );

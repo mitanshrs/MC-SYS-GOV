@@ -627,6 +627,35 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "imageUrl", "minX", "maxX", "minZ", "maxZ", "ownerId", "createdAt", "updatedAt"]
+    },
+    "TransactionBill": {
+      "title": "TransactionBill",
+      "description": "Itemized transaction bill / receipt (BL-xxxx), including registered cash transactions, tied to buyer CZ ID and username with line items.",
+      "type": "object",
+      "properties": {
+        "docId": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "txId": { "type": "string", "maxLength": 48 },
+        "paymentMode": { "type": "string", "enum": ["Cash", "Bank", "DebitCard", "CreditCard", "UPI", "QuickPay", "PaymentNumber", "MATVault", "Escrow", "Other"] },
+        "isCashRegistered": { "type": "boolean" },
+        "buyerCitizenDocId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "buyerUsername": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "sellerMerchantDocId": { "type": "string", "maxLength": 40 },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "sellerCitizenDocId": { "type": "string", "maxLength": 40 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "items": { "type": "array", "maxItems": 80 },
+        "subtotalEmr": { "type": "number" },
+        "taxEmr": { "type": "number" },
+        "cardTaxEmr": { "type": "number" },
+        "totalEmr": { "type": "number" },
+        "totalIon": { "type": "number" },
+        "status": { "type": "string", "enum": ["Paid", "Pending", "Refunded"] },
+        "note": { "type": "string", "maxLength": 280 },
+        "madeByMark": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docId", "paymentMode", "isCashRegistered", "buyerCitizenDocId", "buyerUsername", "items", "subtotalEmr", "taxEmr", "totalEmr", "status", "madeByMark", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -689,6 +718,10 @@
     "/registries/{registryId}/mapFeatures/{featureId}": {
       "schema": { "$ref": "#/entities/MapFeature" },
       "description": "Civic World Map coordinate zones (highways, roads, ready-to-claim plots, ports, gov/private lands, borders, checkpoints)."
+    },
+    "/registries/{registryId}/bills/{billId}": {
+      "schema": { "$ref": "#/entities/TransactionBill" },
+      "description": "Itemized bills and registered cash transaction receipts linked by CZ ID and username."
     }
   }
 }

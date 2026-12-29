@@ -14,6 +14,7 @@ import {
   LogOut,
   Menu,
   Plus,
+  Receipt,
   Route,
   Scale,
   ScanLine,
@@ -46,6 +47,7 @@ import { AgentSettlementView } from './AgentSettlementView';
 import { PWAInstallButton } from './InstallAppsHub';
 import { UnifiedAtlasAndPlotsView } from './UnifiedAtlasAndPlotsView';
 import { MoneyItemCalculatorPanel } from './MoneyItemCalculatorPanel';
+import { CitizenBillsAndHistoryView } from './CitizenBillsAndHistoryView';
 
 type GovTab =
   | 'overview'
@@ -59,6 +61,7 @@ type GovTab =
   | 'queue_staff'
   | 'agent_settlements'
   | 'bank'
+  | 'all_bills'
   | 'calculator'
   | 'merchants'
   | 'requests_alerts';
@@ -312,6 +315,12 @@ export function GovToolsPortal() {
               operatorSession.type === 'agent' ||
               hasTool('shops') ||
               hasTool('bank'),
+          },
+          {
+            id: 'all_bills',
+            label: 'Bills & Cash Register',
+            icon: Receipt,
+            allowed: hasTool('bank') || hasTool('taxes') || hasTool('citizens') || hasTool('doc_search'),
           },
           {
             id: 'bank',
@@ -749,6 +758,10 @@ export function GovToolsPortal() {
           {tab === 'bank' && (hasTool('bank') || hasTool('taxes')) && (
             <CivicBankView isGovMode />
           )}
+          {tab === 'all_bills' &&
+            (hasTool('bank') || hasTool('taxes') || hasTool('citizens') || hasTool('doc_search')) && (
+              <CitizenBillsAndHistoryView allowCashRegistration />
+            )}
           {tab === 'calculator' && <MoneyItemCalculatorPanel emrPerIon={emrPerIon} />}
           {tab === 'merchants' && (hasTool('bank') || hasTool('taxes')) && (
             <MerchantHubView />

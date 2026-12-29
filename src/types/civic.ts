@@ -425,6 +425,8 @@ export interface StoreMenuItem {
   name: string;
   description?: string;
   category?: string;
+  subGroup?: string;
+  sizeOption?: string;
   priceEmr?: number;
   priceIon?: number;
   available: boolean;
@@ -806,7 +808,59 @@ export interface BankTransaction {
   gambleOddsPct?: number;
   gambleId?: string;
   cashbackPendingEmr?: number;
+  billDocId?: string;
+  billItems?: BillLineItem[];
   note: string;
+}
+
+export type BillPaymentMode =
+  | 'Cash'
+  | 'Bank'
+  | 'DebitCard'
+  | 'CreditCard'
+  | 'UPI'
+  | 'QuickPay'
+  | 'PaymentNumber'
+  | 'MATVault'
+  | 'Escrow'
+  | 'Other';
+
+export interface BillLineItem {
+  id: string;
+  name: string;
+  category?: string;
+  subGroup?: string;
+  sizeOption?: string;
+  qty: number;
+  unitPriceEmr: number;
+  unitPriceIon?: number;
+  totalEmr: number;
+  totalIon?: number;
+}
+
+export interface TransactionBill {
+  id: string;
+  docId: string; // BL-xxxx
+  txId?: string;
+  paymentMode: BillPaymentMode;
+  isCashRegistered: boolean;
+  buyerCitizenDocId: string;
+  buyerUsername: string;
+  sellerMerchantDocId?: string;
+  sellerName?: string;
+  sellerCitizenDocId?: string;
+  branchCode?: string;
+  items: BillLineItem[];
+  subtotalEmr: number;
+  taxEmr: number;
+  cardTaxEmr?: number;
+  totalEmr: number;
+  totalIon?: number;
+  status: 'Paid' | 'Pending' | 'Refunded';
+  note?: string;
+  madeByMark: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface FinanceRecord {

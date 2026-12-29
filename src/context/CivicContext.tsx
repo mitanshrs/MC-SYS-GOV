@@ -52,6 +52,7 @@ import {
   Territory,
   TierConfig,
   ToolPermission,
+  TransactionBill,
   TransitPass,
 } from '../types/civic';
 import {
@@ -410,6 +411,7 @@ export interface CivicContextValue {
   staff: StaffRecord[];
   approvals: ApprovalRequest[];
   finance: FinanceRecord[];
+  bills: TransactionBill[];
   galleryTerrain: GalleryTerrainItem[];
 
   // Derived helpers
@@ -480,6 +482,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const [citizens, setCitizens] = useState<Citizen[]>([]);
   const [plots, setPlots] = useState<Plot[]>([]);
   const [mapFeatures, setMapFeatures] = useState<MapFeature[]>([]);
+  const [bills, setBills] = useState<TransactionBill[]>([]);
   const [stations, setStations] = useState<Station[]>([]);
   const [railLines, setRailLines] = useState<RailLine[]>([]);
   const [highways, setHighways] = useState<Highway[]>([]);
@@ -935,6 +938,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     bindCol<StaffRecord>('staff', setStaff, 250);
     bindCol<ApprovalRequest>('approvals', setApprovals, 400);
     bindCol<FinanceRecord>('finance', setRawFinance, 600);
+    bindCol<TransactionBill>('bills', setBills, 400);
 
     // Dedicated bounded listener for deposit_check records so high-volume alerts/scans never clip chest deposits
     const depositChecksPath = `registries/${REGISTRY_ID}/finance`;
@@ -1008,8 +1012,12 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         if (tx.txId) ids.push(tx.txId);
       }
     }
+    for (const b of bills) {
+      ids.push(b.docId);
+      if (b.txId) ids.push(b.txId);
+    }
     registerKnownCivicIds(ids);
-  }, [citizens, plots, mapFeatures, passes, staff, approvals, finance]);
+  }, [citizens, plots, mapFeatures, passes, staff, approvals, finance, bills]);
 
   const roles = useMemo(() => (rawRoles.length > 0 ? rawRoles : DEFAULT_ROLES), [rawRoles]);
 
@@ -3405,6 +3413,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         staff,
         approvals,
         finance,
+        bills,
         galleryTerrain,
         buildings,
         workers,

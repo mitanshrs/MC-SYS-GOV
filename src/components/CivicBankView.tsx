@@ -86,8 +86,10 @@ import {
   getCreditCardInterestRatePct,
 } from '../lib/bankEconomics';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
-import { BankAccountType, BankTransaction, CardNetwork, CardType, FinanceRecord } from '../types/civic';
+import { BankAccountType, BankTransaction, CardNetwork, CardType, FinanceRecord, TransactionBill } from '../types/civic';
 import { CitizenCodeInput } from './CitizenCodeInput';
+import { BillReceiptModal } from './BillReceiptModal';
+import { buildSyntheticBillFromTx } from '../lib/billReceipts';
 import { FindBar } from './FindBar';
 import { PinPromptModal } from './PinPromptModal';
 import { BankSecurityPinsPanel } from './BankSecurityPinsPanel';
@@ -136,6 +138,7 @@ export function CivicBankView({
     bankAccounts,
     bankCards,
     bankRequests,
+    bills,
     depositChecks,
     cardCashbacks,
     merchants,
@@ -168,6 +171,7 @@ export function CivicBankView({
 
   const [lookupBankCzId, setLookupBankCzId] = useState<string>('');
   const [quickCardLookup, setQuickCardLookup] = useState<string>('');
+  const [activeBillModal, setActiveBillModal] = useState<TransactionBill | null>(null);
   const targetCitizenDocId = scopedCitizenDocId || lookupBankCzId;
 
   const targetCitizen = useMemo(
@@ -6480,21 +6484,48 @@ export function CivicBankView({
                             </div>
                           </div>
 
-                          {!readOnly && activeBank && (
-                            <TransactionRefundControl
-                              tx={tx}
-                              sourceBank={activeBank}
-                              bankAccounts={bankAccounts}
-                              bankCards={bankCards}
-                              merchants={merchants}
-                              upsertDoc={upsertDoc}
-                              notify={notify}
-                              actorMark={
-                                operatorSession?.officialMark ||
-                                (targetCitizenDocId ? `CZ-${targetCitizenDocId}` : 'SELF')
-                              }
-                            />
-                          )}
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            {activeBank && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const matchedBill = bills.find(
+                                    (b) =>
+                                      (tx.billDocId && b.docId === tx.billDocId) ||
+                                      (tx.txId && b.txId === tx.txId)
+                                  );
+                                  setActiveBillModal(
+                                    matchedBill ||
+                                      buildSyntheticBillFromTx({
+                                        tx,
+                                        bank: activeBank,
+                                        citizen: targetCitizen || undefined,
+                                        emrPerIon,
+                                      })
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+                              >
+                                <Receipt className="w-3 h-3 text-emerald-700" />
+                                <span>View Bill</span>
+                              </button>
+                            )}
+                            {!readOnly && activeBank && (
+                              <TransactionRefundControl
+                                tx={tx}
+                                sourceBank={activeBank}
+                                bankAccounts={bankAccounts}
+                                bankCards={bankCards}
+                                merchants={merchants}
+                                upsertDoc={upsertDoc}
+                                notify={notify}
+                                actorMark={
+                                  operatorSession?.officialMark ||
+                                  (targetCitizenDocId ? `CZ-${targetCitizenDocId}` : 'SELF')
+                                }
+                              />
+                            )}
+                          </div>
 
                           {/* Inline Fraud Dispute / Refund Form */}
                           {isDisputingThis && (
@@ -6711,6 +6742,12 @@ export function CivicBankView({
           if (action) void action();
         }}
         onCancel={() => setPinPrompt(null)}
+      />
+
+      <BillReceiptModal
+        bill={activeBillModal}
+        onClose={() => setActiveBillModal(null)}
+        onNotify={notify}
       />
     </div>
   );

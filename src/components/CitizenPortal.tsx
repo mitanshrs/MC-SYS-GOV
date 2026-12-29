@@ -15,6 +15,7 @@ import {
   LogOut,
   Menu,
   Plus,
+  Receipt,
   Route,
   ShieldCheck,
   Store,
@@ -51,6 +52,7 @@ import { ApprovalRequest } from '../types/civic';
 import { FlexiblePaymentSelector, PriorityTierPicker } from './FlexiblePaymentSelector';
 import { UnifiedAtlasAndPlotsView } from './UnifiedAtlasAndPlotsView';
 import { MoneyItemCalculatorPanel } from './MoneyItemCalculatorPanel';
+import { CitizenBillsAndHistoryView } from './CitizenBillsAndHistoryView';
 
 type CitizenTab =
   | 'dossier'
@@ -58,6 +60,7 @@ type CitizenTab =
   | 'routes'
   | 'passes'
   | 'bank'
+  | 'bills'
   | 'calculator'
   | 'merchant'
   | 'requests_alerts';
@@ -337,6 +340,7 @@ export function CitizenPortal() {
     { id: 'routes', label: 'Route & Fare Lookup', icon: Route },
     { id: 'passes', label: 'Passes, PP & Memberships', icon: CreditCard },
     { id: 'bank', label: 'Civic Bank, Cards & UPI', icon: Landmark },
+    { id: 'bills', label: 'My Bills & All Transactions', icon: Receipt },
     { id: 'calculator', label: 'Money ↔ Items Calc', icon: Calculator },
     { id: 'merchant', label: 'Merchant & Business POS', icon: Store },
     {
@@ -1160,6 +1164,12 @@ export function CitizenPortal() {
           )}
           {tab === 'bank' && (
             <CivicBankView scopedCitizenDocId={activeCitizen.docId} readOnly />
+          )}
+          {tab === 'bills' && (
+            <CitizenBillsAndHistoryView
+              scopedCitizen={activeCitizen}
+              allowCashRegistration
+            />
           )}
           {tab === 'calculator' && <MoneyItemCalculatorPanel emrPerIon={emrPerIon} />}
           {tab === 'merchant' && (
