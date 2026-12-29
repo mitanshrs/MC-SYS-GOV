@@ -429,6 +429,7 @@ export interface StoreMenuItem {
   sizeOption?: string;
   priceEmr?: number;
   priceIon?: number;
+  priceLinked?: boolean;
   available: boolean;
 }
 

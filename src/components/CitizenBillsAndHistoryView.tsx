@@ -21,7 +21,7 @@ import {
   createTransactionBill,
   findAllCitizenTransactionsAndBills,
 } from '../lib/billReceipts';
-import { generateBankTxId } from '../lib/currency';
+import { generateBankTxId, roundEmrPrice } from '../lib/currency';
 import { BillItemsEditor } from './BillItemsEditor';
 import { BillReceiptModal } from './BillReceiptModal';
 import { CitizenCodeInput } from './CitizenCodeInput';
@@ -168,7 +168,7 @@ export function CitizenBillsAndHistoryView({
     return {
       totalCount: baseRows.length,
       cashCount,
-      totalBillsEmr: Number(totalBillsEmr.toFixed(2)),
+      totalBillsEmr: roundEmrPrice(totalBillsEmr),
     };
   }, [baseRows]);
 
@@ -189,7 +189,7 @@ export function CitizenBillsAndHistoryView({
           c.username.toLowerCase() === rawBuyer.toLowerCase()
       ) || (isScoped ? scopedCitizen! : null);
 
-    const manualNum = Number(Number(cashManualAmount).toFixed(2));
+    const manualNum = roundEmrPrice(Number(cashManualAmount));
     const itemsToUse: BillLineItem[] =
       cashItems.length > 0
         ? cashItems
@@ -365,7 +365,7 @@ export function CitizenBillsAndHistoryView({
               onChange={(next) => {
                 setCashItems(next);
                 const s = next.reduce((sum, i) => sum + i.totalEmr, 0);
-                if (s > 0) setCashManualAmount(String(Number(s.toFixed(2))));
+                if (s > 0) setCashManualAmount(String(roundEmrPrice(s)));
               }}
               emrPerIon={emrPerIon}
               title="Items Purchased"
@@ -379,12 +379,12 @@ export function CitizenBillsAndHistoryView({
                 </label>
                 <input
                   type="number"
-                  min="0.01"
-                  step="0.01"
+                  min="0"
+                  step="any"
                   disabled={cashItems.length > 0}
                   value={
                     cashItems.length > 0
-                      ? String(Number(cashItems.reduce((s, i) => s + i.totalEmr, 0).toFixed(2)))
+                      ? String(roundEmrPrice(cashItems.reduce((s, i) => s + i.totalEmr, 0)))
                       : cashManualAmount
                   }
                   onChange={(e) => setCashManualAmount(e.target.value)}

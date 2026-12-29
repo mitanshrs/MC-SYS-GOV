@@ -5001,7 +5001,8 @@ export function CivicBankView({
                               <div className="flex items-center gap-2">
                                 <input
                                   type="number"
-                                  min={1}
+                                  min={0.0001}
+                                  step="any"
                                   value={emrAmount}
                                   onChange={(e) => setEmrAmount(Number(e.target.value))}
                                   className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
@@ -5778,7 +5779,8 @@ export function CivicBankView({
                               <div className="grid grid-cols-2 gap-1.5">
                                 <input
                                   type="number"
-                                  min={1}
+                                  min={0.0001}
+                                  step="any"
                                   max={Math.min(creditAvail, lim.transactionLimitEmr)}
                                   value={cardSpendAmt}
                                   onChange={(e) => setCardSpendAmt(Number(e.target.value))}
@@ -6077,7 +6079,8 @@ export function CivicBankView({
                       ) : (
                         <input
                           type="number"
-                          min={1}
+                          min={0.0001}
+                          step="any"
                           required
                           value={upiAmountEmr}
                           onChange={(e) => setUpiAmountEmr(Number(e.target.value))}

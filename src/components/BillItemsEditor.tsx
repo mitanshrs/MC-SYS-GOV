@@ -1,7 +1,25 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Minus, Plus, ShoppingBag, Trash2 } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Link2,
+  Minus,
+  Pencil,
+  Plus,
+  ShoppingBag,
+  Trash2,
+  Unlink,
+  X,
+} from 'lucide-react';
 import { BillLineItem, StoreMenuItem } from '../types/civic';
-import { ionToEmr } from '../lib/currency';
+import {
+  convertPriceEmrToIon,
+  convertPriceIonToEmr,
+  formatPriceValue,
+  roundEmrPrice,
+  roundIonPrice,
+} from '../lib/currency';
 import {
   CUSTOM_OPTION_VALUE,
   collectMenuCategoryOptions,
@@ -27,14 +45,19 @@ export function BillItemsEditor({
   title = 'Bill Line Items',
   compact = false,
 }: BillItemsEditorProps) {
+  const safeRate = Math.max(0.0001, Number(emrPerIon) || 1);
+
   const [name, setName] = useState('');
   const [qty, setQty] = useState('1');
-  const [unitPrice, setUnitPrice] = useState('');
+  const [unitPriceEmr, setUnitPriceEmr] = useState('');
+  const [unitPriceIon, setUnitPriceIon] = useState('');
+  const [linkPrices, setLinkPrices] = useState(true);
   const [categorySelect, setCategorySelect] = useState('');
   const [customCategory, setCustomCategory] = useState('');
   const [subGroup, setSubGroup] = useState('');
   const [sizeSelect, setSizeSelect] = useState('');
   const [customSize, setCustomSize] = useState('');
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [openCats, setOpenCats] = useState<Record<string, boolean>>({});
   const [openSubs, setOpenSubs] = useState<Record<string, boolean>>({});
 
@@ -69,46 +92,171 @@ export function BillItemsEditor({
   const resolvedSize =
     sizeSelect === CUSTOM_OPTION_VALUE ? customSize.trim() : sizeSelect.trim();
 
-  const addItem = () => {
+  const resetForm = () => {
+    setEditingItemId(null);
+    setName('');
+    setQty('1');
+    setUnitPriceEmr('');
+    setUnitPriceIon('');
+    setSubGroup('');
+    setCategorySelect('');
+    setCustomCategory('');
+    setSizeSelect('');
+    setCustomSize('');
+  };
+
+  const handleEmrChange = (raw: string) => {
+    setUnitPriceEmr(raw);
+    if (!linkPrices) return;
+    if (raw.trim() === '') {
+      setUnitPriceIon('');
+      return;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) return;
+    setUnitPriceIon(String(convertPriceEmrToIon(parsed, safeRate)));
+  };
+
+  const handleIonChange = (raw: string) => {
+    setUnitPriceIon(raw);
+    if (!linkPrices) return;
+    if (raw.trim() === '') {
+      setUnitPriceEmr('');
+      return;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) return;
+    setUnitPriceEmr(String(convertPriceIonToEmr(parsed, safeRate)));
+  };
+
+  const handleToggleLink = () => {
+    const nextLinked = !linkPrices;
+    setLinkPrices(nextLinked);
+    if (!nextLinked) return;
+
+    // Sync active form inputs
+    if (unitPriceEmr.trim() !== '' && Number.isFinite(Number(unitPriceEmr))) {
+      setUnitPriceIon(String(convertPriceEmrToIon(Number(unitPriceEmr), safeRate)));
+    } else if (unitPriceIon.trim() !== '' && Number.isFinite(Number(unitPriceIon))) {
+      setUnitPriceEmr(String(convertPriceIonToEmr(Number(unitPriceIon), safeRate)));
+    }
+
+    // Sync all existing line items to the exchange rate
+    if (items.length > 0) {
+      onChange(
+        items.map((it) => {
+          const syncedUnitIon = convertPriceEmrToIon(it.unitPriceEmr, safeRate);
+          return {
+            ...it,
+            unitPriceIon: syncedUnitIon,
+            totalIon: roundIonPrice(syncedUnitIon * it.qty),
+          };
+        })
+      );
+    }
+  };
+
+  const startEditItem = (it: BillLineItem) => {
+    setEditingItemId(it.id);
+    setName(it.name);
+    setQty(String(it.qty));
+    setUnitPriceEmr(String(roundEmrPrice(it.unitPriceEmr)));
+    setUnitPriceIon(
+      it.unitPriceIon !== undefined
+        ? String(roundIonPrice(it.unitPriceIon))
+        : linkPrices
+        ? String(convertPriceEmrToIon(it.unitPriceEmr, safeRate))
+        : ''
+    );
+    setSubGroup(it.subGroup || '');
+    if (!it.category) {
+      setCategorySelect('');
+      setCustomCategory('');
+    } else if (categoryOptions.includes(it.category)) {
+      setCategorySelect(it.category);
+      setCustomCategory('');
+    } else {
+      setCategorySelect(CUSTOM_OPTION_VALUE);
+      setCustomCategory(it.category);
+    }
+    if (!it.sizeOption) {
+      setSizeSelect('');
+      setCustomSize('');
+    } else if (sizeOptions.includes(it.sizeOption)) {
+      setSizeSelect(it.sizeOption);
+      setCustomSize('');
+    } else {
+      setSizeSelect(CUSTOM_OPTION_VALUE);
+      setCustomSize(it.sizeOption);
+    }
+  };
+
+  const saveItem = () => {
     const cleanName = name.trim();
     const safeQty = Math.max(1, Math.round(Number(qty) || 1));
-    const safePrice = Math.max(0, Number(unitPrice) || 0);
-    if (!cleanName || safePrice <= 0) return;
+    const parsedEmr = unitPriceEmr.trim() !== '' ? Number(unitPriceEmr) : NaN;
+    const parsedIon = unitPriceIon.trim() !== '' ? Number(unitPriceIon) : NaN;
 
-    const newItem: BillLineItem = {
-      id: `li_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+    let finalEmr = Number.isFinite(parsedEmr) && parsedEmr >= 0 ? roundEmrPrice(parsedEmr) : NaN;
+    let finalIon = Number.isFinite(parsedIon) && parsedIon >= 0 ? roundIonPrice(parsedIon) : undefined;
+
+    if (!Number.isFinite(finalEmr) && finalIon !== undefined && finalIon > 0) {
+      finalEmr = convertPriceIonToEmr(finalIon, safeRate);
+    }
+    if (!cleanName || !Number.isFinite(finalEmr) || finalEmr <= 0) return;
+
+    if (linkPrices && finalIon === undefined) {
+      finalIon = convertPriceEmrToIon(finalEmr, safeRate);
+    }
+
+    const updatedItem: BillLineItem = {
+      id: editingItemId || `li_${Date.now()}_${Math.floor(Math.random() * 999)}`,
       name: cleanName.slice(0, 80),
       category: resolvedCategory ? resolvedCategory.slice(0, 40) : undefined,
       subGroup: subGroup.trim() ? subGroup.trim().slice(0, 40) : undefined,
       sizeOption: resolvedSize ? resolvedSize.slice(0, 40) : undefined,
       qty: safeQty,
-      unitPriceEmr: Number(safePrice.toFixed(2)),
-      totalEmr: Number((safePrice * safeQty).toFixed(2)),
+      unitPriceEmr: finalEmr,
+      unitPriceIon: finalIon,
+      totalEmr: roundEmrPrice(finalEmr * safeQty),
+      totalIon: finalIon !== undefined ? roundIonPrice(finalIon * safeQty) : undefined,
     };
-    onChange([...items, newItem].slice(0, 80));
-    setName('');
-    setQty('1');
-    setUnitPrice('');
-    setSubGroup('');
-    if (categorySelect === CUSTOM_OPTION_VALUE) setCustomCategory('');
-    if (sizeSelect === CUSTOM_OPTION_VALUE) setCustomSize('');
+
+    if (editingItemId) {
+      onChange(items.map((it) => (it.id === editingItemId ? updatedItem : it)));
+    } else {
+      onChange([...items, updatedItem].slice(0, 80));
+    }
+    resetForm();
+  };
+
+  const resolveMenuEmr = (m: StoreMenuItem): number => {
+    if (typeof m.priceEmr === 'number' && m.priceEmr > 0) {
+      return roundEmrPrice(m.priceEmr);
+    }
+    if (typeof m.priceIon === 'number' && m.priceIon > 0) {
+      return convertPriceIonToEmr(m.priceIon, safeRate);
+    }
+    return 0;
   };
 
   const addFromMenu = (m: StoreMenuItem) => {
-    const unitEmr =
-      typeof m.priceEmr === 'number' && m.priceEmr > 0
-        ? m.priceEmr
-        : typeof m.priceIon === 'number' && m.priceIon > 0
-        ? ionToEmr(m.priceIon, emrPerIon)
-        : 0;
+    const unitEmr = resolveMenuEmr(m);
     if (unitEmr <= 0) return;
+
+    const unitIon =
+      typeof m.priceIon === 'number' && m.priceIon >= 0
+        ? roundIonPrice(m.priceIon)
+        : linkPrices || m.priceLinked
+        ? convertPriceEmrToIon(unitEmr, safeRate)
+        : undefined;
 
     const matchSize = (m.sizeOption || '').trim().toLowerCase();
     const existingIdx = items.findIndex(
       (i) =>
         i.name.toLowerCase() === m.name.toLowerCase() &&
         (i.sizeOption || '').trim().toLowerCase() === matchSize &&
-        i.unitPriceEmr === Number(unitEmr.toFixed(2))
+        i.unitPriceEmr === unitEmr
     );
     if (existingIdx >= 0) {
       const next = items.map((it, idx) =>
@@ -116,7 +264,11 @@ export function BillItemsEditor({
           ? {
               ...it,
               qty: it.qty + 1,
-              totalEmr: Number(((it.qty + 1) * it.unitPriceEmr).toFixed(2)),
+              totalEmr: roundEmrPrice((it.qty + 1) * it.unitPriceEmr),
+              totalIon:
+                it.unitPriceIon !== undefined
+                  ? roundIonPrice((it.qty + 1) * it.unitPriceIon)
+                  : undefined,
             }
           : it
       );
@@ -134,10 +286,10 @@ export function BillItemsEditor({
           subGroup: m.subGroup?.slice(0, 40),
           sizeOption: m.sizeOption?.slice(0, 40),
           qty: 1,
-          unitPriceEmr: Number(unitEmr.toFixed(2)),
-          unitPriceIon: m.priceIon,
-          totalEmr: Number(unitEmr.toFixed(2)),
-          totalIon: m.priceIon,
+          unitPriceEmr: unitEmr,
+          unitPriceIon: unitIon,
+          totalEmr: unitEmr,
+          totalIon: unitIon,
         },
       ].slice(0, 80)
     );
@@ -152,10 +304,10 @@ export function BillItemsEditor({
         return {
           ...it,
           qty: nextQty,
-          totalEmr: Number((nextQty * it.unitPriceEmr).toFixed(2)),
+          totalEmr: roundEmrPrice(nextQty * it.unitPriceEmr),
           totalIon:
             it.unitPriceIon !== undefined
-              ? Number((nextQty * it.unitPriceIon).toFixed(1))
+              ? roundIonPrice(nextQty * it.unitPriceIon)
               : undefined,
         };
       })
@@ -164,18 +316,24 @@ export function BillItemsEditor({
   };
 
   const removeItem = (id: string) => {
+    if (editingItemId === id) resetForm();
     onChange(items.filter((it) => it.id !== id));
   };
 
-  const subtotal = items.reduce((s, it) => s + it.totalEmr, 0);
+  const subtotal = roundEmrPrice(items.reduce((s, it) => s + it.totalEmr, 0));
+  const canSave =
+    name.trim().length > 0 &&
+    ((Number(unitPriceEmr) || 0) > 0 || (Number(unitPriceIon) || 0) > 0) &&
+    (Boolean(editingItemId) || items.length < 80);
 
   const renderQuickAddItemButton = (m: StoreMenuItem) => {
-    const unitEmr =
-      typeof m.priceEmr === 'number' && m.priceEmr > 0
-        ? m.priceEmr
-        : typeof m.priceIon === 'number' && m.priceIon > 0
-        ? ionToEmr(m.priceIon, emrPerIon)
-        : 0;
+    const unitEmr = resolveMenuEmr(m);
+    const unitIon =
+      typeof m.priceIon === 'number' && m.priceIon > 0
+        ? roundIonPrice(m.priceIon)
+        : m.priceLinked && unitEmr > 0
+        ? convertPriceEmrToIon(unitEmr, safeRate)
+        : undefined;
     return (
       <button
         key={m.id}
@@ -194,7 +352,8 @@ export function BillItemsEditor({
           )}
         </div>
         <span className="font-mono font-semibold text-emerald-700 shrink-0 tabular-nums">
-          {unitEmr.toLocaleString()} EMR
+          {formatPriceValue(unitEmr)} EMR
+          {unitIon !== undefined ? ` · ${formatPriceValue(unitIon)} ION` : ''}
         </span>
       </button>
     );
@@ -202,7 +361,7 @@ export function BillItemsEditor({
 
   return (
     <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
           <ShoppingBag className="w-3.5 h-3.5 text-emerald-700" />
           <span>{title}</span>
@@ -212,11 +371,28 @@ export function BillItemsEditor({
             </span>
           )}
         </p>
-        {items.length > 0 && (
-          <span className="text-xs font-mono font-bold text-slate-900 tabular-nums">
-            Subtotal: {subtotal.toLocaleString()} EMR
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleToggleLink}
+            className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold rounded-md border cursor-pointer ${
+              linkPrices
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+            }`}
+            title={`When enabled, ION and EMR prices stay linked at 1 ION = ${formatPriceValue(safeRate)} EMR for every item`}
+          >
+            {linkPrices ? <Link2 className="w-3 h-3" /> : <Unlink className="w-3 h-3" />}
+            <span>
+              {linkPrices ? `Linked (1 ION = ${formatPriceValue(safeRate)} EMR)` : 'Prices unlinked'}
+            </span>
+          </button>
+          {items.length > 0 && (
+            <span className="text-xs font-mono font-bold text-slate-900 tabular-nums">
+              Subtotal: {formatPriceValue(subtotal)} EMR
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Quick-add grouped into collapsible Category & Sub-group accordions */}
@@ -311,8 +487,29 @@ export function BillItemsEditor({
         </div>
       )}
 
-      {/* Manual line item entry with Category dropdown, Sub-group, and Size options */}
-      <div className="space-y-2">
+      {/* Manual line item entry / edit form */}
+      <div
+        className={`space-y-2 rounded-lg ${
+          editingItemId ? 'p-2.5 bg-amber-50/70 border border-amber-300' : ''
+        }`}
+      >
+        {editingItemId && (
+          <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-amber-900">
+            <span className="inline-flex items-center gap-1">
+              <Pencil className="w-3 h-3" />
+              Editing item: {name || 'Item'}
+            </span>
+            <button
+              type="button"
+              onClick={resetForm}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium bg-white border border-amber-300 rounded hover:bg-amber-100 cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+              Cancel
+            </button>
+          </div>
+        )}
+
         <div className={`grid gap-2 ${compact ? 'grid-cols-12' : 'grid-cols-1 sm:grid-cols-12'}`}>
           <input
             type="text"
@@ -320,7 +517,7 @@ export function BillItemsEditor({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Item name (e.g. Emerald Latte, Oak Log)"
-            className={`${compact ? 'col-span-5' : 'sm:col-span-5'} px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700`}
+            className={`${compact ? 'col-span-5' : 'sm:col-span-4'} px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700`}
           />
           <input
             type="number"
@@ -329,29 +526,42 @@ export function BillItemsEditor({
             value={qty}
             onChange={(e) => setQty(e.target.value)}
             placeholder="Qty"
-            className={`${compact ? 'col-span-2' : 'sm:col-span-2'} px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700`}
+            className={`${compact ? 'col-span-2' : 'sm:col-span-1'} px-2 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700`}
           />
           <input
             type="number"
-            min="0.01"
-            step="0.01"
-            value={unitPrice}
-            onChange={(e) => setUnitPrice(e.target.value)}
-            placeholder="Unit EMR"
-            className={`${compact ? 'col-span-3' : 'sm:col-span-3'} px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700`}
+            min="0"
+            step="any"
+            value={unitPriceEmr}
+            onChange={(e) => handleEmrChange(e.target.value)}
+            placeholder="EMR (e.g. 0.5)"
+            className={`${compact ? 'col-span-2' : 'sm:col-span-2'} px-2 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700`}
+          />
+          <input
+            type="number"
+            min="0"
+            step="any"
+            value={unitPriceIon}
+            onChange={(e) => handleIonChange(e.target.value)}
+            placeholder="ION (e.g. 0.05)"
+            className={`${compact ? 'col-span-3' : 'sm:col-span-2'} px-2 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700`}
           />
           <button
             type="button"
-            onClick={addItem}
-            disabled={!name.trim() || (Number(unitPrice) || 0) <= 0 || items.length >= 80}
-            className={`${compact ? 'col-span-2' : 'sm:col-span-2'} px-2.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-40 rounded-lg inline-flex items-center justify-center gap-1 cursor-pointer`}
+            onClick={saveItem}
+            disabled={!canSave}
+            className={`${compact ? 'col-span-12' : 'sm:col-span-3'} px-2.5 py-2 text-xs font-semibold text-white ${
+              editingItemId
+                ? 'bg-emerald-700 hover:bg-emerald-800'
+                : 'bg-slate-900 hover:bg-slate-800'
+            } disabled:opacity-40 rounded-lg inline-flex items-center justify-center gap-1 cursor-pointer`}
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add</span>
+            {editingItemId ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+            <span>{editingItemId ? 'Save Item' : 'Add'}</span>
           </button>
         </div>
 
-        <div className={`grid gap-2 ${compact ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-3'}`}>
+        <div className="grid gap-2 grid-cols-1 sm:grid-cols-3">
           <div className="space-y-1">
             <select
               value={categorySelect}
@@ -429,11 +639,13 @@ export function BillItemsEditor({
 
       {/* Added items table */}
       {items.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-48 overflow-y-auto">
+        <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-52 overflow-y-auto">
           {items.map((it) => (
             <div
               key={it.id}
-              className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+              className={`px-3 py-2 flex items-center justify-between gap-2 text-xs ${
+                editingItemId === it.id ? 'bg-amber-50/70' : ''
+              }`}
             >
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -445,7 +657,8 @@ export function BillItemsEditor({
                   )}
                 </div>
                 <p className="text-[11px] font-mono text-slate-500">
-                  {it.unitPriceEmr.toLocaleString()} EMR each
+                  {formatPriceValue(it.unitPriceEmr)} EMR
+                  {it.unitPriceIon !== undefined ? ` / ${formatPriceValue(it.unitPriceIon)} ION` : ''} each
                   {it.category || it.subGroup
                     ? ` · ${[it.category, it.subGroup].filter(Boolean).join(' › ')}`
                     : ''}
@@ -471,13 +684,23 @@ export function BillItemsEditor({
                 </button>
               </div>
               <span className="font-mono font-bold text-slate-900 tabular-nums w-20 text-right shrink-0">
-                {it.totalEmr.toLocaleString()}
+                {formatPriceValue(it.totalEmr)}
               </span>
+              <button
+                type="button"
+                onClick={() => startEditItem(it)}
+                className="p-1 text-slate-600 hover:bg-slate-100 hover:text-slate-900 rounded cursor-pointer shrink-0"
+                aria-label={`Edit ${it.name}`}
+                title="Edit item"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
               <button
                 type="button"
                 onClick={() => removeItem(it.id)}
                 className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer shrink-0"
                 aria-label={`Remove ${it.name}`}
+                title="Remove item"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>

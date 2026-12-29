@@ -25,6 +25,7 @@ import {
   generateBankTxId,
   generateDocId,
   ionToEmr,
+  roundEmrPrice,
 } from '../lib/currency';
 import { verifySecret } from '../lib/security';
 import {
@@ -495,7 +496,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
 
   const handlePosItemsChange = (next: BillLineItem[]) => {
     setPosItems(next);
-    const sub = Number(next.reduce((s, it) => s + it.totalEmr, 0).toFixed(2));
+    const sub = roundEmrPrice(next.reduce((s, it) => s + it.totalEmr, 0));
     if (sub > 0) {
       if (posMode === 'quickpay') setQpAmount(String(sub));
       if (posMode === 'card') setCardAmount(String(sub));
@@ -1633,7 +1634,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
           c.username.toLowerCase() === rawBuyer.toLowerCase()
       ) || null;
 
-    const parsedManualAmt = Number(Number(cashAmount).toFixed(2));
+    const parsedManualAmt = roundEmrPrice(Number(cashAmount));
     const hasItems = posItems.length > 0;
     const taxRate = activeMerchant.taxRatePct ?? 5;
     const effectiveItems: BillLineItem[] = hasItems
@@ -2527,7 +2528,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                       <div className="relative">
                         <input
                           type="number"
-                          min="0.01"
+                          min="0.0001"
                           step="any"
                           required
                           inputMode="decimal"
@@ -2722,7 +2723,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                       <div className="relative">
                         <input
                           type="number"
-                          min="0.01"
+                          min="0.0001"
                           step="any"
                           required
                           inputMode="decimal"
@@ -3133,11 +3134,11 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                         </label>
                         <input
                           type="number"
-                          min="0.01"
-                          step="0.01"
+                          min="0"
+                          step="any"
                           value={
                             posItems.length > 0
-                              ? String(Number(posItems.reduce((s, i) => s + i.totalEmr, 0).toFixed(2)))
+                              ? String(roundEmrPrice(posItems.reduce((s, i) => s + i.totalEmr, 0)))
                               : cashAmount
                           }
                           disabled={posItems.length > 0}

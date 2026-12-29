@@ -184,6 +184,44 @@ export function emrToIon(emr: number, emrPerIon: number): number {
   return Math.round(Math.max(0, emr) / emrPerIon);
 }
 
+/**
+ * Rounds an EMR item price to up to 4 decimal places so sub-1 EMR prices
+ * (e.g. 0.5, 0.25, 0.05, 0.01, 0.005) are preserved without floating-point noise.
+ */
+export function roundEmrPrice(emr: number): number {
+  const safe = Math.max(0, Number(emr) || 0);
+  return Math.round(safe * 10000) / 10000;
+}
+
+/**
+ * Rounds an ION item price to up to 4 decimal places so small linked ION values
+ * (e.g. 0.05 ION for 0.5 EMR at 1:10) stay accurate.
+ */
+export function roundIonPrice(ion: number): number {
+  const safe = Math.max(0, Number(ion) || 0);
+  return Math.round(safe * 10000) / 10000;
+}
+
+export function convertPriceEmrToIon(emr: number, emrPerIon: number): number {
+  const rate = Math.max(0.0001, Number(emrPerIon) || 1);
+  return roundIonPrice(Math.max(0, Number(emr) || 0) / rate);
+}
+
+export function convertPriceIonToEmr(ion: number, emrPerIon: number): number {
+  const rate = Math.max(0.0001, Number(emrPerIon) || 1);
+  return roundEmrPrice(Math.max(0, Number(ion) || 0) * rate);
+}
+
+export function formatPriceValue(value: number): string {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '0';
+  const rounded = Math.round(num * 10000) / 10000;
+  return rounded.toLocaleString(undefined, {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 4,
+  });
+}
+
 export function formatDualCurrency(totalIon: number, emrPerIon: number): string {
   const emr = ionToEmr(totalIon, emrPerIon);
   return `${formatMat(totalIon)} (${emr.toLocaleString()} EMR)`;

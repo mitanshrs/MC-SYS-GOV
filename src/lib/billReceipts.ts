@@ -6,7 +6,15 @@ import {
   FinanceRecord,
   TransactionBill,
 } from '../types/civic';
-import { emrToIon, generateDocId, roundIonTenths, sanitizeDocKey } from './currency';
+import {
+  emrToIon,
+  formatPriceValue,
+  generateDocId,
+  roundEmrPrice,
+  roundIonPrice,
+  roundIonTenths,
+  sanitizeDocKey,
+} from './currency';
 
 export type BillUpsertDocFn = (
   subcollection: string,
@@ -16,7 +24,7 @@ export type BillUpsertDocFn = (
 ) => Promise<void>;
 
 function round2(n: number): number {
-  return Math.round((Number(n) || 0) * 100) / 100;
+  return roundEmrPrice(n);
 }
 
 export function sanitizeBillLineItems(items: BillLineItem[]): BillLineItem[] {
@@ -44,8 +52,8 @@ export function sanitizeBillLineItems(items: BillLineItem[]): BillLineItem[] {
         out.sizeOption = item.sizeOption.trim().slice(0, 40);
       }
       if (typeof item.unitPriceIon === 'number' && Number.isFinite(item.unitPriceIon) && item.unitPriceIon >= 0) {
-        out.unitPriceIon = roundIonTenths(item.unitPriceIon);
-        out.totalIon = roundIonTenths(out.unitPriceIon * qty);
+        out.unitPriceIon = roundIonPrice(item.unitPriceIon);
+        out.totalIon = roundIonPrice(out.unitPriceIon * qty);
       }
       return out;
     });
@@ -298,20 +306,20 @@ export function formatPrintableBillText(bill: TransactionBill): string {
     const metaParts = [item.category, item.subGroup].filter(Boolean);
     const metaPart = metaParts.length > 0 ? ` (${metaParts.join(' / ')})` : '';
     lines.push(
-      `  ${item.qty}x ${item.name}${sizePart}${metaPart} @ ${item.unitPriceEmr.toLocaleString()} EMR = ${item.totalEmr.toLocaleString()} EMR`
+      `  ${item.qty}x ${item.name}${sizePart}${metaPart} @ ${formatPriceValue(item.unitPriceEmr)} EMR = ${formatPriceValue(item.totalEmr)} EMR`
     );
   }
   lines.push('------------------------------------');
-  lines.push(`Subtotal:  ${bill.subtotalEmr.toLocaleString()} EMR`);
+  lines.push(`Subtotal:  ${formatPriceValue(bill.subtotalEmr)} EMR`);
   if (bill.taxEmr > 0) {
-    lines.push(`Tax:       ${bill.taxEmr.toLocaleString()} EMR`);
+    lines.push(`Tax:       ${formatPriceValue(bill.taxEmr)} EMR`);
   }
   if ((bill.cardTaxEmr ?? 0) > 0) {
-    lines.push(`Card Tax:  ${(bill.cardTaxEmr ?? 0).toLocaleString()} EMR`);
+    lines.push(`Card Tax:  ${formatPriceValue(bill.cardTaxEmr ?? 0)} EMR`);
   }
-  lines.push(`TOTAL:     ${bill.totalEmr.toLocaleString()} EMR`);
+  lines.push(`TOTAL:     ${formatPriceValue(bill.totalEmr)} EMR`);
   if ((bill.totalIon ?? 0) > 0) {
-    lines.push(`ION Eqv:   ${bill.totalIon} ION`);
+    lines.push(`ION Eqv:   ${formatPriceValue(bill.totalIon ?? 0)} ION`);
   }
   if (bill.note) {
     lines.push('------------------------------------');

@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   Briefcase,
   Building2,
+  Check,
   ChevronDown,
   ChevronRight,
   Cloud,
@@ -17,6 +18,7 @@ import {
   Home,
   Landmark,
   Layers,
+  Link2,
   Map as MapIcon,
   MapPin,
   Maximize2,
@@ -31,13 +33,21 @@ import {
   Store,
   Trash2,
   Undo2,
+  Unlink,
   Upload,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
-import { generateDocId } from '../lib/currency';
+import {
+  convertPriceEmrToIon,
+  convertPriceIonToEmr,
+  formatPriceValue,
+  generateDocId,
+  roundEmrPrice,
+  roundIonPrice as roundMenuIonPrice,
+} from '../lib/currency';
 import {
   boxMatchesPinInfo,
   chunkBounds,
@@ -607,6 +617,7 @@ export function WorldMapView({
   onClaimAreaFromMap,
 }: WorldMapViewProps) {
   const {
+    registry,
     mapFeatures,
     plots,
     citizens,
@@ -623,6 +634,8 @@ export function WorldMapView({
     operatorSession,
     notify,
   } = useCivic();
+
+  const emrPerIon = Math.max(0.0001, Number(registry?.emrPerIon) || 1);
 
   const ownedMerchants = useMemo(
     () =>
@@ -721,6 +734,8 @@ export function WorldMapView({
   const [newMenuDesc, setNewMenuDesc] = useState('');
   const [newMenuPriceEmr, setNewMenuPriceEmr] = useState('');
   const [newMenuPriceIon, setNewMenuPriceIon] = useState('');
+  const [linkMenuPrices, setLinkMenuPrices] = useState(true);
+  const [editingMenuItemId, setEditingMenuItemId] = useState<string | null>(null);
   const [openEditorMenuCats, setOpenEditorMenuCats] = useState<Record<string, boolean>>({});
   const [openEditorMenuSubs, setOpenEditorMenuSubs] = useState<Record<string, boolean>>({});
   const [openPublicMenuCats, setOpenPublicMenuCats] = useState<Record<string, boolean>>({});
@@ -1220,8 +1235,14 @@ export function WorldMapView({
     setFStoreCategory(preset?.storeCategory || '');
     setFChainGroup('');
     setFMenuItems([]);
+    setEditingMenuItemId(null);
+    setLinkMenuPrices(true);
     setNewMenuName('');
     setNewMenuCat('');
+    setNewMenuCustomCat('');
+    setNewMenuSubGroup('');
+    setNewMenuSizeOption('');
+    setNewMenuCustomSize('');
     setNewMenuDesc('');
     setNewMenuPriceEmr('');
     setNewMenuPriceIon('');
@@ -1306,9 +1327,16 @@ export function WorldMapView({
     setFStreetAddress(mf.streetAddress || '');
     setFStoreCategory(mf.storeCategory || '');
     setFChainGroup(mf.chainGroup || '');
-    setFMenuItems(Array.isArray(mf.menuItems) ? mf.menuItems.map((it) => ({ ...it })) : []);
+    const existingMenu = Array.isArray(mf.menuItems) ? mf.menuItems.map((it) => ({ ...it })) : [];
+    setFMenuItems(existingMenu);
+    setEditingMenuItemId(null);
+    setLinkMenuPrices(existingMenu.some((it) => it.priceLinked === false) ? false : true);
     setNewMenuName('');
     setNewMenuCat('');
+    setNewMenuCustomCat('');
+    setNewMenuSubGroup('');
+    setNewMenuSizeOption('');
+    setNewMenuCustomSize('');
     setNewMenuDesc('');
     setNewMenuPriceEmr('');
     setNewMenuPriceIon('');
@@ -1910,8 +1938,9 @@ export function WorldMapView({
           ...(it.category?.trim() ? { category: it.category.trim().slice(0, 40) } : {}),
           ...(it.subGroup?.trim() ? { subGroup: it.subGroup.trim().slice(0, 40) } : {}),
           ...(it.sizeOption?.trim() ? { sizeOption: it.sizeOption.trim().slice(0, 40) } : {}),
-          ...(it.priceEmr !== undefined && Number.isFinite(it.priceEmr) ? { priceEmr: Math.max(0, Math.round(it.priceEmr)) } : {}),
-          ...(it.priceIon !== undefined && Number.isFinite(it.priceIon) ? { priceIon: Math.max(0, Number(it.priceIon)) } : {}),
+          ...(it.priceEmr !== undefined && Number.isFinite(it.priceEmr) ? { priceEmr: roundEmrPrice(it.priceEmr) } : {}),
+          ...(it.priceIon !== undefined && Number.isFinite(it.priceIon) ? { priceIon: roundMenuIonPrice(it.priceIon) } : {}),
+          ...(typeof it.priceLinked === 'boolean' ? { priceLinked: it.priceLinked } : {}),
           available: it.available !== false,
         }));
       const cleanManagers = Array.from(
@@ -4264,10 +4293,183 @@ export function WorldMapView({
                 ? newMenuCustomSize.trim()
                 : newMenuSizeOption.trim();
 
+            const resetMenuItemForm = () => {
+              setEditingMenuItemId(null);
+              setNewMenuName('');
+              setNewMenuCat('');
+              setNewMenuCustomCat('');
+              setNewMenuSubGroup('');
+              setNewMenuSizeOption('');
+              setNewMenuCustomSize('');
+              setNewMenuDesc('');
+              setNewMenuPriceEmr('');
+              setNewMenuPriceIon('');
+            };
+
+            const syncAllItemsToRate = () => {
+              setFMenuItems((prev) =>
+                prev.map((x) => {
+                  if (x.priceEmr !== undefined && Number.isFinite(x.priceEmr)) {
+                    const cleanEmr = roundEmrPrice(x.priceEmr);
+                    return {
+                      ...x,
+                      priceEmr: cleanEmr,
+                      priceIon: convertPriceEmrToIon(cleanEmr, emrPerIon),
+                      priceLinked: true,
+                    };
+                  }
+                  if (x.priceIon !== undefined && Number.isFinite(x.priceIon)) {
+                    const cleanIon = roundMenuIonPrice(x.priceIon);
+                    return {
+                      ...x,
+                      priceIon: cleanIon,
+                      priceEmr: convertPriceIonToEmr(cleanIon, emrPerIon),
+                      priceLinked: true,
+                    };
+                  }
+                  return { ...x, priceLinked: true };
+                })
+              );
+            };
+
+            const handleToggleLinkMenuPrices = () => {
+              const nextLinked = !linkMenuPrices;
+              setLinkMenuPrices(nextLinked);
+              if (nextLinked) {
+                if (newMenuPriceEmr.trim() !== '' && Number.isFinite(Number(newMenuPriceEmr))) {
+                  setNewMenuPriceIon(String(convertPriceEmrToIon(Number(newMenuPriceEmr), emrPerIon)));
+                } else if (newMenuPriceIon.trim() !== '' && Number.isFinite(Number(newMenuPriceIon))) {
+                  setNewMenuPriceEmr(String(convertPriceIonToEmr(Number(newMenuPriceIon), emrPerIon)));
+                }
+                syncAllItemsToRate();
+              } else {
+                setFMenuItems((prev) => prev.map((x) => ({ ...x, priceLinked: false })));
+              }
+            };
+
+            const handleMenuEmrInput = (raw: string) => {
+              setNewMenuPriceEmr(raw);
+              if (!linkMenuPrices) return;
+              if (raw.trim() === '') {
+                setNewMenuPriceIon('');
+                return;
+              }
+              const parsed = Number(raw);
+              if (!Number.isFinite(parsed) || parsed < 0) return;
+              setNewMenuPriceIon(String(convertPriceEmrToIon(parsed, emrPerIon)));
+            };
+
+            const handleMenuIonInput = (raw: string) => {
+              setNewMenuPriceIon(raw);
+              if (!linkMenuPrices) return;
+              if (raw.trim() === '') {
+                setNewMenuPriceEmr('');
+                return;
+              }
+              const parsed = Number(raw);
+              if (!Number.isFinite(parsed) || parsed < 0) return;
+              setNewMenuPriceEmr(String(convertPriceIonToEmr(parsed, emrPerIon)));
+            };
+
+            const startEditMenuItem = (item: StoreMenuItem) => {
+              setEditingMenuItemId(item.id);
+              setNewMenuName(item.name);
+              setNewMenuSubGroup(item.subGroup || '');
+              setNewMenuDesc(item.description || '');
+              if (!item.category) {
+                setNewMenuCat('');
+                setNewMenuCustomCat('');
+              } else if (editorCategoryOptions.includes(item.category)) {
+                setNewMenuCat(item.category);
+                setNewMenuCustomCat('');
+              } else {
+                setNewMenuCat(CUSTOM_OPTION_VALUE);
+                setNewMenuCustomCat(item.category);
+              }
+              if (!item.sizeOption) {
+                setNewMenuSizeOption('');
+                setNewMenuCustomSize('');
+              } else if (editorSizeOptions.includes(item.sizeOption)) {
+                setNewMenuSizeOption(item.sizeOption);
+                setNewMenuCustomSize('');
+              } else {
+                setNewMenuSizeOption(CUSTOM_OPTION_VALUE);
+                setNewMenuCustomSize(item.sizeOption);
+              }
+              if (item.priceEmr !== undefined && Number.isFinite(item.priceEmr)) {
+                const emrClean = roundEmrPrice(item.priceEmr);
+                setNewMenuPriceEmr(String(emrClean));
+                if (item.priceIon !== undefined && Number.isFinite(item.priceIon)) {
+                  setNewMenuPriceIon(String(roundMenuIonPrice(item.priceIon)));
+                } else if (linkMenuPrices) {
+                  setNewMenuPriceIon(String(convertPriceEmrToIon(emrClean, emrPerIon)));
+                } else {
+                  setNewMenuPriceIon('');
+                }
+              } else if (item.priceIon !== undefined && Number.isFinite(item.priceIon)) {
+                const ionClean = roundMenuIonPrice(item.priceIon);
+                setNewMenuPriceIon(String(ionClean));
+                setNewMenuPriceEmr(
+                  linkMenuPrices ? String(convertPriceIonToEmr(ionClean, emrPerIon)) : ''
+                );
+              } else {
+                setNewMenuPriceEmr('');
+                setNewMenuPriceIon('');
+              }
+            };
+
+            const handleSaveMenuItem = () => {
+              const cleanName = newMenuName.trim();
+              if (!cleanName) return;
+              let emr =
+                newMenuPriceEmr.trim() !== '' && Number.isFinite(Number(newMenuPriceEmr))
+                  ? roundEmrPrice(Number(newMenuPriceEmr))
+                  : undefined;
+              let ion =
+                newMenuPriceIon.trim() !== '' && Number.isFinite(Number(newMenuPriceIon))
+                  ? roundMenuIonPrice(Number(newMenuPriceIon))
+                  : undefined;
+              if (linkMenuPrices) {
+                if (emr !== undefined) {
+                  ion = convertPriceEmrToIon(emr, emrPerIon);
+                } else if (ion !== undefined) {
+                  emr = convertPriceIonToEmr(ion, emrPerIon);
+                }
+              }
+
+              const nextItem: StoreMenuItem = {
+                id: editingMenuItemId || `mi_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                name: cleanName.slice(0, 80),
+                category: resolvedEditorCat.slice(0, 40) || undefined,
+                subGroup: newMenuSubGroup.trim().slice(0, 40) || undefined,
+                sizeOption: resolvedEditorSize.slice(0, 40) || undefined,
+                description: newMenuDesc.trim().slice(0, 180) || undefined,
+                priceEmr: emr,
+                priceIon: ion,
+                priceLinked: linkMenuPrices,
+                available: editingMenuItemId
+                  ? (fMenuItems.find((x) => x.id === editingMenuItemId)?.available ?? true)
+                  : true,
+              };
+
+              if (editingMenuItemId) {
+                setFMenuItems((prev) =>
+                  prev.map((x) => (x.id === editingMenuItemId ? nextItem : x))
+                );
+              } else {
+                setFMenuItems((prev) => [...prev, nextItem]);
+              }
+              resetMenuItemForm();
+            };
+
             const renderEditorItemRow = (item: StoreMenuItem) => (
               <div
                 key={item.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5"
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 ${
+                  editingMenuItemId === item.id
+                    ? 'border-amber-400 bg-amber-50/70'
+                    : 'border-slate-200 bg-white'
+                }`}
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -4290,14 +4492,24 @@ export function WorldMapView({
                   )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-mono text-[11px] font-semibold text-emerald-700">
+                  <span className="font-mono text-[11px] font-semibold text-emerald-700 inline-flex items-center gap-1">
+                    {item.priceLinked && <Link2 className="w-2.5 h-2.5 text-emerald-600" />}
                     {[
-                      item.priceEmr !== undefined ? `${item.priceEmr.toLocaleString()} EMR` : '',
-                      item.priceIon !== undefined ? `${item.priceIon.toLocaleString()} ION` : '',
+                      item.priceEmr !== undefined ? `${formatPriceValue(item.priceEmr)} EMR` : '',
+                      item.priceIon !== undefined ? `${formatPriceValue(item.priceIon)} ION` : '',
                     ]
                       .filter(Boolean)
                       .join(' · ') || 'Free'}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => startEditMenuItem(item)}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium border border-slate-300 rounded hover:bg-slate-100 text-slate-700 cursor-pointer"
+                    title="Edit item price & details"
+                  >
+                    <Pencil className="w-2.5 h-2.5" />
+                    Edit
+                  </button>
                   <button
                     type="button"
                     onClick={() =>
@@ -4311,9 +4523,10 @@ export function WorldMapView({
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      setFMenuItems((prev) => prev.filter((x) => x.id !== item.id))
-                    }
+                    onClick={() => {
+                      if (editingMenuItemId === item.id) resetMenuItemForm();
+                      setFMenuItems((prev) => prev.filter((x) => x.id !== item.id));
+                    }}
                     className="text-rose-600 hover:text-rose-800 cursor-pointer"
                     title="Remove item"
                   >
@@ -4330,9 +4543,38 @@ export function WorldMapView({
                     <h4 className="font-semibold text-slate-900">
                       Menu / Items Available ({fMenuItems.length})
                     </h4>
-                    <span className="text-[10px] text-slate-500">
-                      Grouped by category &amp; sub-group with size options
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleToggleLinkMenuPrices}
+                        className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold rounded-md border cursor-pointer ${
+                          linkMenuPrices
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                            : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                        }`}
+                        title={`Toggle linked ION & EMR prices (1 ION = ${formatPriceValue(emrPerIon)} EMR) for every item`}
+                      >
+                        {linkMenuPrices ? (
+                          <Link2 className="w-3 h-3" />
+                        ) : (
+                          <Unlink className="w-3 h-3" />
+                        )}
+                        <span>
+                          {linkMenuPrices
+                            ? `Link ION & EMR ON (1 ION = ${formatPriceValue(emrPerIon)} EMR)`
+                            : 'Link ION & EMR OFF'}
+                        </span>
+                      </button>
+                      {linkMenuPrices && fMenuItems.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={syncAllItemsToRate}
+                          className="px-2 py-1 text-[10px] font-medium bg-white border border-slate-300 rounded-md hover:bg-slate-100 text-slate-700 cursor-pointer"
+                        >
+                          Sync all
+                        </button>
+                      )}
+                    </div>
                   </div>
                   {editorGroupedMenu.length > 0 && (
                     <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
@@ -4420,7 +4662,28 @@ export function WorldMapView({
                     </div>
                   )}
 
-                  <div className="space-y-2 pt-1">
+                  <div
+                    className={`space-y-2 pt-1 rounded-lg ${
+                      editingMenuItemId ? 'p-2.5 bg-amber-50/70 border border-amber-300' : ''
+                    }`}
+                  >
+                    {editingMenuItemId && (
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-amber-900">
+                        <span className="inline-flex items-center gap-1">
+                          <Pencil className="w-3 h-3" />
+                          Editing item: {newMenuName || 'Item'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={resetMenuItemForm}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium bg-white border border-amber-300 rounded hover:bg-amber-100 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 sm:grid-cols-6 gap-2">
                       <input
                         type="text"
@@ -4432,58 +4695,32 @@ export function WorldMapView({
                       <input
                         type="number"
                         min="0"
+                        step="any"
                         value={newMenuPriceEmr}
-                        onChange={(e) => setNewMenuPriceEmr(e.target.value)}
-                        placeholder="EMR price"
+                        onChange={(e) => handleMenuEmrInput(e.target.value)}
+                        placeholder="EMR (e.g. 0.5)"
                         className="px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
                       />
                       <input
                         type="number"
                         min="0"
-                        step="0.1"
+                        step="any"
                         value={newMenuPriceIon}
-                        onChange={(e) => setNewMenuPriceIon(e.target.value)}
-                        placeholder="ION price"
+                        onChange={(e) => handleMenuIonInput(e.target.value)}
+                        placeholder="ION (e.g. 0.05)"
                         className="px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded"
                       />
                       <button
                         type="button"
-                        onClick={() => {
-                          const cleanName = newMenuName.trim();
-                          if (!cleanName) return;
-                          const emr =
-                            newMenuPriceEmr.trim() !== ''
-                              ? Math.max(0, Math.round(Number(newMenuPriceEmr) || 0))
-                              : undefined;
-                          const ion =
-                            newMenuPriceIon.trim() !== ''
-                              ? Math.max(0, Number(newMenuPriceIon) || 0)
-                              : undefined;
-                          setFMenuItems((prev) => [
-                            ...prev,
-                            {
-                              id: `mi_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                              name: cleanName.slice(0, 80),
-                              category: resolvedEditorCat.slice(0, 40) || undefined,
-                              subGroup: newMenuSubGroup.trim().slice(0, 40) || undefined,
-                              sizeOption: resolvedEditorSize.slice(0, 40) || undefined,
-                              description: newMenuDesc.trim().slice(0, 180) || undefined,
-                              priceEmr: emr,
-                              priceIon: ion,
-                              available: true,
-                            },
-                          ]);
-                          setNewMenuName('');
-                          setNewMenuSubGroup('');
-                          setNewMenuDesc('');
-                          setNewMenuPriceEmr('');
-                          setNewMenuPriceIon('');
-                          if (newMenuCat === CUSTOM_OPTION_VALUE) setNewMenuCustomCat('');
-                          if (newMenuSizeOption === CUSTOM_OPTION_VALUE) setNewMenuCustomSize('');
-                        }}
-                        className="px-2.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded cursor-pointer"
+                        onClick={handleSaveMenuItem}
+                        className={`px-2.5 py-1.5 text-xs font-semibold text-white rounded cursor-pointer inline-flex items-center justify-center gap-1 ${
+                          editingMenuItemId
+                            ? 'bg-emerald-700 hover:bg-emerald-800'
+                            : 'bg-slate-900 hover:bg-slate-800'
+                        }`}
                       >
-                        + Add Item
+                        {editingMenuItemId && <Check className="w-3.5 h-3.5" />}
+                        <span>{editingMenuItemId ? 'Save Item' : '+ Add Item'}</span>
                       </button>
                     </div>
 
@@ -5987,8 +6224,8 @@ export function WorldMapView({
                               <div className="text-right shrink-0">
                                 <span className="font-mono font-semibold text-emerald-700">
                                   {[
-                                    mi.priceEmr !== undefined ? `${mi.priceEmr.toLocaleString()} EMR` : '',
-                                    mi.priceIon !== undefined ? `${mi.priceIon.toLocaleString()} ION` : '',
+                                    mi.priceEmr !== undefined ? `${formatPriceValue(mi.priceEmr)} EMR` : '',
+                                    mi.priceIon !== undefined ? `${formatPriceValue(mi.priceIon)} ION` : '',
                                   ]
                                     .filter(Boolean)
                                     .join(' · ') || 'Ask'}

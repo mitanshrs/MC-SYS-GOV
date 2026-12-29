@@ -2,6 +2,7 @@ import React from 'react';
 import { Copy, Printer, Receipt, X } from 'lucide-react';
 import { TransactionBill } from '../types/civic';
 import { formatPrintableBillText, getBillTimestampIso } from '../lib/billReceipts';
+import { formatPriceValue } from '../lib/currency';
 
 interface BillReceiptModalProps {
   bill: TransactionBill | null;
@@ -134,10 +135,10 @@ export function BillReceiptModal({ bill, onClose, onNotify }: BillReceiptModalPr
                       {item.qty}
                     </td>
                     <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-700">
-                      {item.unitPriceEmr.toLocaleString()}
+                      {formatPriceValue(item.unitPriceEmr)}
                     </td>
                     <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
-                      {item.totalEmr.toLocaleString()}
+                      {formatPriceValue(item.totalEmr)}
                     </td>
                   </tr>
                 ))}
@@ -149,28 +150,28 @@ export function BillReceiptModal({ bill, onClose, onNotify }: BillReceiptModalPr
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-1.5 font-mono text-xs tabular-nums">
             <div className="flex justify-between text-slate-600">
               <span>Subtotal</span>
-              <span>{bill.subtotalEmr.toLocaleString()} EMR</span>
+              <span>{formatPriceValue(bill.subtotalEmr)} EMR</span>
             </div>
             {bill.taxEmr > 0 && (
               <div className="flex justify-between text-slate-600">
                 <span>Sales / Business Tax</span>
-                <span>{bill.taxEmr.toLocaleString()} EMR</span>
+                <span>{formatPriceValue(bill.taxEmr)} EMR</span>
               </div>
             )}
             {(bill.cardTaxEmr ?? 0) > 0 && (
               <div className="flex justify-between text-slate-600">
                 <span>Card Payment Tax</span>
-                <span>{(bill.cardTaxEmr ?? 0).toLocaleString()} EMR</span>
+                <span>{formatPriceValue(bill.cardTaxEmr ?? 0)} EMR</span>
               </div>
             )}
             <div className="flex justify-between text-sm font-bold text-slate-900 pt-1.5 border-t border-slate-200">
               <span>Total</span>
-              <span>{bill.totalEmr.toLocaleString()} EMR</span>
+              <span>{formatPriceValue(bill.totalEmr)} EMR</span>
             </div>
             {(bill.totalIon ?? 0) > 0 && (
               <div className="flex justify-between text-[11px] text-slate-500">
                 <span>MAT ION Equivalent</span>
-                <span>{bill.totalIon} ION</span>
+                <span>{formatPriceValue(bill.totalIon ?? 0)} ION</span>
               </div>
             )}
           </div>
