@@ -6,6 +6,7 @@ import {
   FinanceRecord,
   RegistryMeta,
   RewardRecurrenceCadence,
+  RewardRedemptionItem,
   RewardTierDef,
   TierRarity,
 } from '../types/civic';
@@ -85,6 +86,7 @@ export const DEFAULT_CARD_TIERS: CardTierDef[] = [
     description: 'Essential Visa & Mastercard for everyday payments.',
     unlockRequirement: 'Open to all citizens',
     defaultRewardTierId: 'rtier_starter',
+    pointsPerEmr: 1,
     networks: ['Visa', 'Mastercard'],
   },
   {
@@ -96,6 +98,7 @@ export const DEFAULT_CARD_TIERS: CardTierDef[] = [
     description: 'Everyday upgrade with broader merchant cashback access.',
     unlockRequirement: 'Open account in good standing',
     defaultRewardTierId: 'rtier_bronze',
+    pointsPerEmr: 1.25,
     networks: ['Visa', 'Mastercard'],
   },
   // Hard to Get Tiers
@@ -108,6 +111,7 @@ export const DEFAULT_CARD_TIERS: CardTierDef[] = [
     description: 'Higher spend perks, partner store offers, and tier bonus EMR.',
     unlockRequirement: '1,500+ EMR balance or credit review',
     defaultRewardTierId: 'rtier_silver',
+    pointsPerEmr: 1.5,
     networks: ['Visa', 'Mastercard'],
   },
   {
@@ -119,6 +123,7 @@ export const DEFAULT_CARD_TIERS: CardTierDef[] = [
     description: 'High-limit prestige card with elevated rewards and lower friction.',
     unlockRequirement: '5,000+ EMR balance & branch approval',
     defaultRewardTierId: 'rtier_gold_elite',
+    pointsPerEmr: 2,
     networks: ['Visa', 'Mastercard'],
   },
   {
@@ -130,6 +135,7 @@ export const DEFAULT_CARD_TIERS: CardTierDef[] = [
     description: 'Visa high-tier flagship for established merchants & civic members.',
     unlockRequirement: '10,000+ EMR credit/balance · Manager approval',
     defaultRewardTierId: 'rtier_gold_elite',
+    pointsPerEmr: 2.5,
     networks: ['Visa'],
   },
   {
@@ -141,6 +147,7 @@ export const DEFAULT_CARD_TIERS: CardTierDef[] = [
     description: 'Mastercard flagship card pairing elite offers with the 12h/24h Gamble Wheel.',
     unlockRequirement: '10,000+ EMR credit/balance · Manager approval',
     defaultRewardTierId: 'rtier_gold_elite',
+    pointsPerEmr: 2.5,
     networks: ['Mastercard'],
   },
   // Unique / Limited Edition Tiers
@@ -154,6 +161,7 @@ export const DEFAULT_CARD_TIERS: CardTierDef[] = [
     description: 'Limited founding-era edition minted strictly in small numbers.',
     unlockRequirement: 'Limited edition · Only 10 cards worldwide',
     defaultRewardTierId: 'rtier_mythic',
+    pointsPerEmr: 3,
     networks: ['Visa', 'Mastercard'],
   },
   {
@@ -166,6 +174,7 @@ export const DEFAULT_CARD_TIERS: CardTierDef[] = [
     description: 'Ultra-rare emerald reserve edition with Mythic VIP offer access.',
     unlockRequirement: 'Unique limited · Only 5 cards worldwide',
     defaultRewardTierId: 'rtier_mythic',
+    pointsPerEmr: 4,
     networks: ['Visa', 'Mastercard'],
   },
   {
@@ -178,6 +187,7 @@ export const DEFAULT_CARD_TIERS: CardTierDef[] = [
     description: 'One-of-a-kind civic honor card issued solely by government decree.',
     unlockRequirement: 'Invite-only · Strictly 3 cards ever',
     defaultRewardTierId: 'rtier_mythic',
+    pointsPerEmr: 5,
     networks: ['Visa', 'Mastercard'],
   },
 ];
@@ -279,6 +289,7 @@ export function resolveCardTier(
   colorHint: NonNullable<CardTierDef['colorHint']>;
   defaultRewardTierId?: string;
   maxSupply?: number;
+  pointsPerEmr?: number;
 } {
   const tiers = getEffectiveCardTiers(registry);
   if (card.cardTierId) {
@@ -292,6 +303,7 @@ export function resolveCardTier(
         colorHint: exact.colorHint || 'slate',
         defaultRewardTierId: exact.defaultRewardTierId,
         maxSupply: exact.maxSupply,
+        pointsPerEmr: exact.pointsPerEmr,
       };
     }
   }
@@ -305,6 +317,7 @@ export function resolveCardTier(
       colorHint: matched?.colorHint || 'slate',
       defaultRewardTierId: matched?.defaultRewardTierId,
       maxSupply: matched?.maxSupply,
+      pointsPerEmr: matched?.pointsPerEmr,
     };
   }
   const fallback =
@@ -323,6 +336,7 @@ export function resolveCardTier(
     colorHint: fallback.colorHint || 'slate',
     defaultRewardTierId: fallback.defaultRewardTierId,
     maxSupply: fallback.maxSupply,
+    pointsPerEmr: fallback.pointsPerEmr,
   };
 }
 
@@ -613,20 +627,31 @@ export function isRewardScheduleActive(
 }
 
 export function matchesMerchantOrCategory(params: {
-  rule: Pick<CardRewardRule, 'merchantDocIds' | 'merchantCategories'>;
+  rule: Pick<CardRewardRule, 'merchantDocIds' | 'merchantCategories' | 'chainGroups'>;
   merchantDocId?: string;
   merchantName?: string;
   merchantCategory?: string;
+  merchantChainGroup?: string;
 }): boolean {
-  const { rule, merchantDocId, merchantName, merchantCategory } = params;
+  const { rule, merchantDocId, merchantName, merchantCategory, merchantChainGroup } = params;
   const docIds = (rule.merchantDocIds || []).map((m) => m.trim().toUpperCase()).filter(Boolean);
   const categories = (rule.merchantCategories || []).map((c) => c.trim().toLowerCase()).filter(Boolean);
+  const chains = (rule.chainGroups || []).map((cg) => cg.trim().toLowerCase()).filter(Boolean);
 
-  // If neither specific stores nor categories are set, offer matches all spends
-  if (docIds.length === 0 && categories.length === 0) return true;
+  // If neither specific stores, categories, nor chain groups are set, offer matches all spends
+  if (docIds.length === 0 && categories.length === 0 && chains.length === 0) return true;
 
   const normMerchant = (merchantDocId || '').trim().toUpperCase();
   if (normMerchant && docIds.includes(normMerchant)) return true;
+
+  if (chains.length > 0) {
+    const normChain = (merchantChainGroup || '').trim().toLowerCase();
+    const normName = (merchantName || '').trim().toLowerCase();
+    for (const ch of chains) {
+      if (normChain && normChain === ch) return true;
+      if (normName && (normName === ch || normName.includes(ch))) return true;
+    }
+  }
 
   if (categories.length > 0) {
     const normCat = (merchantCategory || '').trim().toLowerCase();
@@ -781,6 +806,7 @@ export function evaluateCardCashbackRules(params: {
   merchantDocId?: string;
   merchantName?: string;
   merchantCategory?: string;
+  merchantChainGroup?: string;
   bankAccount?: FinanceRecord | null;
   currentTxId?: string;
   registry?: RegistryMeta | null;
@@ -792,6 +818,7 @@ export function evaluateCardCashbackRules(params: {
     merchantDocId,
     merchantName,
     merchantCategory,
+    merchantChainGroup,
     bankAccount,
     currentTxId,
     registry,
@@ -860,6 +887,7 @@ export function evaluateCardCashbackRules(params: {
         merchantDocId,
         merchantName,
         merchantCategory,
+        merchantChainGroup,
       })
     ) {
       continue;
@@ -898,6 +926,7 @@ export async function queueCardCashbackIfEligible(params: {
   merchantDocId?: string;
   merchantName?: string;
   merchantCategory?: string;
+  merchantChainGroup?: string;
   registry?: RegistryMeta | null;
   earnedAtIso?: string;
 }): Promise<{ queuedCount: number; totalRewardEmr: number; pointsEarned: number }> {
@@ -910,16 +939,19 @@ export async function queueCardCashbackIfEligible(params: {
     merchantDocId,
     merchantName,
     merchantCategory,
+    merchantChainGroup,
     registry,
     earnedAtIso,
   } = params;
   if (!bankAccount) return { queuedCount: 0, totalRewardEmr: 0, pointsEarned: 0 };
 
-  // Always award Rewards Points (1 EMR = 1 pt) on eligible spend regardless of cashback rule matches
+  // Award Rewards Points using per-card earning rate (falls back to card tier rate or 1 pt/EMR)
   const pointsEarned = await awardRewardPointsForSpend({
     upsertDoc,
     bankAccount,
     amountEmr,
+    card,
+    registry,
   });
 
   const matches = evaluateCardCashbackRules({
@@ -928,6 +960,7 @@ export async function queueCardCashbackIfEligible(params: {
     merchantDocId,
     merchantName,
     merchantCategory,
+    merchantChainGroup,
     bankAccount,
     currentTxId: txId,
     registry,
@@ -1909,17 +1942,99 @@ export async function recordMastercardGambleOutcome(params: {
 }
 
 // ============================================================================
-// Rewards Points Program (1 EMR = 1 Point · 100 Points = 0.1 ION = 1 IUG)
+// Rewards Points Program (Per-Card Rate · Catalog & MAT Vault Redemption)
 // ============================================================================
+
+export function resolveCardPointsRate(
+  card?: FinanceRecord | null,
+  registry?: RegistryMeta | null
+): number {
+  if (!card) return 1;
+  if (typeof card.pointsPerEmr === 'number' && Number.isFinite(card.pointsPerEmr) && card.pointsPerEmr >= 0) {
+    return Math.min(25, Number(card.pointsPerEmr));
+  }
+  const tier = resolveCardTier(card, registry);
+  if (typeof tier.pointsPerEmr === 'number' && Number.isFinite(tier.pointsPerEmr) && tier.pointsPerEmr >= 0) {
+    return Math.min(25, Number(tier.pointsPerEmr));
+  }
+  return 1;
+}
+
+export const DEFAULT_REWARD_CATALOG: RewardRedemptionItem[] = [
+  {
+    id: 'cat_emr_250',
+    title: '250 EMR Statement Cash',
+    description: 'Instant 250 EMR credited straight to your bank balance.',
+    kind: 'emr_credit',
+    pointsCost: 300,
+    valueEmr: 250,
+    enabled: true,
+  },
+  {
+    id: 'cat_emr_1000',
+    title: '1,000 EMR Bank Credit',
+    description: 'Best-value EMR cash credit deposited into your account.',
+    kind: 'emr_credit',
+    pointsCost: 1100,
+    valueEmr: 1000,
+    enabled: true,
+  },
+  {
+    id: 'cat_bill_500',
+    title: '500 EMR Credit Card Bill Credit',
+    description: 'Reduces the outstanding balance on a selected credit card.',
+    kind: 'credit_bill',
+    pointsCost: 500,
+    valueEmr: 500,
+    enabled: true,
+  },
+  {
+    id: 'cat_mat_1',
+    title: '1.0 ION MAT Vault Deposit',
+    description: 'Converts 1,000 points directly into 1.0 ION in your MAT Vault.',
+    kind: 'mat_ion',
+    pointsCost: 1000,
+    valueIon: 1,
+    enabled: true,
+  },
+  {
+    id: 'cat_voucher_fee',
+    title: 'Priority Fee Waiver Voucher',
+    description: 'Generates a redemption code valid for 1 priority fee waiver or store perk.',
+    kind: 'perk_voucher',
+    pointsCost: 400,
+    perkLabel: 'Fee Waiver / Store Perk Voucher',
+    enabled: true,
+  },
+  {
+    id: 'cat_voucher_transit',
+    title: 'Partner Chain Free Drink / Perk',
+    description: 'Unique voucher redeemable at participating chain locations (e.g. Starbara).',
+    kind: 'perk_voucher',
+    pointsCost: 150,
+    perkLabel: 'Free Drink / Partner Perk',
+    enabled: true,
+  },
+];
+
+export function getEffectiveRewardCatalog(registry?: RegistryMeta | null): RewardRedemptionItem[] {
+  if (registry?.rewardCatalog && Array.isArray(registry.rewardCatalog) && registry.rewardCatalog.length > 0) {
+    return registry.rewardCatalog;
+  }
+  return DEFAULT_REWARD_CATALOG;
+}
 
 export async function awardRewardPointsForSpend(params: {
   upsertDoc: UpsertDocFn;
   bankAccount?: FinanceRecord | null;
   amountEmr: number;
+  card?: FinanceRecord | null;
+  registry?: RegistryMeta | null;
 }): Promise<number> {
-  const { upsertDoc, bankAccount, amountEmr } = params;
+  const { upsertDoc, bankAccount, amountEmr, card, registry } = params;
   if (!bankAccount || !Number.isFinite(amountEmr) || amountEmr <= 0) return 0;
-  const earned = emrToRewardPoints(amountEmr);
+  const rate = resolveCardPointsRate(card, registry);
+  const earned = rate === 1 ? emrToRewardPoints(amountEmr) : roundRewardPoints(amountEmr * rate);
   if (earned <= 0) return 0;
   try {
     const nextBalance = roundRewardPoints((bankAccount.rewardPoints ?? 0) + earned);
@@ -1940,6 +2055,134 @@ export async function awardRewardPointsForSpend(params: {
     // Non-fatal so payments always complete
     return 0;
   }
+}
+
+export async function redeemRewardPointsForItem(params: {
+  upsertDoc: UpsertDocFn;
+  bankAccount: FinanceRecord;
+  item: RewardRedemptionItem;
+  targetCard?: FinanceRecord | null;
+  actorMark: string;
+}): Promise<{
+  receiptTxId: string;
+  pointsRedeemed: number;
+  summary: string;
+  voucherCode?: string;
+}> {
+  const { upsertDoc, bankAccount, item, targetCard, actorMark } = params;
+  const available = roundRewardPoints(bankAccount.rewardPoints ?? 0);
+  const cost = roundRewardPoints(item.pointsCost);
+  if (!item.enabled) {
+    throw new Error('This reward item is currently unavailable.');
+  }
+  if (cost <= 0) {
+    throw new Error('Invalid reward cost.');
+  }
+  if (available < cost) {
+    throw new Error(
+      `Insufficient reward points. Need ${cost.toLocaleString()} pts, available ${available.toLocaleString()} pts.`
+    );
+  }
+
+  const timestamp = new Date().toISOString();
+  const receiptTxId = generateBankTxId('RW', bankAccount.branchCode || 'PTS');
+  const nextPoints = roundRewardPoints(available - cost);
+  const nextTotalRedeemed = roundRewardPoints((bankAccount.totalRewardPointsRedeemed ?? 0) + cost);
+
+  let bankPatch: Record<string, unknown> = {
+    rewardPoints: nextPoints,
+    totalRewardPointsRedeemed: nextTotalRedeemed,
+    lastMovementAt: timestamp,
+  };
+  let summary = '';
+  let voucherCode: string | undefined;
+  let txAmountEmr: number | undefined;
+  let txAmountIon: number | undefined;
+
+  if (item.kind === 'mat_ion') {
+    const ion = roundIonTenths(item.valueIon ?? 0);
+    if (ion <= 0) throw new Error('Invalid ION reward value.');
+    txAmountIon = ion;
+    bankPatch.matVaultIon = roundIonTenths((bankAccount.matVaultIon ?? 0) + ion);
+    summary = `+${formatDecimalIonBreakdown(ion)} to MAT Vault`;
+  } else if (item.kind === 'emr_credit') {
+    const emr = Math.round(item.valueEmr ?? 0);
+    if (emr <= 0) throw new Error('Invalid EMR reward value.');
+    txAmountEmr = emr;
+    bankPatch.emeraldBalance = Math.round((bankAccount.emeraldBalance ?? 0) + emr);
+    summary = `+${emr.toLocaleString()} EMR bank credit`;
+  } else if (item.kind === 'credit_bill') {
+    const emr = Math.round(item.valueEmr ?? 0);
+    if (emr <= 0) throw new Error('Invalid bill credit amount.');
+    if (!targetCard || targetCard.cardType !== 'Credit') {
+      throw new Error('Select a credit card to apply this bill credit.');
+    }
+    const used = Math.max(0, Math.round(targetCard.creditUsedEmr ?? 0));
+    const applied = Math.min(used, emr);
+    if (applied <= 0) {
+      throw new Error(`Selected card •••• ${targetCard.cardLast4} has 0 EMR balance due.`);
+    }
+    txAmountEmr = applied;
+    await upsertDoc(
+      'finance',
+      targetCard.id,
+      {
+        creditUsedEmr: Math.max(0, used - applied),
+      },
+      false
+    );
+    summary = `-${applied.toLocaleString()} EMR bill credit on •••• ${targetCard.cardLast4}`;
+  } else {
+    voucherCode = generateDocId('RWD', 'VCH');
+    summary = `Voucher ${voucherCode} (${item.perkLabel || item.title})`;
+  }
+
+  const tx: BankTransaction = {
+    id: `tx_${Date.now()}_rwc`,
+    txId: receiptTxId,
+    timestamp,
+    type: 'PointsRedeem',
+    ...(txAmountEmr !== undefined ? { amountEmr: txAmountEmr } : {}),
+    ...(txAmountIon !== undefined ? { amountIon: txAmountIon } : {}),
+    counterparty: `Rewards Catalog · ${item.title}`.slice(0, 80),
+    branchCode: bankAccount.branchCode,
+    note: `Redeemed ${cost.toLocaleString()} pts for ${item.title}: ${summary}`,
+  };
+
+  bankPatch.transactions = [tx, ...(bankAccount.transactions || [])].slice(0, 100);
+  await upsertDoc('finance', bankAccount.id, bankPatch, false);
+
+  try {
+    const alrDocId = generateDocId('ALR', bankAccount.branchCode || 'PTS');
+    await upsertDoc(
+      'finance',
+      `fin_alr_${Date.now()}_rwc`,
+      {
+        kind: 'bank_alert',
+        docId: alrDocId.slice(0, 40),
+        citizenDocId: (bankAccount.citizenDocId || '').slice(0, 40),
+        bankAccountId: bankAccount.id.slice(0, 128),
+        bankDocId: bankAccount.docId.slice(0, 40),
+        branchCode: (bankAccount.branchCode || 'BR-MC01-MAIN').slice(0, 32),
+        alertType: 'CardReward',
+        severity: 'info',
+        title: `Reward Redeemed: ${item.title}`.slice(0, 120),
+        message: `${cost.toLocaleString()} pts redeemed on ${bankAccount.docId} → ${summary} (Ref ${receiptTxId}).`.slice(
+          0,
+          320
+        ),
+        ...(txAmountEmr !== undefined ? { amountEmr: txAmountEmr } : {}),
+        read: false,
+        status: 'Active',
+        madeByMark: actorMark.slice(0, 80),
+      },
+      true
+    );
+  } catch {
+    // Non-fatal alert error
+  }
+
+  return { receiptTxId, pointsRedeemed: cost, summary, voucherCode };
 }
 
 export async function redeemRewardPointsToMatVault(params: {

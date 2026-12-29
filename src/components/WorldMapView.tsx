@@ -98,6 +98,7 @@ import {
   PlotAddressCategory,
   PlotType,
   PriceCalcMode,
+  StoreMenuItem,
 } from '../types/civic';
 import { CascadingLocationFields, QuickAddSubParcelHint } from './CascadingLocationFields';
 import { TerrainUploadStudio } from './TerrainUploadStudio';
@@ -619,7 +620,12 @@ export function WorldMapView({
   const ownedMerchants = useMemo(
     () =>
       activeCitizen
-        ? merchants.filter((m) => m.citizenDocId === activeCitizen.docId)
+        ? merchants.filter(
+            (m) =>
+              m.citizenDocId === activeCitizen.docId ||
+              (Array.isArray(m.managerCitizenDocIds) &&
+                m.managerCitizenDocIds.includes(activeCitizen.docId))
+          )
         : [],
     [activeCitizen, merchants]
   );
@@ -632,9 +638,13 @@ export function WorldMapView({
   const isOwnedStoreFeature = useCallback(
     (mf: MapFeature) => {
       if (!activeCitizen) return false;
-      if (mf.kind !== 'store') return false;
-      if (mf.ownerCitizenDocId === activeCitizen.docId) return true;
+      const czId = activeCitizen.docId;
+      if (Array.isArray(mf.managerCitizenDocIds) && mf.managerCitizenDocIds.includes(czId)) {
+        return true;
+      }
       if (mf.merchantDocId && ownedMerchantDocIds.has(mf.merchantDocId)) return true;
+      if (mf.ownerBusinessDocId && ownedMerchantDocIds.has(mf.ownerBusinessDocId)) return true;
+      if (mf.kind === 'store' && mf.ownerCitizenDocId === czId) return true;
       return false;
     },
     [activeCitizen, ownedMerchantDocIds]
@@ -662,6 +672,7 @@ export function WorldMapView({
   // Filters & Search
   const [kindFilter, setKindFilter] = useState<KindFilterOption>('ALL');
   const [areaFilter, setAreaFilter] = useState<string>('ALL');
+  const [chainFilter, setChainFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [directoryTab, setDirectoryTab] = useState<DirectoryTab>('all');
 
@@ -692,6 +703,15 @@ export function WorldMapView({
   const [fRoadName, setFRoadName] = useState('');
   const [fStreetAddress, setFStreetAddress] = useState('');
   const [fStoreCategory, setFStoreCategory] = useState('');
+  const [fChainGroup, setFChainGroup] = useState('');
+  const [fMenuItems, setFMenuItems] = useState<StoreMenuItem[]>([]);
+  const [newMenuName, setNewMenuName] = useState('');
+  const [newMenuCat, setNewMenuCat] = useState('');
+  const [newMenuDesc, setNewMenuDesc] = useState('');
+  const [newMenuPriceEmr, setNewMenuPriceEmr] = useState('');
+  const [newMenuPriceIon, setNewMenuPriceIon] = useState('');
+  const [fManagerIds, setFManagerIds] = useState<string[]>([]);
+  const [newManagerIdInput, setNewManagerIdInput] = useState('');
   const [fBuildingOrComplex, setFBuildingOrComplex] = useState('');
   const [fFloorOrUnit, setFFloorOrUnit] = useState('');
   const [fMerchantDocId, setFMerchantDocId] = useState('');
@@ -927,6 +947,21 @@ export function WorldMapView({
     }
   }, [terrainSorted.length, mapFeatures.length, plots.length, handleResetView]);
 
+  const chainGroupStats = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const mf of mapFeatures) {
+      const cg = mf.chainGroup?.trim();
+      if (cg) counts.set(cg, (counts.get(cg) || 0) + 1);
+    }
+    for (const mr of merchants) {
+      const cg = mr.chainGroup?.trim();
+      if (cg && !counts.has(cg)) counts.set(cg, 0);
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [mapFeatures, merchants]);
+
   const filteredFeatures = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return mapFeatures.filter((mf) => {
@@ -941,10 +976,17 @@ export function WorldMapView({
       }
       if (!matchesKindFilter(mf.kind, kindFilter)) return false;
       if (areaFilter !== 'ALL' && (mf.areaCode || '') !== areaFilter) return false;
+      if (
+        chainFilter !== 'ALL' &&
+        (mf.chainGroup || '').trim().toLowerCase() !== chainFilter.trim().toLowerCase()
+      ) {
+        return false;
+      }
       if (searchedPinTarget) {
         return boxMatchesPinInfo(mf.minX, mf.maxX, mf.minZ, mf.maxZ, searchedPinTarget);
       }
       if (!q) return true;
+      const menuText = (mf.menuItems || []).map((it) => `${it.name} ${it.category || ''}`).join(' ');
       const hay = [
         mf.name,
         mf.docId,
@@ -954,6 +996,8 @@ export function WorldMapView({
         mf.roadName,
         mf.streetAddress,
         mf.storeCategory,
+        mf.chainGroup,
+        menuText,
         mf.buildingOrComplex,
         mf.branchCode,
         mf.merchantDocId,
@@ -965,7 +1009,7 @@ export function WorldMapView({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [mapFeatures, apartmentComplexFeatureNames, kindFilter, areaFilter, searchQuery, searchedPinTarget]);
+  }, [mapFeatures, apartmentComplexFeatureNames, kindFilter, areaFilter, chainFilter, searchQuery, searchedPinTarget]);
 
   const filteredPlots = useMemo(() => {
     if (
@@ -1157,6 +1201,15 @@ export function WorldMapView({
     setFRoadName('');
     setFStreetAddress('');
     setFStoreCategory(preset?.storeCategory || '');
+    setFChainGroup('');
+    setFMenuItems([]);
+    setNewMenuName('');
+    setNewMenuCat('');
+    setNewMenuDesc('');
+    setNewMenuPriceEmr('');
+    setNewMenuPriceIon('');
+    setFManagerIds([]);
+    setNewManagerIdInput('');
     setFBuildingOrComplex('');
     setFFloorOrUnit('');
     setFMerchantDocId(preset?.merchantDocId || '');
@@ -1235,6 +1288,15 @@ export function WorldMapView({
     setFRoadName(mf.roadName || '');
     setFStreetAddress(mf.streetAddress || '');
     setFStoreCategory(mf.storeCategory || '');
+    setFChainGroup(mf.chainGroup || '');
+    setFMenuItems(Array.isArray(mf.menuItems) ? mf.menuItems.map((it) => ({ ...it })) : []);
+    setNewMenuName('');
+    setNewMenuCat('');
+    setNewMenuDesc('');
+    setNewMenuPriceEmr('');
+    setNewMenuPriceIon('');
+    setFManagerIds(Array.isArray(mf.managerCitizenDocIds) ? [...mf.managerCitizenDocIds] : []);
+    setNewManagerIdInput('');
     setFBuildingOrComplex(mf.buildingOrComplex || '');
     setFFloorOrUnit(mf.floorOrUnit || '');
     setFMerchantDocId(mf.merchantDocId || '');
@@ -1619,21 +1681,25 @@ export function WorldMapView({
       }
     }
 
+    const isLocationLocked = !canEdit && Boolean(existing);
     setSavingFeature(true);
     try {
-      const x1 = Number(fMinX) || 0;
-      const x2 = Number(fMaxX) || 0;
-      const y1 = Number(fMinY) || 0;
-      const y2 = Number(fMaxY) || 0;
-      const z1 = Number(fMinZ) || 0;
-      const z2 = Number(fMaxZ) || 0;
+      const x1 = isLocationLocked && existing ? existing.minX : Number(fMinX) || 0;
+      const x2 = isLocationLocked && existing ? existing.maxX : Number(fMaxX) || 0;
+      const y1 = isLocationLocked && existing ? existing.minY : Number(fMinY) || 0;
+      const y2 = isLocationLocked && existing ? existing.maxY : Number(fMaxY) || 0;
+      const z1 = isLocationLocked && existing ? existing.minZ : Number(fMinZ) || 0;
+      const z2 = isLocationLocked && existing ? existing.maxZ : Number(fMaxZ) || 0;
       let minX = Math.min(x1, x2);
       let maxX = Math.max(x1, x2);
       let minY = Math.min(y1, y2);
       let maxY = Math.max(y1, y2);
       let minZ = Math.min(z1, z2);
       let maxZ = Math.max(z1, z2);
-      const pts = parsePointsText3D(fPointsText).slice(0, 60);
+      const pts =
+        isLocationLocked && existing
+          ? existing.points || []
+          : parsePointsText3D(fPointsText).slice(0, 60);
       const docId = existing?.docId || generateDocId('MAP', 'GEO');
       const recId = existing?.id || `map_${Date.now()}`;
       const plotBlockCount = computeBoxBlockCount(minX, maxX, minY, maxY, minZ, maxZ);
@@ -1650,14 +1716,17 @@ export function WorldMapView({
       const priceVal = resolvedPlotPrice.total;
       const pricePerBlockVal = resolvedPlotPrice.perBlock;
 
-      const resolvedKind: MapFeatureKind = !canEdit ? 'store' : fKind;
+      const resolvedKind: MapFeatureKind = !canEdit
+        ? existing?.kind || 'store'
+        : fKind;
       const resolvedOwnerCz = !canEdit
-        ? activeCitizen?.docId || existing?.ownerCitizenDocId
+        ? existing?.ownerCitizenDocId || activeCitizen?.docId
         : fOwnerCz.trim().slice(0, 40) || undefined;
       const resolvedMerchantDocId = !canEdit
-        ? ownedMerchantDocIds.has(fMerchantDocId)
-          ? fMerchantDocId
-          : existing?.merchantDocId || ownedMerchants[0]?.docId || undefined
+        ? existing?.merchantDocId ||
+          (ownedMerchantDocIds.has(fMerchantDocId)
+            ? fMerchantDocId
+            : ownedMerchants[0]?.docId || undefined)
         : resolvedKind === 'store'
         ? fMerchantDocId.trim().slice(0, 40) || undefined
         : undefined;
@@ -1813,21 +1882,72 @@ export function WorldMapView({
 
       const autoPin = deriveBoxPinInfo(minX, maxX, minZ, maxZ);
 
+      const cleanChainGroup = fChainGroup.trim().slice(0, 80) || undefined;
+      const cleanMenuItems: StoreMenuItem[] = fMenuItems
+        .filter((it) => it.name.trim())
+        .slice(0, 80)
+        .map((it) => ({
+          id: (it.id || `mi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`).slice(0, 48),
+          name: it.name.trim().slice(0, 80),
+          ...(it.description?.trim() ? { description: it.description.trim().slice(0, 180) } : {}),
+          ...(it.category?.trim() ? { category: it.category.trim().slice(0, 40) } : {}),
+          ...(it.priceEmr !== undefined && Number.isFinite(it.priceEmr) ? { priceEmr: Math.max(0, Math.round(it.priceEmr)) } : {}),
+          ...(it.priceIon !== undefined && Number.isFinite(it.priceIon) ? { priceIon: Math.max(0, Number(it.priceIon)) } : {}),
+          available: it.available !== false,
+        }));
+      const cleanManagers = Array.from(
+        new Set(fManagerIds.map((m) => m.trim().toUpperCase()).filter(Boolean))
+      ).slice(0, 30);
+
       const payload: Record<string, unknown> = {
         docId,
         kind: resolvedKind,
         name: fName.trim().slice(0, 120),
-        areaCode: fAreaCode.trim().slice(0, 40) || undefined,
-        districtName: includeAddressFields ? fDistrictName.trim().slice(0, 80) || undefined : undefined,
-        sectionName: includeAddressFields ? fSectionName.trim().slice(0, 80) || undefined : undefined,
-        roadName: includeAddressFields ? fRoadName.trim().slice(0, 100) || undefined : undefined,
-        streetAddress: includeAddressFields ? fStreetAddress.trim().slice(0, 140) || undefined : undefined,
+        areaCode:
+          isLocationLocked && existing
+            ? existing.areaCode
+            : fAreaCode.trim().slice(0, 40) || undefined,
+        districtName:
+          isLocationLocked && existing
+            ? existing.districtName
+            : includeAddressFields
+            ? fDistrictName.trim().slice(0, 80) || undefined
+            : undefined,
+        sectionName:
+          isLocationLocked && existing
+            ? existing.sectionName
+            : includeAddressFields
+            ? fSectionName.trim().slice(0, 80) || undefined
+            : undefined,
+        roadName:
+          isLocationLocked && existing
+            ? existing.roadName
+            : includeAddressFields
+            ? fRoadName.trim().slice(0, 100) || undefined
+            : undefined,
+        streetAddress:
+          isLocationLocked && existing
+            ? existing.streetAddress
+            : includeAddressFields
+            ? fStreetAddress.trim().slice(0, 140) || undefined
+            : undefined,
         storeCategory: includeAddressFields ? fStoreCategory.trim().slice(0, 60) || undefined : undefined,
-        buildingOrComplex: includeAddressFields
-          ? (fAptComplexName.trim() || fBuildingOrComplex.trim()).slice(0, 100) || undefined
-          : fAptComplexName.trim().slice(0, 100) || undefined,
-        floorOrUnit: includeAddressFields ? fFloorOrUnit.trim().slice(0, 60) || undefined : undefined,
-        pinCode: autoPin.primaryPin.slice(0, 24),
+        chainGroup: cleanChainGroup,
+        menuItems: cleanMenuItems,
+        managerCitizenDocIds: cleanManagers,
+        buildingOrComplex:
+          isLocationLocked && existing
+            ? existing.buildingOrComplex
+            : includeAddressFields
+            ? (fAptComplexName.trim() || fBuildingOrComplex.trim()).slice(0, 100) || undefined
+            : fAptComplexName.trim().slice(0, 100) || undefined,
+        floorOrUnit:
+          isLocationLocked && existing
+            ? existing.floorOrUnit
+            : includeAddressFields
+            ? fFloorOrUnit.trim().slice(0, 60) || undefined
+            : undefined,
+        pinCode: isLocationLocked && existing ? existing.pinCode || autoPin.primaryPin.slice(0, 24) : autoPin.primaryPin.slice(0, 24),
         merchantDocId: resolvedMerchantDocId,
         staffDocId: resolvedStaffDocId,
         branchCode: resolvedBranchCode,
@@ -1847,34 +1967,34 @@ export function WorldMapView({
         housingPrefix:
           canEdit && (isHousingOrSection || isPlotKind)
             ? fHousingPrefix.trim().toUpperCase().slice(0, 16) || undefined
-            : undefined,
-        plotCode: canEdit && isPlotKind ? resolvedPlotCode : undefined,
-        isPrivateHouse: canEdit && isPlotKind ? fIsPrivateHouse : undefined,
-        isClaimed: canEdit && isPlotKind ? resolvedClaimedFlag : undefined,
+            : existing?.housingPrefix,
+        plotCode: canEdit && isPlotKind ? resolvedPlotCode : existing?.plotCode,
+        isPrivateHouse: canEdit && isPlotKind ? fIsPrivateHouse : existing?.isPrivateHouse,
+        isClaimed: canEdit && isPlotKind ? resolvedClaimedFlag : existing?.isClaimed,
         apartmentComplexName:
           canEdit && (isPlotKind || resolvedKind === 'apartment')
             ? fAptComplexName.trim().slice(0, 100) || undefined
-            : undefined,
+            : existing?.apartmentComplexName,
         blockName:
           canEdit && (isPlotKind || (resolvedKind === 'apartment' && !fIsSingleBlock))
             ? fBlockName.trim().slice(0, 40) || undefined
-            : undefined,
-        floorCount: canEdit && hasAptBlockSpecs && parsedFloors !== undefined ? parsedFloors : undefined,
-        unitsPerFloor: canEdit && hasAptBlockSpecs && parsedUnits !== undefined ? parsedUnits : undefined,
-        floorGapBlocks: canEdit && hasAptBlockSpecs ? parsedGap : undefined,
-        flatWidth: canEdit && hasAptBlockSpecs && parsedFlatW !== undefined ? parsedFlatW : undefined,
-        flatLength: canEdit && hasAptBlockSpecs && parsedFlatL !== undefined ? parsedFlatL : undefined,
-        flatHeight: canEdit && hasAptBlockSpecs && parsedFlatH !== undefined ? parsedFlatH : undefined,
-        blockWidth: canEdit && hasAptBlockSpecs ? footprint.width : undefined,
-        blockLength: canEdit && hasAptBlockSpecs ? footprint.length : undefined,
-        blockHeight: canEdit && hasAptBlockSpecs && calcBlockHeight !== undefined ? calcBlockHeight : undefined,
-        floor1StartY: canEdit && hasAptBlockSpecs ? parsedFloor1StartY : undefined,
-        isSingleBlock: canEdit && resolvedKind === 'apartment' ? fIsSingleBlock : undefined,
-        apartmentBlocks: sanitizedAptBlocks,
-        ownershipType: resolvedOwnershipType,
-        ownerBusinessDocId: linkedBizDocId,
-        ownerBusinessName: linkedBizName,
-        ownerGroupLabel: linkedGroupLabel,
+            : existing?.blockName,
+        floorCount: canEdit && hasAptBlockSpecs && parsedFloors !== undefined ? parsedFloors : existing?.floorCount,
+        unitsPerFloor: canEdit && hasAptBlockSpecs && parsedUnits !== undefined ? parsedUnits : existing?.unitsPerFloor,
+        floorGapBlocks: canEdit && hasAptBlockSpecs ? parsedGap : existing?.floorGapBlocks,
+        flatWidth: canEdit && hasAptBlockSpecs && parsedFlatW !== undefined ? parsedFlatW : existing?.flatWidth,
+        flatLength: canEdit && hasAptBlockSpecs && parsedFlatL !== undefined ? parsedFlatL : existing?.flatLength,
+        flatHeight: canEdit && hasAptBlockSpecs && parsedFlatH !== undefined ? parsedFlatH : existing?.flatHeight,
+        blockWidth: canEdit && hasAptBlockSpecs ? footprint.width : existing?.blockWidth,
+        blockLength: canEdit && hasAptBlockSpecs ? footprint.length : existing?.blockLength,
+        blockHeight: canEdit && hasAptBlockSpecs && calcBlockHeight !== undefined ? calcBlockHeight : existing?.blockHeight,
+        floor1StartY: canEdit && hasAptBlockSpecs ? parsedFloor1StartY : existing?.floor1StartY,
+        isSingleBlock: canEdit && resolvedKind === 'apartment' ? fIsSingleBlock : existing?.isSingleBlock,
+        apartmentBlocks: sanitizedAptBlocks ?? existing?.apartmentBlocks,
+        ownershipType: existing && !canEdit ? existing.ownershipType : resolvedOwnershipType,
+        ownerBusinessDocId: existing && !canEdit ? existing.ownerBusinessDocId : linkedBizDocId,
+        ownerBusinessName: existing && !canEdit ? existing.ownerBusinessName : linkedBizName,
+        ownerGroupLabel: existing && !canEdit ? existing.ownerGroupLabel : linkedGroupLabel,
         minX,
         maxX,
         minY,
@@ -1898,6 +2018,12 @@ export function WorldMapView({
       }
 
       await upsertDoc('mapFeatures', recId, payload, !existing);
+      if (selected?.source === 'feature' && selected.item.id === recId) {
+        setSelected({
+          source: 'feature',
+          item: { ...(existing || ({} as MapFeature)), ...payload, id: recId } as MapFeature,
+        });
+      }
       notify(
         existing ? `Updated ${fName.trim()} (${docId})` : `Saved ${fName.trim()} (${docId}) to map`,
         'success'
@@ -2098,6 +2224,21 @@ export function WorldMapView({
                 </option>
               ))}
             </select>
+
+            {chainGroupStats.length > 0 && (
+              <select
+                value={chainFilter}
+                onChange={(e) => setChainFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+              >
+                <option value="ALL">All Chains ({chainGroupStats.length})</option>
+                {chainGroupStats.map((cg) => (
+                  <option key={cg.name} value={cg.name}>
+                    {cg.name} ({cg.count})
+                  </option>
+                ))}
+              </select>
+            )}
 
             <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-[11px]">
               {(
@@ -3155,6 +3296,24 @@ export function WorldMapView({
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   />
                 </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Chain / Store Group (optional)
+                  </label>
+                  <input
+                    type="text"
+                    list="map-chain-group-options"
+                    value={fChainGroup}
+                    onChange={(e) => setFChainGroup(e.target.value)}
+                    placeholder="e.g. Starbara, Civic Bank"
+                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                  />
+                  <datalist id="map-chain-group-options">
+                    {chainGroupStats.map((cg) => (
+                      <option key={cg.name} value={cg.name} />
+                    ))}
+                  </datalist>
+                </div>
                 {canEdit && fKind === 'bank' ? (
                   <div className="sm:col-span-2">
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">Linked Civic Bank Branch (BR-)</label>
@@ -3253,80 +3412,99 @@ export function WorldMapView({
                 )}
               </div>
 
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5">
-                <CascadingLocationFields
-                  compact
-                  territories={territories}
-                  mapFeatures={mapFeatures}
-                  plots={plots}
-                  areaCode={fAreaCode}
-                  onChangeAreaCode={setFAreaCode}
-                  districtName={fDistrictName}
-                  onChangeDistrictName={setFDistrictName}
-                  roadName={fRoadName}
-                  onChangeRoadName={setFRoadName}
-                  sectionName={fSectionName}
-                  onChangeSectionName={setFSectionName}
-                  buildingName={fBuildingOrComplex}
-                  onChangeBuildingName={setFBuildingOrComplex}
-                  streetAddress={fStreetAddress}
-                  onChangeStreetAddress={setFStreetAddress}
-                  floorOrUnit={fFloorOrUnit}
-                  onChangeFloorOrUnit={setFFloorOrUnit}
-                  onSelectSectionFeature={(sec) => {
-                    if (!fAreaCode && sec.areaCode) setFAreaCode(sec.areaCode);
-                    if (!fDistrictName && sec.districtName) setFDistrictName(sec.districtName);
-                  }}
-                />
-                <QuickAddSubParcelHint
-                  sectionFeature={mapFeatures.find(
-                    (mf) =>
-                      mf.kind === 'section' &&
-                      mf.name.trim().toLowerCase() === fSectionName.trim().toLowerCase()
-                  )}
-                  onUseSectionBounds={(b) => {
-                    setFMinX(String(b.minX));
-                    setFMaxX(String(b.maxX));
-                    setFMinY(String(b.minY));
-                    setFMaxY(String(b.maxY));
-                    setFMinZ(String(b.minZ));
-                    setFMaxZ(String(b.maxZ));
-                    notify(`Snapped starter bit inside ${fSectionName}`, 'success');
-                  }}
-                />
-              </div>
-
-              <div className="bg-rose-50/70 border border-rose-200 rounded-lg p-3 flex flex-wrap items-end justify-between gap-3 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleStartMapTool('pick_pin')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-md cursor-pointer"
-                  >
-                    <MapPin className="w-3.5 h-3.5" />
-                    <span>{canEdit ? 'Click Place Location on Map' : 'Click Store Location on Map'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleStartMapTool('pick_box')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-rose-900 bg-white border border-rose-300 hover:bg-rose-100 rounded-md cursor-pointer"
-                  >
-                    <Crosshair className="w-3.5 h-3.5" />
-                    <span>Draw 2 Corners</span>
-                  </button>
+              {!canEdit && editingFeatureId ? (
+                <div className="bg-slate-100 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-600">
+                  <span className="font-semibold text-slate-700">Locked Location: </span>
+                  {[
+                    fStreetAddress,
+                    fFloorOrUnit,
+                    fBuildingOrComplex,
+                    fRoadName,
+                    fSectionName,
+                    fDistrictName,
+                    fAreaCode,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || `${fAreaCode} (${fMinX}, ${fMinZ})`}
                 </div>
-                <div className="w-24">
-                  <label className="block text-[10px] font-medium text-slate-600 mb-0.5">Pin Radius (±blk)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={32}
-                    value={storeRadius}
-                    onChange={(e) => setStoreRadius(e.target.value)}
-                    className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md tabular-nums"
+              ) : (
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5">
+                  <CascadingLocationFields
+                    compact
+                    territories={territories}
+                    mapFeatures={mapFeatures}
+                    plots={plots}
+                    areaCode={fAreaCode}
+                    onChangeAreaCode={setFAreaCode}
+                    districtName={fDistrictName}
+                    onChangeDistrictName={setFDistrictName}
+                    roadName={fRoadName}
+                    onChangeRoadName={setFRoadName}
+                    sectionName={fSectionName}
+                    onChangeSectionName={setFSectionName}
+                    buildingName={fBuildingOrComplex}
+                    onChangeBuildingName={setFBuildingOrComplex}
+                    streetAddress={fStreetAddress}
+                    onChangeStreetAddress={setFStreetAddress}
+                    floorOrUnit={fFloorOrUnit}
+                    onChangeFloorOrUnit={setFFloorOrUnit}
+                    onSelectSectionFeature={(sec) => {
+                      if (!fAreaCode && sec.areaCode) setFAreaCode(sec.areaCode);
+                      if (!fDistrictName && sec.districtName) setFDistrictName(sec.districtName);
+                    }}
+                  />
+                  <QuickAddSubParcelHint
+                    sectionFeature={mapFeatures.find(
+                      (mf) =>
+                        mf.kind === 'section' &&
+                        mf.name.trim().toLowerCase() === fSectionName.trim().toLowerCase()
+                    )}
+                    onUseSectionBounds={(b) => {
+                      setFMinX(String(b.minX));
+                      setFMaxX(String(b.maxX));
+                      setFMinY(String(b.minY));
+                      setFMaxY(String(b.maxY));
+                      setFMinZ(String(b.minZ));
+                      setFMaxZ(String(b.maxZ));
+                      notify(`Snapped starter bit inside ${fSectionName}`, 'success');
+                    }}
                   />
                 </div>
-              </div>
+              )}
+
+              {(canEdit || !editingFeatureId) && (
+                <div className="bg-rose-50/70 border border-rose-200 rounded-lg p-3 flex flex-wrap items-end justify-between gap-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleStartMapTool('pick_pin')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-md cursor-pointer"
+                    >
+                      <MapPin className="w-3.5 h-3.5" />
+                      <span>{canEdit ? 'Click Place Location on Map' : 'Click Store Location on Map'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStartMapTool('pick_box')}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-rose-900 bg-white border border-rose-300 hover:bg-rose-100 rounded-md cursor-pointer"
+                    >
+                      <Crosshair className="w-3.5 h-3.5" />
+                      <span>Draw 2 Corners</span>
+                    </button>
+                  </div>
+                  <div className="w-24">
+                    <label className="block text-[10px] font-medium text-slate-600 mb-0.5">Pin Radius (±blk)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={32}
+                      value={storeRadius}
+                      onChange={(e) => setStoreRadius(e.target.value)}
+                      className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md tabular-nums"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -4051,15 +4229,222 @@ export function WorldMapView({
             </div>
           )}
 
+          {/* Menu / Items Available & Authorized Managers (for stores/listings) */}
+          {(editorMenuGroup === 'store' || fMenuItems.length > 0 || !canEdit) && (
+            <div className="space-y-3 pt-2 border-t border-slate-200 text-xs">
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-semibold text-slate-900">
+                    Menu / Items Available ({fMenuItems.length})
+                  </h4>
+                  <span className="text-[10px] text-slate-500">
+                    Shown publicly on the map listing
+                  </span>
+                </div>
+                {fMenuItems.length > 0 && (
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                    {fMenuItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className={`font-semibold ${item.available ? 'text-slate-900' : 'text-slate-400 line-through'}`}>
+                              {item.name}
+                            </span>
+                            {item.category && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                                {item.category}
+                              </span>
+                            )}
+                            {!item.available && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">
+                                Sold Out
+                              </span>
+                            )}
+                          </div>
+                          {item.description && (
+                            <p className="text-[10px] text-slate-500 truncate">{item.description}</p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono text-[11px] font-semibold text-emerald-700">
+                            {[
+                              item.priceEmr !== undefined ? `${item.priceEmr.toLocaleString()} EMR` : '',
+                              item.priceIon !== undefined ? `${item.priceIon.toLocaleString()} ION` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ') || 'Free'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFMenuItems((prev) =>
+                                prev.map((x) => (x.id === item.id ? { ...x, available: !x.available } : x))
+                              )
+                            }
+                            className="px-1.5 py-0.5 text-[10px] font-medium border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                          >
+                            {item.available ? 'Mark Out' : 'Available'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFMenuItems((prev) => prev.filter((x) => x.id !== item.id))
+                            }
+                            className="text-rose-600 hover:text-rose-800 cursor-pointer"
+                            title="Remove item"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 pt-1">
+                  <input
+                    type="text"
+                    value={newMenuName}
+                    onChange={(e) => setNewMenuName(e.target.value)}
+                    placeholder="Item name (e.g. Emerald Latte)"
+                    className="sm:col-span-2 px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                  />
+                  <input
+                    type="text"
+                    value={newMenuCat}
+                    onChange={(e) => setNewMenuCat(e.target.value)}
+                    placeholder="Category (e.g. Drinks)"
+                    className="px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    value={newMenuPriceEmr}
+                    onChange={(e) => setNewMenuPriceEmr(e.target.value)}
+                    placeholder="EMR price"
+                    className="px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    value={newMenuPriceIon}
+                    onChange={(e) => setNewMenuPriceIon(e.target.value)}
+                    placeholder="ION price"
+                    className="px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cleanName = newMenuName.trim();
+                      if (!cleanName) return;
+                      const emr = newMenuPriceEmr.trim() !== '' ? Math.max(0, Math.round(Number(newMenuPriceEmr) || 0)) : undefined;
+                      const ion = newMenuPriceIon.trim() !== '' ? Math.max(0, Number(newMenuPriceIon) || 0) : undefined;
+                      setFMenuItems((prev) => [
+                        ...prev,
+                        {
+                          id: `mi_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                          name: cleanName.slice(0, 80),
+                          category: newMenuCat.trim().slice(0, 40) || undefined,
+                          description: newMenuDesc.trim().slice(0, 180) || undefined,
+                          priceEmr: emr,
+                          priceIon: ion,
+                          available: true,
+                        },
+                      ]);
+                      setNewMenuName('');
+                      setNewMenuCat('');
+                      setNewMenuDesc('');
+                      setNewMenuPriceEmr('');
+                      setNewMenuPriceIon('');
+                    }}
+                    className="px-2.5 py-1 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded cursor-pointer"
+                  >
+                    + Add Item
+                  </button>
+                  <input
+                    type="text"
+                    value={newMenuDesc}
+                    onChange={(e) => setNewMenuDesc(e.target.value)}
+                    placeholder="Optional short item description..."
+                    className="sm:col-span-6 px-2 py-1 text-[11px] bg-white border border-slate-300 rounded"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900">
+                    Listing Managers (CZ- Doc IDs)
+                  </span>
+                  <span className="text-[10px] text-slate-500">
+                    Can manage this listing &amp; menu without moving its location
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {fManagerIds.map((id) => (
+                    <span
+                      key={id}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono bg-white border border-slate-300 rounded"
+                    >
+                      {id}
+                      <button
+                        type="button"
+                        onClick={() => setFManagerIds((prev) => prev.filter((x) => x !== id))}
+                        className="text-rose-600 hover:text-rose-800 cursor-pointer"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                  {fManagerIds.length === 0 && (
+                    <span className="text-[11px] text-slate-400">No extra managers assigned</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={newManagerIdInput}
+                    onChange={(e) => setNewManagerIdInput(e.target.value)}
+                    placeholder="e.g. CZ-1234"
+                    className="px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded w-40"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = newManagerIdInput.trim().toUpperCase();
+                      if (!clean) return;
+                      if (!fManagerIds.includes(clean)) {
+                        setFManagerIds((prev) => [...prev, clean].slice(0, 30));
+                      }
+                      setNewManagerIdInput('');
+                    }}
+                    className="px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 cursor-pointer"
+                  >
+                    Add Manager
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Shared Exact Coordinates & Notes Bar */}
+          {!canEdit && editingFeatureId && (
+            <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 font-medium">
+              Location is locked for business owners &amp; managers. Contact Government Map staff if the building physically moves.
+            </div>
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-2 border-t border-slate-200 text-xs">
             <div>
               <label className="block text-[10px] font-medium text-slate-600 mb-0.5">Min X</label>
               <input
                 type="number"
                 value={fMinX}
+                disabled={!canEdit && Boolean(editingFeatureId)}
                 onChange={(e) => setFMinX(e.target.value)}
-                className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded tabular-nums"
+                className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded tabular-nums disabled:bg-slate-100 disabled:text-slate-500"
               />
             </div>
             <div>
@@ -4067,8 +4452,9 @@ export function WorldMapView({
               <input
                 type="number"
                 value={fMaxX}
+                disabled={!canEdit && Boolean(editingFeatureId)}
                 onChange={(e) => setFMaxX(e.target.value)}
-                className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded tabular-nums"
+                className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded tabular-nums disabled:bg-slate-100 disabled:text-slate-500"
               />
             </div>
             <div>
@@ -4076,8 +4462,9 @@ export function WorldMapView({
               <input
                 type="number"
                 value={fMinZ}
+                disabled={!canEdit && Boolean(editingFeatureId)}
                 onChange={(e) => setFMinZ(e.target.value)}
-                className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded tabular-nums"
+                className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded tabular-nums disabled:bg-slate-100 disabled:text-slate-500"
               />
             </div>
             <div>
@@ -4085,8 +4472,9 @@ export function WorldMapView({
               <input
                 type="number"
                 value={fMaxZ}
+                disabled={!canEdit && Boolean(editingFeatureId)}
                 onChange={(e) => setFMaxZ(e.target.value)}
-                className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded tabular-nums"
+                className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded tabular-nums disabled:bg-slate-100 disabled:text-slate-500"
               />
             </div>
             <div>
@@ -4094,8 +4482,9 @@ export function WorldMapView({
               <input
                 type="number"
                 value={fMinY}
+                disabled={!canEdit && Boolean(editingFeatureId)}
                 onChange={(e) => setFMinY(e.target.value)}
-                className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded tabular-nums"
+                className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded tabular-nums disabled:bg-slate-100 disabled:text-slate-500"
               />
             </div>
             <div>
@@ -4103,8 +4492,9 @@ export function WorldMapView({
               <input
                 type="number"
                 value={fMaxY}
+                disabled={!canEdit && Boolean(editingFeatureId)}
                 onChange={(e) => setFMaxY(e.target.value)}
-                className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded tabular-nums"
+                className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded tabular-nums disabled:bg-slate-100 disabled:text-slate-500"
               />
             </div>
           </div>
@@ -5343,6 +5733,79 @@ export function WorldMapView({
                       );
                     })()}
 
+                    {(selected.item.chainGroup || (selected.item.menuItems && selected.item.menuItems.length > 0)) && (
+                      <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2.5">
+                        {selected.item.chainGroup && (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-900 bg-indigo-50 border border-indigo-200 rounded px-2 py-0.5">
+                              Chain / Group: {selected.item.chainGroup}
+                            </span>
+                            {(() => {
+                              const count = mapFeatures.filter(
+                                (m) =>
+                                  (m.chainGroup || '').trim().toLowerCase() ===
+                                  selected.item.chainGroup!.trim().toLowerCase()
+                              ).length;
+                              return count > 1 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setChainFilter(selected.item.chainGroup!);
+                                    notify(`Showing all ${count} locations of ${selected.item.chainGroup}`, 'info');
+                                  }}
+                                  className="text-[11px] font-semibold text-indigo-700 hover:underline cursor-pointer"
+                                >
+                                  View all {count} locations
+                                </button>
+                              ) : null;
+                            })()}
+                          </div>
+                        )}
+                        {selected.item.menuItems && selected.item.menuItems.length > 0 && (
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] font-semibold text-slate-900">
+                              Menu / Items Available ({selected.item.menuItems.length})
+                            </p>
+                            <div className="divide-y divide-slate-100 border border-slate-100 rounded-md max-h-52 overflow-y-auto">
+                              {selected.item.menuItems.map((mi) => (
+                                <div
+                                  key={mi.id}
+                                  className="flex items-start justify-between gap-2 px-2.5 py-1.5 text-[11px] bg-slate-50/50"
+                                >
+                                  <div className="min-w-0">
+                                    <p className={`font-semibold ${mi.available ? 'text-slate-900' : 'text-slate-400 line-through'}`}>
+                                      {mi.name}
+                                      {mi.category && (
+                                        <span className="ml-1.5 text-[10px] font-normal text-slate-500">
+                                          · {mi.category}
+                                        </span>
+                                      )}
+                                    </p>
+                                    {mi.description && (
+                                      <p className="text-[10px] text-slate-500">{mi.description}</p>
+                                    )}
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    <span className="font-mono font-semibold text-emerald-700">
+                                      {[
+                                        mi.priceEmr !== undefined ? `${mi.priceEmr.toLocaleString()} EMR` : '',
+                                        mi.priceIon !== undefined ? `${mi.priceIon.toLocaleString()} ION` : '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · ') || 'Ask'}
+                                    </span>
+                                    {!mi.available && (
+                                      <p className="text-[9px] font-semibold text-rose-600">Sold Out</p>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1 text-xs font-mono tabular-nums">
                       {(selected.item.districtName ||
                         selected.item.sectionName ||
@@ -5622,7 +6085,7 @@ export function WorldMapView({
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
-                          <span>{!canEdit ? 'Edit Store Info & Location' : 'Edit'}</span>
+                          <span>{!canEdit ? 'Manage Listing' : 'Edit / Manage Listing'}</span>
                         </button>
                         {canEdit && (
                           <button

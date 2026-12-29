@@ -111,7 +111,7 @@ service cloud.firestore {
           'name', 'openAccess', 'emrPerIon', 'seeded', 'ownerId', 'tierConfigs', 'discountConfig',
           'adminPasscodeHash', 'worldSeed', 'worldVersion', 'worldEdition', 'disableSeedViewForEveryone',
           'nonRenderCutoffChunks', 'nonRenderChunkKeys', 'renderOriginChunkX', 'renderOriginChunkZ',
-          'cardTiers', 'rewardTiers', 'cardRewardRules', 'cardTierRewards',
+          'cardTiers', 'rewardTiers', 'cardRewardRules', 'cardTierRewards', 'rewardCatalog',
           'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -134,6 +134,7 @@ service cloud.firestore {
         && (!('rewardTiers' in data) || data.rewardTiers == null || (data.rewardTiers is list && data.rewardTiers.size() <= 30))
         && (!('cardRewardRules' in data) || data.cardRewardRules == null || (data.cardRewardRules is list && data.cardRewardRules.size() <= 60))
         && (!('cardTierRewards' in data) || data.cardTierRewards == null || (data.cardTierRewards is list && data.cardTierRewards.size() <= 60))
+        && (!('rewardCatalog' in data) || data.rewardCatalog == null || (data.rewardCatalog is list && data.rewardCatalog.size() <= 60))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -264,7 +265,7 @@ service cloud.firestore {
       return data.keys().hasAll(['docId', 'kind', 'name', 'minX', 'maxX', 'minY', 'maxY', 'minZ', 'maxZ', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'docId', 'kind', 'name', 'areaCode', 'districtName', 'sectionName', 'roadName',
-          'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId', 'staffDocId', 'branchCode',
+          'streetAddress', 'storeCategory', 'chainGroup', 'menuItems', 'managerCitizenDocIds', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId', 'staffDocId', 'branchCode',
           'status', 'ownerCitizenDocId', 'claimPriceIon', 'priceMode', 'pricePerBlockIon',
           'housingPrefix', 'plotCode', 'isPrivateHouse', 'isClaimed',
           'roadAccessType', 'decoratedByComplex', 'publicAccessRequired',
@@ -302,6 +303,9 @@ service cloud.firestore {
         && (!('isSingleBlock' in data) || data.isSingleBlock is bool)
         && (!('apartmentBlocks' in data) || (data.apartmentBlocks is list && data.apartmentBlocks.size() <= 30))
         && (!('ownershipType' in data) || data.ownershipType in ['private_person', 'private_business', 'government', 'apartment_residents'])
+        && (!('chainGroup' in data) || data.chainGroup == null || (data.chainGroup is string && data.chainGroup.size() <= 80))
+        && (!('menuItems' in data) || data.menuItems == null || (data.menuItems is list && data.menuItems.size() <= 80))
+        && (!('managerCitizenDocIds' in data) || data.managerCitizenDocIds == null || (data.managerCitizenDocIds is list && data.managerCitizenDocIds.size() <= 30))
         && (!('points' in data) || (data.points is list && data.points.size() <= 60))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 320))
         && (!('madeByMark' in data) || (data.madeByMark is string && data.madeByMark.size() <= 80))
@@ -594,6 +598,7 @@ service cloud.firestore {
         && (!('rewardTierName' in data) || data.rewardTierName == null || (data.rewardTierName is string && data.rewardTierName.size() <= 48))
         && (!('rewardTierRank' in data) || data.rewardTierRank == null || (data.rewardTierRank is number && data.rewardTierRank >= 0))
         && (!('rewardBoostPct' in data) || data.rewardBoostPct == null || (data.rewardBoostPct is number && data.rewardBoostPct >= 0 && data.rewardBoostPct <= 25))
+        && (!('pointsPerEmr' in data) || data.pointsPerEmr == null || (data.pointsPerEmr is number && data.pointsPerEmr >= 0 && data.pointsPerEmr <= 25))
         && (!('claimedTierRewardIds' in data) || data.claimedTierRewardIds == null || (data.claimedTierRewardIds is list && data.claimedTierRewardIds.size() <= 40))
         && isValidOptionalString(data, 'status', 40)
         && isValidOptionalString(data, 'madeByMark', 80)
@@ -609,7 +614,7 @@ service cloud.firestore {
           'transactionLimitEmr', 'quickPayEnabled', 'quickPayLimitEmr', 'upiPayLimitEmr',
           'creditLimitEmr', 'creditUsedEmr', 'interestRatePct', 'creditInterestAccruedEmr',
           'lastInterestAppliedAt', 'upiCreditEnabled', 'cardTierId', 'cardTierName',
-          'cardTierRank', 'rewardTierId', 'rewardTierName', 'rewardTierRank', 'rewardBoostPct', 'claimedTierRewardIds', 'status',
+          'cardTierRank', 'rewardTierId', 'rewardTierName', 'rewardTierRank', 'rewardBoostPct', 'pointsPerEmr', 'claimedTierRewardIds', 'status',
           'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
         ])
         && isValidCardFields(data);
@@ -754,6 +759,8 @@ service cloud.firestore {
       return isValidOptionalString(data, 'citizenDocId', 40)
         && isValidOptionalString(data, 'businessName', 100)
         && isValidOptionalString(data, 'businessCategory', 40)
+        && isValidOptionalString(data, 'chainGroup', 80)
+        && isValidBoundedList(data, 'managerCitizenDocIds', 30)
         && isValidOptionalString(data, 'areaCode', 40)
         && isValidOptionalString(data, 'branchCode', 32)
         && isValidOptionalString(data, 'branchName', 120)
@@ -777,6 +784,7 @@ service cloud.firestore {
     function isValidMerchantRecord(data) {
       return data.keys().hasOnly([
           'kind', 'docId', 'citizenDocId', 'businessName', 'businessCategory',
+          'chainGroup', 'managerCitizenDocIds',
           'areaCode', 'branchCode', 'branchName', 'bankAccountId', 'bankDocId',
           'businessUpiId', 'taxRatePct', 'totalSalesEmr', 'totalTaxAccruedEmr',
           'totalTaxPaidEmr', 'cardTaxCollectedEmr', 'cardTaxPaidEmr',
@@ -953,7 +961,7 @@ service cloud.firestore {
           'quickPayEnabled', 'quickPayLimitEmr', 'upiPayLimitEmr',
           'creditLimitEmr', 'creditUsedEmr', 'interestRatePct',
           'creditInterestAccruedEmr', 'lastInterestAppliedAt', 'upiCreditEnabled',
-          'cardTierId', 'cardTierName', 'cardTierRank', 'rewardTierId', 'rewardTierName', 'rewardTierRank', 'rewardBoostPct', 'claimedTierRewardIds',
+          'cardTierId', 'cardTierName', 'cardTierRank', 'rewardTierId', 'rewardTierName', 'rewardTierRank', 'rewardBoostPct', 'pointsPerEmr', 'claimedTierRewardIds',
           'status', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'
         ])
         && (!diffKeys.hasAny(['citizenDocId']) || isValidOptionalString(data, 'citizenDocId', 40))
@@ -979,6 +987,7 @@ service cloud.firestore {
         && (!diffKeys.hasAny(['rewardTierName']) || !('rewardTierName' in data) || data.rewardTierName == null || (data.rewardTierName is string && data.rewardTierName.size() <= 48))
         && (!diffKeys.hasAny(['rewardTierRank']) || !('rewardTierRank' in data) || data.rewardTierRank == null || (data.rewardTierRank is number && data.rewardTierRank >= 0))
         && (!diffKeys.hasAny(['rewardBoostPct']) || !('rewardBoostPct' in data) || data.rewardBoostPct == null || (data.rewardBoostPct is number && data.rewardBoostPct >= 0 && data.rewardBoostPct <= 25))
+        && (!diffKeys.hasAny(['pointsPerEmr']) || !('pointsPerEmr' in data) || data.pointsPerEmr == null || (data.pointsPerEmr is number && data.pointsPerEmr >= 0 && data.pointsPerEmr <= 25))
         && (!diffKeys.hasAny(['claimedTierRewardIds']) || !('claimedTierRewardIds' in data) || data.claimedTierRewardIds == null || (data.claimedTierRewardIds is list && data.claimedTierRewardIds.size() <= 40))
         && (!diffKeys.hasAny(['status']) || isValidOptionalString(data, 'status', 40))
         && (!diffKeys.hasAny(['approvedByMark']) || isValidOptionalString(data, 'approvedByMark', 80))
@@ -1056,7 +1065,7 @@ service cloud.firestore {
           (data.kind == 'merchant'
             && isValidMerchantFields(data)
             && diffKeys.hasOnly([
-              'citizenDocId', 'businessName', 'businessCategory', 'areaCode',
+              'citizenDocId', 'businessName', 'businessCategory', 'chainGroup', 'managerCitizenDocIds', 'areaCode',
               'branchCode', 'branchName', 'bankAccountId', 'bankDocId',
               'businessUpiId', 'taxRatePct', 'totalSalesEmr', 'totalTaxAccruedEmr',
               'totalTaxPaidEmr', 'cardTaxCollectedEmr', 'cardTaxPaidEmr',
@@ -1129,7 +1138,7 @@ service cloud.firestore {
             'name', 'emrPerIon', 'seeded', 'tierConfigs', 'discountConfig',
             'worldSeed', 'worldVersion', 'worldEdition', 'disableSeedViewForEveryone',
             'nonRenderCutoffChunks', 'nonRenderChunkKeys', 'renderOriginChunkX', 'renderOriginChunkZ',
-            'cardTiers', 'rewardTiers', 'cardRewardRules', 'cardTierRewards',
+            'cardTiers', 'rewardTiers', 'cardRewardRules', 'cardTierRewards', 'rewardCatalog',
             'updatedAt'
           ]))
         );
@@ -1413,7 +1422,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'kind', 'name', 'areaCode', 'districtName', 'sectionName', 'roadName',
-            'streetAddress', 'storeCategory', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId', 'staffDocId', 'branchCode',
+            'streetAddress', 'storeCategory', 'chainGroup', 'menuItems', 'managerCitizenDocIds', 'buildingOrComplex', 'floorOrUnit', 'pinCode', 'merchantDocId', 'staffDocId', 'branchCode',
             'status', 'ownerCitizenDocId', 'claimPriceIon', 'priceMode', 'pricePerBlockIon',
             'housingPrefix', 'plotCode', 'isPrivateHouse', 'isClaimed',
             'roadAccessType', 'decoratedByComplex', 'publicAccessRequired',

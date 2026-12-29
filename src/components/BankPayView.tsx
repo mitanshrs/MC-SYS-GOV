@@ -54,6 +54,7 @@ import { PinPromptModal } from './PinPromptModal';
 import { QuickPayCustomerPanel } from './QuickPayCustomerPanel';
 import { DynamicUpiQrCard, formatPaymentNumberDisplay } from './DynamicUpiQrCard';
 import { FlexiblePaymentSelector, PriorityTierPicker } from './FlexiblePaymentSelector';
+import { TransactionRefundControl } from './TransactionRefundControl';
 
 type PayMode = 'send' | 'paynum' | 'quickpay' | 'bills' | 'self' | 'exchange';
 
@@ -1090,6 +1091,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             upsertDoc,
             bankAccount: alertSourceBank,
             amountEmr: amt,
+            card: isRupay ? sourceCheck.card : undefined,
+            registry,
           });
           await maybeEmitBigPaymentAlert(
             alertSourceBank,
@@ -1297,6 +1300,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             upsertDoc,
             bankAccount: payNumPointsBank,
             amountEmr: amt,
+            card: sourceCheck.kind === 'rupay' ? sourceCheck.card : undefined,
+            registry,
           });
         }
 
@@ -3607,6 +3612,22 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                               Fraud reportable in Accounts ledger (≥10% limit)
                             </p>
                           ) : null}
+                          {(() => {
+                            const srcBank = myBanks.find((b) => b.docId === tx.accountDocId);
+                            if (!srcBank) return null;
+                            return (
+                              <TransactionRefundControl
+                                tx={tx}
+                                sourceBank={srcBank}
+                                bankAccounts={bankAccounts}
+                                bankCards={bankCards}
+                                merchants={merchants}
+                                upsertDoc={upsertDoc}
+                                notify={notify}
+                                actorMark={`CZ-${citizen.docId}`}
+                              />
+                            );
+                          })()}
                         </div>
                       </div>
 

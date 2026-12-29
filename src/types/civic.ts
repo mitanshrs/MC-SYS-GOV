@@ -92,6 +92,7 @@ export interface CardTierDef {
   unlockRequirement?: string; // e.g. "Min 5,000 EMR balance & branch approval"
   maxSupply?: number; // Optional cap for Unique / Limited cards
   defaultRewardTierId?: string; // Linked Reward Tier unlocked by this card tier
+  pointsPerEmr?: number; // Default points earned per 1 EMR spent on cards of this tier (default 1)
   networks: ('Visa' | 'Mastercard')[];
 }
 
@@ -117,8 +118,9 @@ export interface CardRewardRule {
   endsAt?: string; // Optional ISO end/expiry date for limited-time offers
   rewardMode?: 'cashback' | 'claimable_bonus'; // 'cashback' = auto on spend, 'claimable_bonus' = one-time or recurring card perk/EMR claim
   perkLabel?: string; // Optional perk label for claimable bonuses
-  merchantDocIds?: string[]; // Multiple specific stores (OR matched with merchantCategories)
+  merchantDocIds?: string[]; // Multiple specific stores (OR matched with merchantCategories & chainGroups)
   merchantCategories?: string[]; // e.g. ['Food & Tavern', 'Retail'] (OR matched with merchantDocIds)
+  chainGroups?: string[]; // Store chains / groups (e.g. ['Starbara', 'Civic Bank']) across multiple locations
   minSpendEmr?: number;
   firstPaymentOnly?: boolean; // Triggers only once (e.g. first 100+ EMR payment for 5% cashback)
   firstPaymentScope?: 'first_ever_tx' | 'first_qualifying_tx'; // Default 'first_qualifying_tx'
@@ -152,6 +154,21 @@ export interface CardTierFixedReward {
   endsAt?: string;
 }
 
+export type RewardRedemptionKind = 'mat_ion' | 'emr_credit' | 'credit_bill' | 'perk_voucher';
+
+export interface RewardRedemptionItem {
+  id: string;
+  title: string;
+  description?: string;
+  kind: RewardRedemptionKind;
+  pointsCost: number;
+  valueIon?: number; // Used when kind === 'mat_ion'
+  valueEmr?: number; // Used when kind === 'emr_credit' | 'credit_bill'
+  perkLabel?: string; // Used when kind === 'perk_voucher'
+  chainGroup?: string; // Optional store chain/group where voucher applies
+  enabled: boolean;
+}
+
 export interface RegistryMeta {
   id: string;
   name: string;
@@ -174,6 +191,7 @@ export interface RegistryMeta {
   rewardTiers?: RewardTierDef[];
   cardRewardRules?: CardRewardRule[];
   cardTierRewards?: CardTierFixedReward[];
+  rewardCatalog?: RewardRedemptionItem[];
 }
 
 export type TerritoryKind = 'nation' | 'state' | 'city' | 'special';
@@ -402,6 +420,16 @@ export interface MapPoint3D {
   z: number;
 }
 
+export interface StoreMenuItem {
+  id: string;
+  name: string;
+  description?: string;
+  category?: string;
+  priceEmr?: number;
+  priceIon?: number;
+  available: boolean;
+}
+
 export interface MapFeature {
   id: string;
   docId: string; // MAP-XXXX
@@ -413,6 +441,9 @@ export interface MapFeature {
   roadName?: string;
   streetAddress?: string;
   storeCategory?: string;
+  chainGroup?: string; // Store/location chain or group (e.g. 'Civic Bank', 'Starbara')
+  menuItems?: StoreMenuItem[]; // Menu / items available list for stores & locations
+  managerCitizenDocIds?: string[]; // Citizen Doc IDs permitted to manage this listing (no location edits)
   buildingOrComplex?: string;
   floorOrUnit?: string;
   pinCode?: string; // Auto chunk-derived Postal PIN Code (e.g. '500500')
@@ -768,6 +799,8 @@ export interface BankTransaction {
   cardTaxEmr?: number;
   cardTaxPaidBy?: 'Free' | 'Customer' | 'Merchant';
   refunded?: boolean;
+  refundOfTxId?: string;
+  pointsEarned?: number;
   disputeStatus?: 'None' | 'Pending' | 'Refunded' | 'Declined';
   gambledStatus?: 'None' | 'Won' | 'Lost';
   gambleOddsPct?: number;
@@ -845,10 +878,13 @@ export interface FinanceRecord {
   rewardTierName?: string;
   rewardTierRank?: number;
   rewardBoostPct?: number; // Extra cashback boost % (0-25) from card reward settings upgrade
+  pointsPerEmr?: number; // Optional per-card override for points earned per 1 EMR spent (0-25)
   claimedTierRewardIds?: string[];
   // Merchant fields (kind === 'merchant')
   businessName?: string;
   businessCategory?: string;
+  chainGroup?: string; // Store chain / group name (e.g. 'Starbara')
+  managerCitizenDocIds?: string[]; // Citizens allowed to manage this business's map listings
   businessUpiId?: string;
   taxRatePct?: number;
   totalSalesEmr?: number;

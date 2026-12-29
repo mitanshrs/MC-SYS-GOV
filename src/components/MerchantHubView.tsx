@@ -41,6 +41,7 @@ import { FindBar } from './FindBar';
 import { CitizenCodeInput } from './CitizenCodeInput';
 import { DynamicUpiQrCard, formatPaymentNumberDisplay } from './DynamicUpiQrCard';
 import { queueCardCashbackIfEligible } from '../lib/cardRewards';
+import { TransactionRefundControl } from './TransactionRefundControl';
 
 const BUSINESS_CATEGORIES = [
   'Retail',
@@ -443,7 +444,8 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
         tx.type === 'UPIPayment' ||
         tx.type === 'QuickPay' ||
         tx.type === 'PaymentRequest' ||
-        tx.type === 'TaxPayment'
+        tx.type === 'TaxPayment' ||
+        tx.type === 'Refund'
     );
     return list;
   }, [merchantPrimaryBank]);
@@ -1076,6 +1078,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
           merchantDocId: activeMerchant.docId,
           merchantName: activeMerchant.businessName,
           merchantCategory: activeMerchant.businessCategory,
+          merchantChainGroup: activeMerchant.chainGroup,
           registry,
           earnedAtIso: timestamp,
         });
@@ -1379,6 +1382,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
           merchantDocId: activeMerchant.docId,
           merchantName: activeMerchant.businessName,
           merchantCategory: activeMerchant.businessCategory,
+          merchantChainGroup: activeMerchant.chainGroup,
           registry,
           earnedAtIso: timestamp,
         });
@@ -3105,25 +3109,51 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                       return (
                         <div
                           key={tx.id}
-                          className="py-2.5 flex items-start justify-between gap-3"
+                          className="py-2.5 space-y-1.5"
                         >
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-slate-900 truncate">
-                              {tx.counterparty || tx.type}
-                            </p>
-                            <p className="text-[11px] text-slate-500 truncate">{tx.note}</p>
-                            <p className="text-[11px] font-mono text-slate-400">
-                              {tx.txId || tx.type}
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="text-xs font-semibold text-slate-900 truncate">
+                                  {tx.counterparty || tx.type}
+                                </p>
+                                {(tx.refunded || tx.disputeStatus === 'Refunded') && (
+                                  <span className="text-[10px] font-mono font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1">
+                                    REFUNDED
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500 truncate">{tx.note}</p>
+                              <p className="text-[11px] font-mono text-slate-400">
+                                {tx.txId || tx.type}
+                              </p>
+                            </div>
+                            <p
+                              className={`text-xs font-bold font-mono tabular-nums shrink-0 ${
+                                amt >= 0 ? 'text-emerald-700' : 'text-slate-900'
+                              }`}
+                            >
+                              {amt >= 0 ? '+' : ''}
+                              {amt.toLocaleString()} EMR
                             </p>
                           </div>
-                          <p
-                            className={`text-xs font-bold font-mono tabular-nums shrink-0 ${
-                              amt >= 0 ? 'text-emerald-700' : 'text-slate-900'
-                            }`}
-                          >
-                            {amt >= 0 ? '+' : ''}
-                            {amt.toLocaleString()} EMR
-                          </p>
+                          {merchantPrimaryBank && (
+                            <TransactionRefundControl
+                              tx={tx}
+                              sourceBank={merchantPrimaryBank}
+                              bankAccounts={bankAccounts}
+                              bankCards={bankCards}
+                              merchants={merchants}
+                              upsertDoc={upsertDoc}
+                              notify={notify}
+                              actorMark={
+                                operatorSession?.officialMark ||
+                                (activeMerchant ? `MR-${activeMerchant.docId}` : 'MERCHANT')
+                              }
+                              allowBusinessQuickPayRefund={true}
+                              label="Refund Customer"
+                            />
+                          )}
                         </div>
                       );
                     })}

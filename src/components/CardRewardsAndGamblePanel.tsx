@@ -29,6 +29,8 @@ import {
   CardTierFixedReward,
   FinanceRecord,
   RewardRecurrenceCadence,
+  RewardRedemptionItem,
+  RewardRedemptionKind,
   RewardTierDef,
   TierRarity,
 } from '../types/civic';
@@ -46,6 +48,7 @@ import {
   formatGambleCooldown,
   getCardTierIssuedCount,
   getEffectiveCardTiers,
+  getEffectiveRewardCatalog,
   getEffectiveRewardRules,
   getEffectiveRewardTiers,
   getEffectiveTierRewards,
@@ -62,7 +65,9 @@ import {
   payoutSingleCashbackRecord,
   processDueCardCashbacks,
   recordMastercardGambleOutcome,
+  redeemRewardPointsForItem,
   redeemRewardPointsToMatVault,
+  resolveCardPointsRate,
   resolveCardRewardTier,
   resolveCardTier,
   rollMastercardGamble,
@@ -146,6 +151,7 @@ export function CardRewardsAndGamblePanel({
   const {
     registry,
     merchants,
+    mapFeatures,
     bankAccounts,
     bankCards,
     cardCashbacks,
@@ -162,6 +168,16 @@ export function CardRewardsAndGamblePanel({
   const [pointsToRedeemInput, setPointsToRedeemInput] = useState<string>('100');
   const [grantPointsInput, setGrantPointsInput] = useState<string>('11700');
   const [grantPointsNote, setGrantPointsNote] = useState<string>('');
+  const [catalogTargetCardId, setCatalogTargetCardId] = useState<string>('');
+  const [lastVoucherCode, setLastVoucherCode] = useState<{ title: string; code: string } | null>(null);
+  // Redemption Catalog Editor state (manage tab)
+  const [newCatTitle, setNewCatTitle] = useState('');
+  const [newCatDesc, setNewCatDesc] = useState('');
+  const [newCatKind, setNewCatKind] = useState<RewardRedemptionKind>('emr_credit');
+  const [newCatCost, setNewCatCost] = useState('500');
+  const [newCatEmr, setNewCatEmr] = useState('400');
+  const [newCatIon, setNewCatIon] = useState('1');
+  const [newCatVoucher, setNewCatVoucher] = useState('');
 
   // Live clock tick for gamble cooldown countdown
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -189,6 +205,21 @@ export function CardRewardsAndGamblePanel({
   const rewardTiers = useMemo(() => getEffectiveRewardTiers(registry), [registry]);
   const rewardRules = useMemo(() => getEffectiveRewardRules(registry), [registry]);
   const tierRewards = useMemo(() => getEffectiveTierRewards(registry), [registry]);
+  const rewardCatalog = useMemo(() => getEffectiveRewardCatalog(registry), [registry]);
+  const knownChainGroups = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of merchants) {
+      if (m.chainGroup?.trim()) set.add(m.chainGroup.trim());
+    }
+    for (const mf of mapFeatures) {
+      if (mf.chainGroup?.trim()) set.add(mf.chainGroup.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [merchants, mapFeatures]);
+  const activeCreditCards = useMemo(
+    () => activeBankCards.filter((c) => c.cardType === 'Credit'),
+    [activeBankCards]
+  );
 
   const vmCards = useMemo(
     () => activeBankCards.filter((c) => isVisaOrMastercard(c)),
@@ -237,6 +268,93 @@ export function CardRewardsAndGamblePanel({
       setPointsToRedeemInput('100');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to redeem reward points.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRedeemCatalogItem = async (item: RewardRedemptionItem) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const targetCard =
+        item.kind === 'credit_bill'
+          ? activeCreditCards.find((c) => c.id === catalogTargetCardId) || activeCreditCards[0] || null
+          : null;
+      const res = await redeemRewardPointsForItem({
+        upsertDoc,
+        bankAccount: activeBank,
+        item,
+        targetCard,
+        actorMark,
+      });
+      if (res.voucherCode) {
+        setLastVoucherCode({ title: item.title, code: res.voucherCode });
+      }
+      notify(
+        `Redeemed ${res.pointsRedeemed.toLocaleString()} pts for "${item.title}": ${res.summary} (Ref ${res.receiptTxId})`,
+        'success'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not redeem reward item.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddCatalogItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManageRewards || !newCatTitle.trim()) return;
+    setBusy(true);
+    try {
+      const cost = Math.max(1, Math.round(Number(newCatCost) || 100));
+      const newItem: RewardRedemptionItem = {
+        id: `cat_${Date.now().toString(36)}`,
+        title: newCatTitle.trim().slice(0, 80),
+        ...(newCatDesc.trim() ? { description: newCatDesc.trim().slice(0, 160) } : {}),
+        kind: newCatKind,
+        pointsCost: cost,
+        ...(newCatKind === 'emr_credit' || newCatKind === 'credit_bill'
+          ? { valueEmr: Math.max(1, Math.round(Number(newCatEmr) || 100)) }
+          : {}),
+        ...(newCatKind === 'mat_ion'
+          ? { valueIon: Math.max(0.1, Number(newCatIon) || 1) }
+          : {}),
+        ...(newCatKind === 'perk_voucher' && newCatVoucher.trim()
+          ? { perkLabel: newCatVoucher.trim().slice(0, 80) }
+          : {}),
+        enabled: true,
+      };
+      await updateRegistrySettings({ rewardCatalog: [newItem, ...rewardCatalog] });
+      setNewCatTitle('');
+      setNewCatDesc('');
+      setNewCatVoucher('');
+      notify(`Added "${newItem.title}" to redemption catalog`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not add catalog item.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleCatalogItem = async (id: string) => {
+    if (!canManageRewards) return;
+    setBusy(true);
+    try {
+      const next = rewardCatalog.map((it) => (it.id === id ? { ...it, enabled: !it.enabled } : it));
+      await updateRegistrySettings({ rewardCatalog: next });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteCatalogItem = async (id: string) => {
+    if (!canManageRewards) return;
+    setBusy(true);
+    try {
+      const next = rewardCatalog.filter((it) => it.id !== id);
+      await updateRegistrySettings({ rewardCatalog: next });
+      notify('Removed catalog item', 'info');
     } finally {
       setBusy(false);
     }
@@ -373,6 +491,7 @@ export function CardRewardsAndGamblePanel({
   const [editCTierColor, setEditCTierColor] =
     useState<NonNullable<CardTierDef['colorHint']>>('slate');
   const [editCTierDesc, setEditCTierDesc] = useState('');
+  const [editCTierPointsRate, setEditCTierPointsRate] = useState<string>('1');
   const [editCTierNets, setEditCTierNets] = useState<('Visa' | 'Mastercard')[]>([
     'Visa',
     'Mastercard',
@@ -405,6 +524,8 @@ export function CardRewardsAndGamblePanel({
   const [newRulePerkLabel, setNewRulePerkLabel] = useState<string>('');
   const [newRuleMerchantDocIds, setNewRuleMerchantDocIds] = useState<string[]>([]);
   const [newRuleMerchantCategories, setNewRuleMerchantCategories] = useState<string[]>([]);
+  const [newRuleChainGroups, setNewRuleChainGroups] = useState<string[]>([]);
+  const [newRuleChainInput, setNewRuleChainInput] = useState<string>('');
   const [newRuleMinSpend, setNewRuleMinSpend] = useState<number>(100);
   const [newRuleFirstPaymentOnly, setNewRuleFirstPaymentOnly] = useState<boolean>(false);
   const [newRuleFirstPaymentScope, setNewRuleFirstPaymentScope] = useState<
@@ -425,6 +546,7 @@ export function CardRewardsAndGamblePanel({
   const [upgradeTargetCTierId, setUpgradeTargetCTierId] = useState<string>('');
   const [upgradeTargetRTierId, setUpgradeTargetRTierId] = useState<string>('');
   const [upgradeBoostPct, setUpgradeBoostPct] = useState<number>(0);
+  const [upgradePointsRate, setUpgradePointsRate] = useState<string>('');
 
   const toggleNet = (
     list: ('Visa' | 'Mastercard')[],
@@ -564,6 +686,7 @@ export function CardRewardsAndGamblePanel({
     setEditCTierDefaultRTierId(t.defaultRewardTierId || '');
     setEditCTierColor(t.colorHint || 'slate');
     setEditCTierDesc(t.description || '');
+    setEditCTierPointsRate(String(t.pointsPerEmr ?? 1));
     setEditCTierNets(t.networks.length > 0 ? [...t.networks] : ['Visa', 'Mastercard']);
   };
 
@@ -572,12 +695,14 @@ export function CardRewardsAndGamblePanel({
     if (!canManageRewards || !editingCTierId || !editCTierName.trim()) return;
     setBusy(true);
     try {
+      const parsedPtsRate = Math.max(0, Math.min(25, Number(editCTierPointsRate) || 0));
       const updated: CardTierDef = {
         id: editingCTierId,
         name: editCTierName.trim().slice(0, 40),
         rank: Math.max(1, Math.round(Number(editCTierRank) || 1)),
         rarity: editCTierRarity,
         colorHint: editCTierColor,
+        pointsPerEmr: parsedPtsRate,
         ...(editCTierDesc.trim() ? { description: editCTierDesc.trim().slice(0, 120) } : {}),
         ...(editCTierUnlockReq.trim()
           ? { unlockRequirement: editCTierUnlockReq.trim().slice(0, 120) }
@@ -768,6 +893,9 @@ export function CardRewardsAndGamblePanel({
         ...(newRuleMode === 'cashback' && newRuleMerchantCategories.length > 0
           ? { merchantCategories: newRuleMerchantCategories }
           : {}),
+        ...(newRuleMode === 'cashback' && newRuleChainGroups.length > 0
+          ? { chainGroups: newRuleChainGroups }
+          : {}),
         ...(newRuleMode === 'cashback' && Number(newRuleMinSpend) > 0
           ? { minSpendEmr: Number(newRuleMinSpend) }
           : {}),
@@ -798,6 +926,8 @@ export function CardRewardsAndGamblePanel({
       setNewRulePerkLabel('');
       setNewRuleMerchantDocIds([]);
       setNewRuleMerchantCategories([]);
+      setNewRuleChainGroups([]);
+      setNewRuleChainInput('');
       setNewRuleRecurrenceLabel('');
       setNewRuleRecurrenceLimit(1);
       setNewRuleFirstPaymentOnly(false);
@@ -894,6 +1024,7 @@ export function CardRewardsAndGamblePanel({
     setUpgradeTargetCTierId(curCT.id);
     setUpgradeTargetRTierId(nextHigher?.id || '');
     setUpgradeBoostPct(Math.max(0, Math.min(25, Number(card.rewardBoostPct ?? 0))));
+    setUpgradePointsRate(card.pointsPerEmr !== undefined ? String(card.pointsPerEmr) : '');
   };
 
   const handleConfirmUpgradeRewards = async (card: FinanceRecord) => {
@@ -948,6 +1079,21 @@ export function CardRewardsAndGamblePanel({
         feeEmr,
         actorMark,
       });
+      if (isTellerEdit) {
+        const defaultRate = resolveCardTier(card, registry).pointsPerEmr ?? 1;
+        const cleanPts =
+          upgradePointsRate.trim() !== ''
+            ? Math.max(0, Math.min(25, Number(upgradePointsRate) || 0))
+            : defaultRate;
+        if (cleanPts !== card.pointsPerEmr) {
+          await upsertDoc(
+            'finance',
+            card.id,
+            { pointsPerEmr: cleanPts },
+            false
+          );
+        }
+      }
       setUpgradingCardId(null);
       notify(
         `Updated ${card.cardNetwork} •••• ${card.cardLast4}${
@@ -1364,6 +1510,7 @@ export function CardRewardsAndGamblePanel({
                       : null;
                     const hasStores = Boolean(rule.merchantDocIds && rule.merchantDocIds.length > 0);
                     const hasCats = Boolean(rule.merchantCategories && rule.merchantCategories.length > 0);
+                    const hasChains = Boolean(rule.chainGroups && rule.chainGroups.length > 0);
                     return (
                       <div
                         key={rule.id}
@@ -1434,10 +1581,11 @@ export function CardRewardsAndGamblePanel({
                           {rule.minSpendEmr ? (
                             <span>· Min {rule.minSpendEmr.toLocaleString()} EMR</span>
                           ) : null}
-                          {hasStores || hasCats ? (
+                          {hasStores || hasCats || hasChains ? (
                             <span className="inline-flex flex-wrap items-center gap-1 text-amber-800">
                               <Store className="w-3 h-3 shrink-0" />
                               {[
+                                ...(rule.chainGroups || []).map((cg) => `Chain: ${cg}`),
                                 ...(rule.merchantDocIds || []).map((d) => merchantNameByDoc.get(d) || d),
                                 ...(rule.merchantCategories || []).map((c) => c),
                               ].join(' OR ')}
@@ -1683,6 +1831,91 @@ export function CardRewardsAndGamblePanel({
             </div>
           </form>
 
+          {/* Points Redemption Catalog (EMR Cash, Credit Card Bill Credit, MAT ION, Perk Vouchers) */}
+          <div className="border border-slate-200 rounded-lg p-4 space-y-3 bg-white">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-semibold text-slate-900">
+                  Redeem Points for Rewards &amp; Perks
+                </h4>
+                <p className="text-[11px] text-slate-600">
+                  Use your points for bank cash, credit card bill credits, MAT Vault ION, or store/fee vouchers.
+                </p>
+              </div>
+              {activeCreditCards.length > 0 && (
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <span className="text-slate-500">Bill Credit Card:</span>
+                  <select
+                    value={catalogTargetCardId || activeCreditCards[0]?.id || ''}
+                    onChange={(e) => setCatalogTargetCardId(e.target.value)}
+                    className="px-2 py-1 text-[11px] font-mono bg-slate-50 border border-slate-300 rounded"
+                  >
+                    {activeCreditCards.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.cardNetwork} •••• {c.cardLast4} (Due {(c.creditUsedEmr ?? 0).toLocaleString()} EMR)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            {lastVoucherCode && (
+              <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <span className="font-semibold text-emerald-900">Voucher Ready ({lastVoucherCode.title}): </span>
+                  <span className="font-mono font-bold text-emerald-800">{lastVoucherCode.code}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLastVoucherCode(null)}
+                  className="text-[10px] font-semibold text-emerald-700 hover:underline cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {rewardCatalog
+                .filter((it) => it.enabled)
+                .map((item) => {
+                  const canAfford = bankPointsBalance >= item.pointsCost;
+                  const missingCredit = item.kind === 'credit_bill' && activeCreditCards.length === 0;
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 flex flex-col justify-between gap-2.5"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-xs font-semibold text-slate-900">{item.title}</p>
+                          <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded bg-violet-100 text-violet-900 shrink-0">
+                            {item.pointsCost.toLocaleString()} pts
+                          </span>
+                        </div>
+                        {item.description && (
+                          <p className="text-[11px] text-slate-600">{item.description}</p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy || !canAfford || missingCredit}
+                        onClick={() => void handleRedeemCatalogItem(item)}
+                        className="w-full px-3 py-1.5 text-[11px] font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40 cursor-pointer transition"
+                      >
+                        {missingCredit
+                          ? 'No Credit Card Linked'
+                          : !canAfford
+                          ? `Need ${(item.pointsCost - bankPointsBalance).toLocaleString()} more pts`
+                          : 'Redeem Now'}
+                      </button>
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+
           {/* Gov / Bank Teller Manual Grant Tool */}
           {(canManageRewards || isGovTeller) && (
             <form
@@ -1825,7 +2058,7 @@ export function CardRewardsAndGamblePanel({
 
                       <div className="flex items-center justify-between gap-2 pt-0.5">
                         <span className="text-[10px] text-slate-500">
-                          Reward Tier R{rTier.rank}
+                          Reward Tier R{rTier.rank} · <strong className="text-violet-700 font-mono">{resolveCardPointsRate(card, registry)} pts/EMR</strong>
                           {cardBoost > 0 ? ` · +${cardBoost}% extra cashback` : ''}
                         </span>
                         {canManageRewards || isGovTeller ? (
@@ -1926,6 +2159,23 @@ export function CardRewardsAndGamblePanel({
                               </div>
                             )}
                           </div>
+                          {(canManageRewards || isGovTeller) && (
+                            <div>
+                              <label className="block text-[10px] text-slate-500 mb-0.5">
+                                Custom Points Rate (pts per 1 EMR, blank = tier default {resolveCardTier(card, registry).pointsPerEmr ?? 1})
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                max={25}
+                                step="0.25"
+                                value={upgradePointsRate}
+                                onChange={(e) => setUpgradePointsRate(e.target.value)}
+                                placeholder={`Tier default (${resolveCardTier(card, registry).pointsPerEmr ?? 1})`}
+                                className="w-full px-2 py-1 text-xs font-mono bg-slate-50 border border-slate-300 rounded"
+                              />
+                            </div>
+                          )}
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[10px] font-mono text-slate-600">
                               {estFee > 0 ? `Fee: ${estFee.toLocaleString()} EMR` : 'Free update'}
@@ -3246,6 +3496,69 @@ export function CardRewardsAndGamblePanel({
                       )}
                     </div>
                   </div>
+                  <div className="space-y-1.5 pt-1">
+                    <p className="text-[10px] font-semibold text-slate-600 uppercase">
+                      Store Chains / Groups (e.g. Starbara, Civic Bank · {newRuleChainGroups.length === 0 ? 'None' : newRuleChainGroups.length})
+                    </p>
+                    <div className="flex flex-wrap gap-1">
+                      {knownChainGroups.map((cg) => {
+                        const active = newRuleChainGroups.includes(cg);
+                        return (
+                          <button
+                            key={cg}
+                            type="button"
+                            onClick={() =>
+                              toggleStringItem(newRuleChainGroups, cg, setNewRuleChainGroups)
+                            }
+                            className={`px-2 py-0.5 text-[10px] rounded border cursor-pointer ${
+                              active
+                                ? 'bg-indigo-700 text-white border-indigo-700 font-semibold'
+                                : 'bg-white text-indigo-800 border-indigo-200 hover:bg-indigo-50'
+                            }`}
+                          >
+                            {cg}
+                          </button>
+                        );
+                      })}
+                      {newRuleChainGroups
+                        .filter((cg) => !knownChainGroups.includes(cg))
+                        .map((cg) => (
+                          <button
+                            key={cg}
+                            type="button"
+                            onClick={() =>
+                              toggleStringItem(newRuleChainGroups, cg, setNewRuleChainGroups)
+                            }
+                            className="px-2 py-0.5 text-[10px] rounded border bg-indigo-700 text-white border-indigo-700 font-semibold cursor-pointer"
+                          >
+                            {cg} ×
+                          </button>
+                        ))}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={newRuleChainInput}
+                        onChange={(e) => setNewRuleChainInput(e.target.value)}
+                        placeholder="Add chain name (e.g. Starbara)"
+                        className="px-2 py-1 text-[10px] bg-white border border-slate-300 rounded w-48"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const clean = newRuleChainInput.trim();
+                          if (!clean) return;
+                          if (!newRuleChainGroups.includes(clean)) {
+                            setNewRuleChainGroups((prev) => [...prev, clean]);
+                          }
+                          setNewRuleChainInput('');
+                        }}
+                        className="px-2 py-1 text-[10px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200 rounded hover:bg-indigo-100 cursor-pointer"
+                      >
+                        + Add Chain
+                      </button>
+                    </div>
+                  </div>
                 </>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -3446,6 +3759,20 @@ export function CardRewardsAndGamblePanel({
                         placeholder="Description (optional)"
                         className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded"
                       />
+                      <div className="flex items-center gap-2">
+                        <label className="text-[10px] text-slate-600 whitespace-nowrap">
+                          Points earned per 1 EMR:
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={25}
+                          step="0.25"
+                          value={editCTierPointsRate}
+                          onChange={(e) => setEditCTierPointsRate(e.target.value)}
+                          className="w-24 px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                        />
+                      </div>
                       <div className="flex justify-end gap-1.5">
                         <button
                           type="button"
@@ -3475,7 +3802,7 @@ export function CardRewardsAndGamblePanel({
                         {t.name} <span className="text-[10px] font-mono text-slate-500">(R{t.rank})</span>
                       </p>
                       <p className="text-[10px] text-slate-500">
-                        {rm.label} · {t.networks.join('/')}
+                        {rm.label} · {t.networks.join('/')} · {t.pointsPerEmr ?? 1} pts/EMR
                         {t.maxSupply ? ` · ${issued}/${t.maxSupply}` : ''}
                       </p>
                     </div>
@@ -3799,6 +4126,118 @@ export function CardRewardsAndGamblePanel({
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+
+          {/* Points Redemption Catalog Manager */}
+          <div className="border border-slate-200 rounded-lg p-4 space-y-3 bg-white">
+            <h4 className="text-xs font-semibold text-slate-900">
+              Points Redemption Catalog ({rewardCatalog.length})
+            </h4>
+            <form onSubmit={(e) => void handleAddCatalogItem(e)} className="grid grid-cols-1 sm:grid-cols-6 gap-2 text-xs">
+              <input
+                type="text"
+                required
+                value={newCatTitle}
+                onChange={(e) => setNewCatTitle(e.target.value)}
+                placeholder="Reward title (e.g. Free Starbara Coffee)"
+                className="sm:col-span-2 px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded"
+              />
+              <select
+                value={newCatKind}
+                onChange={(e) => setNewCatKind(e.target.value as RewardRedemptionKind)}
+                className="px-2 py-1.5 bg-slate-50 border border-slate-300 rounded"
+              >
+                <option value="emr_credit">EMR Cash Credit</option>
+                <option value="credit_bill">Credit Card Bill Credit</option>
+                <option value="mat_ion">MAT Vault ION</option>
+                <option value="perk_voucher">Perk / Store Voucher</option>
+              </select>
+              <input
+                type="number"
+                min={1}
+                value={newCatCost}
+                onChange={(e) => setNewCatCost(e.target.value)}
+                placeholder="Points cost"
+                className="px-2 py-1.5 font-mono bg-slate-50 border border-slate-300 rounded"
+              />
+              {newCatKind === 'mat_ion' ? (
+                <input
+                  type="number"
+                  min={0.1}
+                  step="0.1"
+                  value={newCatIon}
+                  onChange={(e) => setNewCatIon(e.target.value)}
+                  placeholder="ION value"
+                  className="px-2 py-1.5 font-mono bg-slate-50 border border-slate-300 rounded"
+                />
+              ) : newCatKind === 'perk_voucher' ? (
+                <input
+                  type="text"
+                  value={newCatVoucher}
+                  onChange={(e) => setNewCatVoucher(e.target.value)}
+                  placeholder="Voucher label"
+                  className="px-2 py-1.5 bg-slate-50 border border-slate-300 rounded"
+                />
+              ) : (
+                <input
+                  type="number"
+                  min={1}
+                  value={newCatEmr}
+                  onChange={(e) => setNewCatEmr(e.target.value)}
+                  placeholder="EMR value"
+                  className="px-2 py-1.5 font-mono bg-slate-50 border border-slate-300 rounded"
+                />
+              )}
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-violet-700 hover:bg-violet-800 rounded cursor-pointer"
+              >
+                + Add Item
+              </button>
+              <input
+                type="text"
+                value={newCatDesc}
+                onChange={(e) => setNewCatDesc(e.target.value)}
+                placeholder="Optional short description..."
+                className="sm:col-span-6 px-2.5 py-1 text-[11px] bg-slate-50 border border-slate-300 rounded"
+              />
+            </form>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+              {rewardCatalog.map((it) => (
+                <div
+                  key={it.id}
+                  className="flex items-center justify-between gap-2 border border-slate-200 rounded-md px-2.5 py-1.5 bg-slate-50/50"
+                >
+                  <div className="min-w-0">
+                    <p className={`font-semibold truncate ${it.enabled ? 'text-slate-900' : 'text-slate-400 line-through'}`}>
+                      {it.title}
+                    </p>
+                    <p className="text-[10px] font-mono text-slate-500">
+                      {it.pointsCost.toLocaleString()} pts · {it.kind}
+                      {it.valueEmr ? ` · ${it.valueEmr} EMR` : ''}
+                      {it.valueIon ? ` · ${it.valueIon} ION` : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleCatalogItem(it.id)}
+                      className="px-1.5 py-0.5 text-[10px] border border-slate-300 rounded bg-white hover:bg-slate-100 cursor-pointer"
+                    >
+                      {it.enabled ? 'Pause' : 'Enable'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteCatalogItem(it.id)}
+                      className="text-rose-600 hover:text-rose-800 p-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         </div>

@@ -107,6 +107,7 @@ import {
   resolveCardRewardTier,
   resolveCardTier,
 } from '../lib/cardRewards';
+import { TransactionRefundControl } from './TransactionRefundControl';
 
 const ACCOUNT_TYPES: BankAccountType[] = ['Savings', 'Current', 'Business'];
 const CARD_NETWORKS: CardNetwork[] = ['RuPay', 'Visa', 'Mastercard'];
@@ -2434,6 +2435,8 @@ export function CivicBankView({
           upsertDoc,
           bankAccount: activeBank,
           amountEmr: cardSpendAmt,
+          card,
+          registry,
         });
         if (pts > 0) cbNote = ` · +${pts.toLocaleString()} pts`;
       }
@@ -3010,6 +3013,8 @@ export function CivicBankView({
         upsertDoc,
         bankAccount: pointsBank,
         amountEmr: upiAmountEmr,
+        card: usingRuPayCredit ? ruPayCard : undefined,
+        registry,
       });
       const ptsNote = ptsEarned > 0 ? ` · +${ptsEarned.toLocaleString()} pts` : '';
 
@@ -6474,6 +6479,22 @@ export function CivicBankView({
                               )}
                             </div>
                           </div>
+
+                          {!readOnly && activeBank && (
+                            <TransactionRefundControl
+                              tx={tx}
+                              sourceBank={activeBank}
+                              bankAccounts={bankAccounts}
+                              bankCards={bankCards}
+                              merchants={merchants}
+                              upsertDoc={upsertDoc}
+                              notify={notify}
+                              actorMark={
+                                operatorSession?.officialMark ||
+                                (targetCitizenDocId ? `CZ-${targetCitizenDocId}` : 'SELF')
+                              }
+                            />
+                          )}
 
                           {/* Inline Fraud Dispute / Refund Form */}
                           {isDisputingThis && (

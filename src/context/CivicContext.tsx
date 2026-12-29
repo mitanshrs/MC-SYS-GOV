@@ -45,6 +45,7 @@ import {
   Plot,
   RailLine,
   RegistryMeta,
+  RewardRedemptionItem,
   RewardTierDef,
   StaffRecord,
   Station,
@@ -452,6 +453,7 @@ export interface CivicContextValue {
         | 'rewardTiers'
         | 'cardRewardRules'
         | 'cardTierRewards'
+        | 'rewardCatalog'
       >
     >
   ) => Promise<void>;
@@ -889,6 +891,9 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
               cardTierRewards: Array.isArray(d.cardTierRewards)
                 ? (d.cardTierRewards as CardTierFixedReward[])
                 : undefined,
+              rewardCatalog: Array.isArray(d.rewardCatalog)
+                ? (d.rewardCatalog as RewardRedemptionItem[])
+                : undefined,
             });
           }
         },
@@ -1297,6 +1302,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           | 'rewardTiers'
           | 'cardRewardRules'
           | 'cardTierRewards'
+          | 'rewardCatalog'
         >
       >
     ) => {

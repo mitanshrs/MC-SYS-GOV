@@ -270,6 +270,7 @@ export function PlotMapperView({
   const [newOwnershipType, setNewOwnershipType] = useState<OwnershipKind>('private_person');
   const [newOwnerBusinessDocId, setNewOwnerBusinessDocId] = useState('');
   const [newOwnerGroupLabel, setNewOwnerGroupLabel] = useState('');
+  const [sellerOverrideBankId, setSellerOverrideBankId] = useState('');
   const [newCitizenDocId, setNewCitizenDocId] = useState(scopedCitizenDocId || '');
   const [newAgentAuthorized, setNewAgentAuthorized] = useState(true);
   const [newAreaCode, setNewAreaCode] = useState(areas[0]?.fullCode || 'MC-02');
@@ -759,6 +760,112 @@ export function PlotMapperView({
       ? Math.max(10, Math.round(Number(plotCustomPriorityIon) || 0))
       : PRIORITY_PRESETS.find((p) => p.tier === plotPriorityTier)?.feeIon ?? 0;
 
+  const sellerPayoutInfo = useMemo(() => {
+    const isGovOwned =
+      claimSource === 'map' &&
+      selectedMapFeature &&
+      selectedMapFeature.ownershipType === 'government';
+    if (isGovOwned) {
+      return { bank: null, label: 'Federal Government (0% escrow)', reason: 'government' as const };
+    }
+    const findDefaultBankForCitizen = (czDocId?: string) => {
+      if (!czDocId) return null;
+      const owned = bankAccounts.filter(
+        (b) =>
+          b.citizenDocId === czDocId &&
+          b.status !== 'Cancelled' &&
+          b.status !== 'Revoked' &&
+          b.status !== 'Suspended'
+      );
+      return (
+        owned.find((b) => b.isDefaultUsernameReceive) ||
+        owned.find((b) => b.accountType === 'Business') ||
+        owned.find((b) => b.accountType === 'Current') ||
+        owned[0] ||
+        null
+      );
+    };
+
+    if (sellerOverrideBankId) {
+      const overrideBank = bankAccounts.find(
+        (b) =>
+          b.id === sellerOverrideBankId &&
+          b.status !== 'Cancelled' &&
+          b.status !== 'Revoked' &&
+          b.status !== 'Suspended'
+      );
+      if (overrideBank) {
+        const ownerCz = citizens.find((c) => c.docId === overrideBank.citizenDocId);
+        return {
+          bank: overrideBank,
+          label: `${overrideBank.accountLabel || overrideBank.docId}${ownerCz ? ` (${ownerCz.username})` : ''}`,
+          reason: 'override' as const,
+        };
+      }
+    }
+
+    if (claimSource === 'map' && selectedMapFeature) {
+      const bizDocId = selectedMapFeature.ownerBusinessDocId || selectedMapFeature.merchantDocId;
+      if (bizDocId) {
+        const merch = merchants.find((m) => m.docId === bizDocId);
+        if (merch) {
+          const mBank =
+            (merch.bankAccountId
+              ? bankAccounts.find(
+                  (b) =>
+                    b.id === merch.bankAccountId &&
+                    b.status !== 'Cancelled' &&
+                    b.status !== 'Revoked' &&
+                    b.status !== 'Suspended'
+                )
+              : null) ||
+            (merch.bankDocId
+              ? bankAccounts.find(
+                  (b) =>
+                    b.docId === merch.bankDocId &&
+                    b.status !== 'Cancelled' &&
+                    b.status !== 'Revoked' &&
+                    b.status !== 'Suspended'
+                )
+              : null) ||
+            findDefaultBankForCitizen(merch.citizenDocId);
+          if (mBank) {
+            return {
+              bank: mBank,
+              label: `${merch.businessName || merch.docId} → ${mBank.docId}`,
+              reason: 'business' as const,
+            };
+          }
+        }
+      }
+      if (
+        selectedMapFeature.ownerCitizenDocId &&
+        selectedMapFeature.ownerCitizenDocId !== (scopedCitizenDocId || newCitizenDocId)
+      ) {
+        const cBank = findDefaultBankForCitizen(selectedMapFeature.ownerCitizenDocId);
+        if (cBank) {
+          const ownerCz = citizens.find((c) => c.docId === selectedMapFeature.ownerCitizenDocId);
+          return {
+            bank: cBank,
+            label: `${ownerCz?.username || selectedMapFeature.ownerCitizenDocId} → ${cBank.docId}`,
+            reason: 'owner' as const,
+          };
+        }
+      }
+    }
+
+    return { bank: null, label: 'Federal Government (default)', reason: 'none' as const };
+  }, [
+    claimSource,
+    selectedMapFeature,
+    sellerOverrideBankId,
+    bankAccounts,
+    merchants,
+    citizens,
+    scopedCitizenDocId,
+    newCitizenDocId,
+  ]);
+
   const startClaimStackedAbove = (basePlot: Plot) => {
     const highestTopY = stackedPeers.length > 0
       ? Math.max(...stackedPeers.map((p) => p.maxY))
@@ -966,6 +1073,75 @@ export function PlotMapperView({
           merchantName: operatorSession?.officialMark,
         });
         debitTxId = res.txId;
+
+        // 0% fee real estate escrow payout: transfer 100% of sale price to builder/owner/seller
+        if (
+          totalIon > 0 &&
+          sellerPayoutInfo.bank &&
+          sellerPayoutInfo.bank.id !== planResult.payerBank?.id
+        ) {
+          const sellerBank = sellerPayoutInfo.bank;
+          const paidInMat = planResult.paymentChoice === 'MATVault';
+          const payoutEmr = ionToEmr(totalIon, emrPerIon);
+          const buyerName = cz?.username || targetCzId;
+          const payoutNow = new Date().toISOString();
+          const payoutTx = {
+            id: `tx_${Date.now()}_esc`,
+            txId: debitTxId,
+            timestamp: payoutNow,
+            type: 'Transfer' as const,
+            amountEmr: paidInMat ? undefined : payoutEmr,
+            amountIon: totalIon,
+            counterparty: `Gov Escrow · ${buyerName} (${docId})`,
+            branchCode: sellerBank.branchCode,
+            branchName: sellerBank.branchName,
+            tellerMark: operatorSession?.officialMark || 'GOV-ESCROW',
+            note: `Real estate sale payout for "${newName.trim()}" (${docId}) — 0% fee charged (Government facilitated transfer)`,
+          };
+          const nextSellerTxs = [payoutTx, ...(sellerBank.transactions || [])].slice(0, 100);
+          await upsertDoc(
+            'finance',
+            sellerBank.id,
+            paidInMat
+              ? {
+                  matVaultIon: roundIonPrice((sellerBank.matVaultIon ?? 0) + totalIon),
+                  lastMovementAt: payoutNow,
+                  transactions: nextSellerTxs,
+                }
+              : {
+                  emeraldBalance: Math.round((sellerBank.emeraldBalance ?? 0) + payoutEmr),
+                  lastMovementAt: payoutNow,
+                  transactions: nextSellerTxs,
+                },
+            false
+          );
+          try {
+            const alrDocId = generateDocId('ALR', sellerBank.branchCode || 'BNK');
+            await upsertDoc(
+              'finance',
+              `alr_${alrDocId.toLowerCase()}`,
+              {
+                kind: 'bank_alert',
+                docId: alrDocId.slice(0, 40),
+                citizenDocId: (sellerBank.citizenDocId || '').slice(0, 40),
+                bankAccountId: sellerBank.id.slice(0, 128),
+                bankDocId: sellerBank.docId.slice(0, 40),
+                branchCode: (sellerBank.branchCode || 'BR-MAIN').slice(0, 32),
+                alertType: 'BigPayment',
+                severity: 'info',
+                title: `Property Sale Payout (${totalIon.toLocaleString()} ION · 0% Fee)`.slice(0, 120),
+                message: `Government escrow credited 100% of "${newName.trim()}" (${docId}) sale (${paidInMat ? `${totalIon.toLocaleString()} ION MAT` : `${payoutEmr.toLocaleString()} EMR`}) from ${buyerName}. Receipt ${debitTxId}.`.slice(0, 320),
+                amountEmr: paidInMat ? 0 : payoutEmr,
+                read: false,
+                status: 'Active',
+                madeByMark: (operatorSession?.officialMark || 'GOV-ESCROW').slice(0, 80),
+              },
+              true
+            );
+          } catch {
+            // Non-fatal alert error
+          }
+        }
       }
 
       const madeByMark = operatorSession?.officialMark || `SELF-${targetCzId}`;
@@ -1292,6 +1468,7 @@ export function PlotMapperView({
       setMapFeatureSearch('');
       setNewOwnerBusinessDocId('');
       setNewOwnerGroupLabel('');
+      setSellerOverrideBankId('');
       notify(
         isInstant
           ? `Plot ${docId} registered (${blocks.length} blocks · Y[${y1}..${y2}]) — Instant Approval`
@@ -2283,6 +2460,55 @@ export function PlotMapperView({
                   onChangeTier={setPlotPriorityTier}
                   onChangeCustomIon={setPlotCustomPriorityIon}
                 />
+              )}
+            </div>
+          )}
+
+          {estPlotTotalIon > 0 && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-emerald-900">
+                  Real Estate Escrow Settlement · 0% Fee Charged
+                </div>
+                <span className="font-mono text-[11px] font-semibold text-emerald-800 bg-white border border-emerald-200 px-2 py-0.5 rounded">
+                  Payout: {sellerPayoutInfo.label}
+                </span>
+              </div>
+              <p className="text-[11px] text-emerald-800">
+                {sellerPayoutInfo.bank
+                  ? `Government facilitates the sale and transfers 100% of ${estPlotTotalIon.toLocaleString()} ION (${ionToEmr(estPlotTotalIon, emrPerIon).toLocaleString()} EMR) straight to the builder/owner/seller with 0% fee.`
+                  : sellerPayoutInfo.reason === 'government'
+                  ? 'This listing is government-owned, so 100% of proceeds remain with the Federal Government.'
+                  : 'No private seller bank account is linked to this listing; proceeds go to the Federal Government unless a seller/builder payout account is selected.'}
+              </p>
+              {operatorSession && sellerPayoutInfo.reason !== 'government' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="text-[11px] font-medium text-emerald-900">
+                    Seller / Builder Payout Account (optional override):
+                  </label>
+                  <select
+                    value={sellerOverrideBankId}
+                    onChange={(e) => setSellerOverrideBankId(e.target.value)}
+                    className="flex-1 min-w-[200px] px-2 py-1 text-[11px] bg-white border border-emerald-300 rounded-md text-slate-900"
+                  >
+                    <option value="">Auto-detect from listing owner/business</option>
+                    {bankAccounts
+                      .filter(
+                        (b) =>
+                          b.status !== 'Cancelled' &&
+                          b.status !== 'Revoked' &&
+                          b.status !== 'Suspended'
+                      )
+                      .map((b) => {
+                        const czOwner = citizens.find((c) => c.docId === b.citizenDocId);
+                        return (
+                          <option key={b.id} value={b.id}>
+                            {b.docId} · {b.accountLabel || b.accountType || 'Account'} ({czOwner?.username || b.citizenDocId})
+                          </option>
+                        );
+                      })}
+                  </select>
+                </div>
               )}
             </div>
           )}
