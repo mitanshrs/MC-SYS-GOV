@@ -33,6 +33,7 @@ import {
   CitizenDefaultPayMethod,
 } from '../lib/flexiblePayment';
 import { Citizen, FinanceRecord } from '../types/civic';
+import { OtpAndPushSettingsCards } from './OtpAndPushSettingsCards';
 
 interface BankSecurityPinsPanelProps {
   citizen: Citizen;
@@ -397,6 +398,9 @@ export function BankSecurityPinsPanel({
           </p>
         </div>
       )}
+
+      {/* One-Time Rotating PIN (30s) & Push Notification Alerts */}
+      <OtpAndPushSettingsCards citizen={citizen} />
 
       {/* Default Bank, Pay Method & Quick Pay Card Preferences */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">

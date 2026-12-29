@@ -23,6 +23,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { PortalEntry } from './components/PortalEntry';
 import { CitizenPortal } from './components/CitizenPortal';
 import { GovToolsPortal } from './components/GovToolsPortal';
+import { PushNotificationManager } from './components/PushNotificationManager';
 import { CivicBankApp } from './components/CivicBankApp';
 import { OfflineIndicator } from './components/InstallAppsHub';
 
@@ -395,6 +396,8 @@ function RegistryShell() {
   return (
     <>
       <OfflineIndicator />
+
+      {cloudReady && <PushNotificationManager />}
 
       {renderWorkspace()}
 

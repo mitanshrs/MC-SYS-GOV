@@ -29,6 +29,8 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { isBankBranchRank, useCivic } from '../context/CivicContext';
+import { isCitizenOtpMode } from '../lib/otpPin';
+import { emitCivicAlert } from '../lib/pushAlerts';
 import {
   CurrencyExchangeDir,
   CurrencyExchangeMode,
@@ -387,7 +389,7 @@ export function CivicBankView({
     subtitle: string;
     pinLabel: string;
     pinLengthHint: string;
-    expectedHash: string;
+    expectedHash?: string;
     onConfirm: () => Promise<void>;
   } | null>(null);
 
@@ -1083,7 +1085,11 @@ export function CivicBankView({
       });
     };
 
-    if (scopedCitizenDocId && activeBank.upiPinSet && activeBank.upiPinHash) {
+    if (
+      scopedCitizenDocId &&
+      ((activeBank.upiPinSet && activeBank.upiPinHash) ||
+        isCitizenOtpMode(holderCitizen))
+    ) {
       setPinPrompt({
         title: 'Authorize Business Account Transfer',
         subtitle: `Transfer ownership of ${activeBank.accountLabel || activeBank.docId} to ${newOwner.username} (${newOwner.docId}).`,
@@ -1212,8 +1218,8 @@ export function CivicBankView({
           branchCode: branchCode.slice(0, 32),
           alertType: 'WithdrawalCode',
           severity: 'warning',
-          title: `Bank App Verification Code Sent (${activeBank.docId})`.slice(0, 120),
-          message: `Teller ${mark} at ${branchCode} requested a withdrawal of ${amountEmrPreview.toLocaleString()} EMR. Open Requests & Alerts to read your 6-digit verification code.`.slice(0, 320),
+          title: `Withdrawal Code · ${activeBank.docId}`.slice(0, 120),
+          message: `Use code ${code} to authorize withdrawal of ${amountEmrPreview.toLocaleString()} EMR from ${activeBank.docId} at ${branchCode} (teller ${mark}).`.slice(0, 320),
           amountEmr: amountEmrPreview,
           read: false,
           status: 'Active',
@@ -1548,12 +1554,33 @@ export function CivicBankView({
         );
       }
 
-      await maybeEmitBigPaymentAlert(
-        activeBank,
-        emrAmount,
-        `Big ${dir === 'deposit' ? 'Deposit' : 'Withdrawal'} (${emrAmount.toLocaleString()} EMR)`,
-        `${txId}: ${dir === 'deposit' ? 'Deposited' : 'Withdrew'} ${emrAmount.toLocaleString()} EMR on ${activeBank.docId} at ${branchCode}${authLabel}.`
-      );
+      await emitCivicAlert(upsertDoc, {
+        citizenDocId: activeBank.citizenDocId || '',
+        bankAccountId: activeBank.id,
+        bankDocId: activeBank.docId,
+        branchCode,
+        alertType: dir === 'deposit' ? 'Deposit' : 'Withdrawal',
+        severity:
+          dir === 'withdraw' &&
+          emrAmount >= (activeBank.bigPaymentAlertEmr ?? 500)
+            ? 'high'
+            : dir === 'withdraw'
+              ? 'warning'
+              : 'info',
+        title:
+          dir === 'deposit'
+            ? `${emrAmount.toLocaleString()} EMR Deposited (${activeBank.docId})`
+            : `${emrAmount.toLocaleString()} EMR Withdrawn (${activeBank.docId})`,
+        message:
+          dir === 'deposit'
+            ? `${emrAmount.toLocaleString()} EMR deposited to ${activeBank.docId} at ${branchCode} (${txId}).`
+            : `${emrAmount.toLocaleString()} EMR withdrawn from ${activeBank.docId}${authLabel || ' with teller verification'} at ${branchCode} (${txId}).`,
+        amountEmr: emrAmount,
+        madeByMark: tellerMark,
+        dispatchLocal: Boolean(
+          scopedCitizenDocId && scopedCitizenDocId === activeBank.citizenDocId
+        ),
+      });
 
       setLastReceipt({
         txId,
@@ -1759,12 +1786,21 @@ export function CivicBankView({
       );
 
       const bigEqEmr = creditedEmr + ionToEmr(creditedMatIon, emrPerIon);
-      await maybeEmitBigPaymentAlert(
-        activeBank,
-        bigEqEmr,
-        `Big Chest Deposit (${txId})`,
-        `${txId}: Staged ${evaluated.summary} (${packLabel}) on ${activeBank.docId} at ${branchCode}.`
-      );
+      await emitCivicAlert(upsertDoc, {
+        citizenDocId: activeBank.citizenDocId || '',
+        bankAccountId: activeBank.id,
+        bankDocId: activeBank.docId,
+        branchCode,
+        alertType: 'Deposit',
+        severity: bigEqEmr >= (activeBank.bigPaymentAlertEmr ?? 500) ? 'warning' : 'info',
+        title: `Chest Deposit Staged (${txId})`,
+        message: `${txId}: Staged ${evaluated.summary} (${packLabel}) on ${activeBank.docId} at ${branchCode} for Deposit Checker verification.`,
+        amountEmr: bigEqEmr,
+        madeByMark: tellerMark,
+        dispatchLocal: Boolean(
+          scopedCitizenDocId && scopedCitizenDocId === activeBank.citizenDocId
+        ),
+      });
 
       setTellerCounts({ ...EMPTY_PHYSICAL_COUNTS });
       setLastReceipt({
@@ -2534,7 +2570,7 @@ export function CivicBankView({
       notify(`Exceeds available credit (${avail.toLocaleString()} EMR) on ${card.cardNetwork} Credit •••• ${card.cardLast4}.`, 'error');
       return;
     }
-    if (card.cardPinSet && card.cardPinHash) {
+    if ((card.cardPinSet && card.cardPinHash) || isCitizenOtpMode(holderCitizen)) {
       setPinPrompt({
         title: `Authorize ${card.cardNetwork} Credit Spend`,
         subtitle: `Charge ${cardSpendAmt.toLocaleString()} EMR to •••• ${card.cardLast4} (Pay Later)`,
@@ -3217,7 +3253,7 @@ export function CivicBankView({
         );
         return;
       }
-      if (activeBank.upiPinSet && activeBank.upiPinHash) {
+      if ((activeBank.upiPinSet && activeBank.upiPinHash) || isCitizenOtpMode(holderCitizen)) {
         setPinPrompt({
           title: 'Authorize MAT Bank-to-Bank UPI',
           subtitle: `Send ${formatMat(safeIon)} (≈ ${equivEmr.toLocaleString()} EMR) to ${recipientSummaryName} (${resolvedUpiRecipient.matchedHandle})`,
@@ -3263,14 +3299,14 @@ export function CivicBankView({
           : activeBank.upiPinSet && activeBank.upiPinHash
           ? activeBank.upiPinHash
           : '';
-      if (requiredHash) {
+      if (requiredHash || isCitizenOtpMode(holderCitizen)) {
         const isCardPin = Boolean(ruPayCard.cardPinSet && ruPayCard.cardPinHash);
         setPinPrompt({
           title: 'Authorize RuPay Credit UPI',
           subtitle: `Pay ${upiAmountEmr.toLocaleString()} EMR to ${recipientSummaryName} via RuPay •••• ${ruPayCard.cardLast4}`,
           pinLabel: isCardPin ? 'RuPay Card PIN' : 'UPI PIN',
           pinLengthHint: isCardPin ? '4 digits' : '4–6 digits',
-          expectedHash: requiredHash,
+          expectedHash: requiredHash || undefined,
           onConfirm: executeUpiPayment,
         });
         return;
@@ -3288,7 +3324,7 @@ export function CivicBankView({
         notify('Insufficient Emerald balance in the selected source account.', 'error');
         return;
       }
-      if (activeBank.upiPinSet && activeBank.upiPinHash) {
+      if ((activeBank.upiPinSet && activeBank.upiPinHash) || isCitizenOtpMode(holderCitizen)) {
         setPinPrompt({
           title: 'Authorize Instant UPI Payment',
           subtitle: `Send ${upiAmountEmr.toLocaleString()} EMR to ${recipientSummaryName} (${resolvedUpiRecipient.matchedHandle})`,
@@ -6894,6 +6930,7 @@ export function CivicBankView({
         allowDeviceAuth={Boolean(holderCitizen?.deviceAuthEnabled)}
         onVerifyPin={async (entered) => {
           if (!pinPrompt) return { ok: false, error: 'Verification cancelled.' };
+          if (!pinPrompt.expectedHash) return { ok: true };
           const ok = await verifySecret(entered, pinPrompt.expectedHash);
           return ok
             ? { ok: true }

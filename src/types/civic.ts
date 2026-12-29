@@ -244,6 +244,13 @@ export interface Citizen {
   passwordSet?: boolean;
   bankPinHash?: string; // Salted SHA-256 hash for unlocking Civic Bank App & bank security
   bankPinSet?: boolean;
+  pinMode?: 'fixed' | 'otp_30s'; // Default PIN verification mode: Fixed PIN or 30s rotating One-Time PIN
+  otpPinDigits?: 4 | 6; // Digit length for rotating One-Time PIN (default 6)
+  otpPinSeed?: string; // Random hex seed rotated after every completed transaction
+  otpPinLockedHash?: string; // Salted SHA-256 hash of the code locked for 2 mins during an active prompt
+  otpPinLockedWindow?: number; // 30s epoch window that produced the locked code
+  otpPinLockedUntil?: string; // ISO expiry timestamp (now + 2 min) while a transaction prompt is locked
+  otpPinLockedForAction?: string; // Label of the transaction currently locking the OTP code
   deviceAuthEnabled?: boolean; // Enables WebAuthn platform biometrics/passkey on trusted devices
   passkeys?: CitizenPasskey[]; // Registered WebAuthn Passkeys for 1-tap CZ login & device verification (max 10)
   agentAccessCode?: string; // Fixed code given to Agents to create/manage under this CZ (no delete/ownership change)
@@ -999,7 +1006,15 @@ export interface FinanceRecord {
     | 'PaymentRequest'
     | 'AgentAccess'
     | 'DepositMismatch'
-    | 'CardReward';
+    | 'CardReward'
+    | 'OtpPin'
+    | 'Withdrawal'
+    | 'Deposit'
+    | 'Transfer'
+    | 'Security'
+    | 'Bill'
+    | 'Transit'
+    | 'Account';
   severity?: 'info' | 'warning' | 'high';
   title?: string;
   message?: string;

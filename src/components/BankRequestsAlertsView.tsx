@@ -15,6 +15,13 @@ import {
 import { useCivic } from '../context/CivicContext';
 import { BankTransaction, FinanceRecord } from '../types/civic';
 import { formatMat, generateBankTxId, generateDocId } from '../lib/currency';
+import {
+  dispatchPushAlert,
+  extractVerificationCode,
+  getBrowserPushPermission,
+  isBrowserPushSupported,
+  requestBrowserPushPermission,
+} from '../lib/pushAlerts';
 import { FindBar } from './FindBar';
 
 type SubFilter = 'all' | 'codes' | 'transfers' | 'disputes' | 'audits' | 'alerts';
@@ -43,6 +50,9 @@ export function BankRequestsAlertsView({
   const [findQuery, setFindQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [auditDrafts, setAuditDrafts] = useState<Record<string, string>>({});
+  const [pushPerm, setPushPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    getBrowserPushPermission()
+  );
 
   const canApproveBranchTransfers = Boolean(
     isGovMode &&
@@ -822,6 +832,51 @@ export function BankRequestsAlertsView({
               : 'Read live 6-digit Bank App verification codes for high-value withdrawals, track branch change requests, and review big payment alerts.'}
           </p>
         </div>
+
+        {!isGovMode && (
+          <div className="flex flex-wrap items-center gap-2">
+            {pushPerm === 'granted' ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg">
+                <Bell className="w-3.5 h-3.5" />
+                Push Alerts Active
+              </span>
+            ) : (
+              isBrowserPushSupported() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void requestBrowserPushPermission().then((perm) => {
+                      setPushPerm(perm);
+                      if (perm === 'granted') {
+                        notify('Browser push notifications enabled!', 'success');
+                      }
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  Enable Browser Push
+                </button>
+              )
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                dispatchPushAlert({
+                  dedupeKey: `alerts-test-${Date.now()}`,
+                  category: 'otp_pin',
+                  severity: 'info',
+                  title: 'Test Push Alert',
+                  message: 'Push alerts are active for withdrawals, deposits, UPI, bills, and One-Time PIN codes.',
+                  skipPrefs: true,
+                });
+              }}
+              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
+              Test Alert
+            </button>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
           {(
@@ -1742,6 +1797,26 @@ export function BankRequestsAlertsView({
                           >
                             {alert.alertType === 'BigPayment'
                               ? 'BIG PAYMENT ALERT'
+                              : alert.alertType === 'OtpPin'
+                              ? 'ONE-TIME PIN'
+                              : alert.alertType === 'Withdrawal'
+                              ? 'WITHDRAWAL'
+                              : alert.alertType === 'Deposit'
+                              ? 'DEPOSIT'
+                              : alert.alertType === 'Transfer'
+                              ? 'TRANSFER / UPI'
+                              : alert.alertType === 'Security'
+                              ? 'SECURITY UPDATE'
+                              : alert.alertType === 'Bill'
+                              ? 'BILL / TAX'
+                              : alert.alertType === 'Transit'
+                              ? 'TRANSIT / CIVIC'
+                              : alert.alertType === 'Account'
+                              ? 'ACCOUNT UPDATE'
+                              : alert.alertType === 'AgentAccess'
+                              ? 'AGENT ACCESS CODE'
+                              : alert.alertType === 'CardReward'
+                              ? 'CARD REWARD'
                               : alert.alertType === 'WithdrawalCode'
                               ? 'APP CODE SENT'
                               : alert.alertType === 'BranchChange'
@@ -1768,6 +1843,29 @@ export function BankRequestsAlertsView({
                           {alert.title || 'Banking Notification'}
                         </p>
                         <p className="text-xs text-slate-700">{alert.message}</p>
+                        {(() => {
+                          const code = extractVerificationCode(alert.message || '');
+                          if (!code) return null;
+                          return (
+                            <div className="pt-1 flex items-center gap-2">
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-300 font-mono text-xs font-bold tracking-[0.2em] text-amber-950">
+                                <KeyRound className="w-3 h-3 text-amber-700" />
+                                {code}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(code);
+                                  notify(`Copied code ${code}`, 'success');
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-amber-900 bg-white border border-amber-300 rounded-lg hover:bg-amber-50 cursor-pointer"
+                              >
+                                <Copy className="w-3 h-3" />
+                                Copy Code
+                              </button>
+                            </div>
+                          );
+                        })()}
                         <p className="text-[11px] font-mono text-slate-500">
                           {alert.bankDocId ? `${alert.bankDocId}` : ''}
                           {cz ? ` · ${cz.username} (${cz.docId})` : alert.citizenDocId ? ` · ${alert.citizenDocId}` : ''}

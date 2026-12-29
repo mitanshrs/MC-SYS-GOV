@@ -37,6 +37,7 @@ import {
   roundIonTenths,
 } from '../lib/currency';
 import { verifySecret } from '../lib/security';
+import { isCitizenOtpMode } from '../lib/otpPin';
 import { getBankAccountLimits, getCardLimits } from '../lib/bankLimits';
 import {
   calculateMonthlyCreditCardInterest,
@@ -83,7 +84,7 @@ interface PendingPinRequest {
   title: string;
   subtitle: string;
   pinLabel: string;
-  expectedHash: string;
+  expectedHash?: string;
   onApproved: () => Promise<void>;
 }
 
@@ -754,7 +755,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
     pinLabel: string,
     action: () => Promise<void>
   ) => {
-    if (expectedHash) {
+    if (expectedHash || isCitizenOtpMode(citizen)) {
       setPinRequest({
         title,
         subtitle,

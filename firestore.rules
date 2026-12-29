@@ -182,7 +182,7 @@ service cloud.firestore {
 
     function isValidCitizen(data) {
       return data.keys().hasAll(['docId', 'username', 'setupCode', 'setupClaimed', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'defaultSendSourceKey', 'defaultPayNumSourceKey', 'defaultBillsBankAccountId', 'defaultBillsTaxCurrency', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'pinMode', 'otpPinDigits', 'otpPinSeed', 'otpPinLockedHash', 'otpPinLockedWindow', 'otpPinLockedUntil', 'otpPinLockedForAction', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'defaultSendSourceKey', 'defaultPayNumSourceKey', 'defaultBillsBankAccountId', 'defaultBillsTaxCurrency', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
         && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
         && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
         && data.setupCode is string && data.setupCode.size() >= 4 && data.setupCode.size() <= 32
@@ -191,6 +191,13 @@ service cloud.firestore {
         && isValidOptionalBool(data, 'passwordSet')
         && isValidOptionalString(data, 'bankPinHash', 160)
         && isValidOptionalBool(data, 'bankPinSet')
+        && isValidOptionalEnum(data, 'pinMode', ['fixed', 'otp_30s'])
+        && isValidOptionalEnum(data, 'otpPinDigits', [4, 6])
+        && isValidOptionalString(data, 'otpPinSeed', 64)
+        && isValidOptionalString(data, 'otpPinLockedHash', 160)
+        && isValidOptionalNonNegNumber(data, 'otpPinLockedWindow')
+        && isValidOptionalString(data, 'otpPinLockedUntil', 40)
+        && isValidOptionalString(data, 'otpPinLockedForAction', 120)
         && isValidOptionalBool(data, 'deviceAuthEnabled')
         && isValidBoundedList(data, 'passkeys', 10)
         && isValidOptionalString(data, 'agentAccessCode', 32)
@@ -1261,7 +1268,7 @@ service cloud.firestore {
           && incoming().docId == existing().docId
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'defaultSendSourceKey', 'defaultPayNumSourceKey', 'defaultBillsBankAccountId', 'defaultBillsTaxCurrency', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'pinMode', 'otpPinDigits', 'otpPinSeed', 'otpPinLockedHash', 'otpPinLockedWindow', 'otpPinLockedUntil', 'otpPinLockedForAction', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'defaultSendSourceKey', 'defaultPayNumSourceKey', 'defaultBillsBankAccountId', 'defaultBillsTaxCurrency', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
           && (isRegistryMember(registryId) || isAdmin());
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(citizenId) && (isRegistryMember(registryId) || isAdmin());
       }

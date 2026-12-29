@@ -20,13 +20,14 @@ import { Citizen, FinanceRecord } from '../types/civic';
 import { generateDocId, generateQuickPayCode } from '../lib/currency';
 import { getCardLimits, isQuickPayNetworkEligible } from '../lib/bankLimits';
 import { verifySecret } from '../lib/security';
+import { isCitizenOtpMode } from '../lib/otpPin';
 import { PinPromptModal } from './PinPromptModal';
 
 interface PendingPinRequest {
   title: string;
   subtitle: string;
   pinLabel: string;
-  expectedHash: string;
+  expectedHash?: string;
   onApproved: () => Promise<void>;
 }
 
@@ -244,7 +245,7 @@ export function QuickPayCustomerPanel({ citizen }: { citizen: Citizen }) {
     pinLabel: string,
     action: () => Promise<void>
   ) => {
-    if (expectedHash) {
+    if (expectedHash || isCitizenOtpMode(citizen)) {
       setPinRequest({ title, subtitle, pinLabel, expectedHash, onApproved: action });
     } else {
       void action();

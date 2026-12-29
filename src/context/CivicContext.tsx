@@ -2779,8 +2779,8 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
           citizenDocId: citizen.docId.slice(0, 40),
           alertType: 'AgentAccess',
           severity: 'warning',
-          title: `Agent Permanent Access App Code (${operatorSession.officialMark})`.slice(0, 120),
-          message: `Agent ${operatorSession.displayName} (${operatorSession.officialMark}) requested permanent access to manage documents under ${citizen.docId}. Check Requests & Alerts or Citizen Portal for your 6-digit App Code.`.slice(
+          title: `Agent Access Code · ${operatorSession.officialMark}`.slice(0, 120),
+          message: `Use code ${code} to authorize permanent agent access for ${operatorSession.displayName} (${operatorSession.officialMark}) on ${citizen.docId}.`.slice(
             0,
             320
           ),
