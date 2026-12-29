@@ -60,7 +60,11 @@ import { FlexiblePaymentSelector, PriorityTierPicker } from './FlexiblePaymentSe
 import { TransactionRefundControl } from './TransactionRefundControl';
 import { BillReceiptModal } from './BillReceiptModal';
 import { CollapsibleBillItemsEditor } from './BillItemsEditor';
-import { buildSyntheticBillFromTx, createTransactionBill } from '../lib/billReceipts';
+import {
+  buildSyntheticBillFromTx,
+  createTransactionBill,
+  isBuySellTransaction,
+} from '../lib/billReceipts';
 
 type PayMode = 'send' | 'paynum' | 'quickpay' | 'bills' | 'self' | 'exchange';
 
@@ -212,7 +216,6 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   const [pnCreateTargetUpi, setPnCreateTargetUpi] = useState('');
   const [pnCreateItems, setPnCreateItems] = useState<BillLineItem[]>([]);
   const [pnPayerItems, setPnPayerItems] = useState<BillLineItem[]>([]);
-  const [selfItems, setSelfItems] = useState<BillLineItem[]>([]);
 
   const handleSendItemsChange = (next: BillLineItem[]) => {
     setSendItems(next);
@@ -277,20 +280,6 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
   const [selfToId, setSelfToId] = useState<string>(myBanks[1]?.id || '');
   const [selfAmount, setSelfAmount] = useState('');
   const [selfCurrency, setSelfCurrency] = useState<'EMR' | 'MAT'>('EMR');
-
-  const handleSelfItemsChange = (next: BillLineItem[], currentCurrency: 'EMR' | 'MAT') => {
-    setSelfItems(next);
-    if (next.length > 0) {
-      const sumEmr = roundEmrPrice(next.reduce((s, it) => s + it.totalEmr, 0));
-      if (sumEmr > 0) {
-        if (currentCurrency === 'MAT') {
-          setSelfAmount(String(Math.max(0.1, roundIonTenths(convertPriceEmrToIon(sumEmr, emrPerIon)))));
-        } else {
-          setSelfAmount(String(sumEmr));
-        }
-      }
-    }
-  };
   const [selfNote, setSelfNote] = useState('');
 
   // Self Currency Exchange state (tiered fees + exact-target gross-up)
@@ -966,42 +955,30 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             memoClean ||
             `MAT UPI (${amt.toFixed(1)} ION) to ${receiverBusinessName ? `${receiverBusinessName} (${recipientInput})` : recipientInput}`;
 
-          const matBillItems: BillLineItem[] =
-            sendItems.length > 0
-              ? sendItems
-              : [
-                  {
-                    id: `li_mat_${Date.now()}`,
-                    name: txNote.slice(0, 80),
-                    qty: 1,
-                    unitPriceEmr: roundEmrPrice(eqEmr),
-                    unitPriceIon: amt,
-                    totalEmr: roundEmrPrice(eqEmr),
-                    totalIon: amt,
-                  },
-                ];
-          const matSubtotalEmr = roundEmrPrice(matBillItems.reduce((s, it) => s + it.totalEmr, 0));
-          const createdMatBill = await createTransactionBill({
-            upsertDoc,
-            txId,
-            paymentMode: 'UPI',
-            isCashRegistered: false,
-            buyerCitizenDocId: citizen.docId,
-            buyerUsername: citizen.username,
-            sellerMerchantDocId: receiverMerchant?.docId,
-            sellerName: receiverLabel,
-            sellerCitizenDocId: receiverBank.citizenDocId,
-            branchCode: sourceCheck.bank.branchCode,
-            items: matBillItems,
-            subtotalEmr: matSubtotalEmr > 0 ? matSubtotalEmr : eqEmr,
-            taxEmr: 0,
-            totalEmr: roundEmrPrice(eqEmr),
-            totalIon: amt,
-            status: 'Paid',
-            note: txNote,
-            madeByMark: `CZ:${citizen.username}`,
-            scopeCode: sourceCheck.bank.branchCode || 'MAT',
-          });
+          const shouldCreateMatBill = sendItems.length > 0;
+          const createdMatBill = shouldCreateMatBill
+            ? await createTransactionBill({
+                upsertDoc,
+                txId,
+                paymentMode: 'UPI',
+                isCashRegistered: false,
+                buyerCitizenDocId: citizen.docId,
+                buyerUsername: citizen.username,
+                sellerMerchantDocId: receiverMerchant?.docId,
+                sellerName: receiverLabel,
+                sellerCitizenDocId: receiverBank.citizenDocId,
+                branchCode: sourceCheck.bank.branchCode,
+                items: sendItems,
+                subtotalEmr: roundEmrPrice(sendItems.reduce((s, it) => s + it.totalEmr, 0)) || eqEmr,
+                taxEmr: 0,
+                totalEmr: roundEmrPrice(eqEmr),
+                totalIon: amt,
+                status: 'Paid',
+                note: txNote,
+                madeByMark: `CZ:${citizen.username}`,
+                scopeCode: sourceCheck.bank.branchCode || 'MAT',
+              })
+            : null;
 
           const outTx: BankTransaction = {
             id: `tx_${Date.now()}_matout`,
@@ -1018,8 +995,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             paymentMethod: 'UPI',
             cardTaxEmr: 0,
             cardTaxPaidBy: 'Free',
-            billDocId: createdMatBill.docId,
-            billItems: createdMatBill.items,
+            ...(createdMatBill
+              ? { billDocId: createdMatBill.docId, billItems: createdMatBill.items }
+              : {}),
             note: txNote,
           };
           const inTx: BankTransaction = {
@@ -1037,8 +1015,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             paymentMethod: 'UPI',
             cardTaxEmr: 0,
             cardTaxPaidBy: 'Free',
-            billDocId: createdMatBill.docId,
-            billItems: createdMatBill.items,
+            ...(createdMatBill
+              ? { billDocId: createdMatBill.docId, billItems: createdMatBill.items }
+              : {}),
             note: memoClean || `MAT UPI received from ${citizen.username} (${amt.toFixed(1)} ION)`,
           };
 
@@ -1081,7 +1060,10 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           setSendAmount('');
           setSendNote('');
           setSendItems([]);
-          notify(`Sent ${amt.toFixed(1)} ION to ${receiverLabel} (${createdMatBill.docId})`, 'success');
+          notify(
+            `Sent ${amt.toFixed(1)} ION to ${receiverLabel}${createdMatBill ? ` (${createdMatBill.docId})` : ''}`,
+            'success'
+          );
           return;
         }
 
@@ -1095,40 +1077,30 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           memoClean ||
           `Paid ${receiverBusinessName ? `${receiverBusinessName} (${recipientInput})` : recipientInput}`;
 
-        const sendBillItems: BillLineItem[] =
-          sendItems.length > 0
-            ? sendItems
-            : [
-                {
-                  id: `li_send_${Date.now()}`,
-                  name: txNote.slice(0, 80),
-                  qty: 1,
-                  unitPriceEmr: roundEmrPrice(amt),
-                  totalEmr: roundEmrPrice(amt),
-                },
-              ];
-        const sendSubtotalEmr = roundEmrPrice(sendBillItems.reduce((s, it) => s + it.totalEmr, 0));
-        const createdSendBill = await createTransactionBill({
-          upsertDoc,
-          txId,
-          paymentMode: isRupay ? 'CreditCard' : 'UPI',
-          isCashRegistered: false,
-          buyerCitizenDocId: citizen.docId,
-          buyerUsername: citizen.username,
-          sellerMerchantDocId: receiverMerchant?.docId,
-          sellerName: receiverLabel,
-          sellerCitizenDocId: receiverBank.citizenDocId,
-          branchCode: (isRupay ? sourceCheck.linkedBank?.branchCode : sourceCheck.bank.branchCode) || 'PAY',
-          items: sendBillItems,
-          subtotalEmr: sendSubtotalEmr > 0 ? sendSubtotalEmr : amt,
-          taxEmr: 0,
-          totalEmr: roundEmrPrice(amt),
-          totalIon: emrPerIon > 0 ? roundIonTenths(amt / emrPerIon) : undefined,
-          status: 'Paid',
-          note: txNote,
-          madeByMark: `CZ:${citizen.username}`,
-          scopeCode: (isRupay ? sourceCheck.linkedBank?.branchCode : sourceCheck.bank.branchCode) || 'PAY',
-        });
+        const shouldCreateSendBill = sendItems.length > 0;
+        const createdSendBill = shouldCreateSendBill
+          ? await createTransactionBill({
+              upsertDoc,
+              txId,
+              paymentMode: isRupay ? 'CreditCard' : 'UPI',
+              isCashRegistered: false,
+              buyerCitizenDocId: citizen.docId,
+              buyerUsername: citizen.username,
+              sellerMerchantDocId: receiverMerchant?.docId,
+              sellerName: receiverLabel,
+              sellerCitizenDocId: receiverBank.citizenDocId,
+              branchCode: (isRupay ? sourceCheck.linkedBank?.branchCode : sourceCheck.bank.branchCode) || 'PAY',
+              items: sendItems,
+              subtotalEmr: roundEmrPrice(sendItems.reduce((s, it) => s + it.totalEmr, 0)) || amt,
+              taxEmr: 0,
+              totalEmr: roundEmrPrice(amt),
+              totalIon: emrPerIon > 0 ? roundIonTenths(amt / emrPerIon) : undefined,
+              status: 'Paid',
+              note: txNote,
+              madeByMark: `CZ:${citizen.username}`,
+              scopeCode: (isRupay ? sourceCheck.linkedBank?.branchCode : sourceCheck.bank.branchCode) || 'PAY',
+            })
+          : null;
 
         if (isRupay) {
           await upsertDoc('finance', sourceCheck.card.id, {
@@ -1153,8 +1125,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
               paymentMethod: 'UPI',
               cardTaxEmr: 0,
               cardTaxPaidBy: 'Free',
-              billDocId: createdSendBill.docId,
-              billItems: createdSendBill.items,
+              ...(createdSendBill
+                ? { billDocId: createdSendBill.docId, billItems: createdSendBill.items }
+                : {}),
               note: txNote,
             };
             await upsertDoc('finance', sourceCheck.linkedBank.id, {
@@ -1178,8 +1151,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             paymentMethod: 'UPI',
             cardTaxEmr: 0,
             cardTaxPaidBy: 'Free',
-            billDocId: createdSendBill.docId,
-            billItems: createdSendBill.items,
+            ...(createdSendBill
+              ? { billDocId: createdSendBill.docId, billItems: createdSendBill.items }
+              : {}),
             note: txNote,
           };
           await upsertDoc('finance', sourceCheck.bank.id, {
@@ -1206,8 +1180,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           paymentMethod: 'UPI',
           cardTaxEmr: 0,
           cardTaxPaidBy: 'Free',
-          billDocId: createdSendBill.docId,
-          billItems: createdSendBill.items,
+          ...(createdSendBill
+            ? { billDocId: createdSendBill.docId, billItems: createdSendBill.items }
+            : {}),
           note: memoClean || `Payment received from ${citizen.username}`,
         };
 
@@ -1255,7 +1230,10 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         setSendAmount('');
         setSendNote('');
         setSendItems([]);
-        notify(`Paid ${amt.toLocaleString()} EMR to ${receiverLabel} (${createdSendBill.docId})`, 'success');
+        notify(
+          `Paid ${amt.toLocaleString()} EMR to ${receiverLabel}${createdSendBill ? ` (${createdSendBill.docId})` : ''}`,
+          'success'
+        );
       } catch (err) {
         notify(
           err instanceof Error ? err.message : 'Payment failed. Please retry.',
@@ -1370,8 +1348,13 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         const txNote = `Payment # ${cleanCode}${matchedPayRequest.paymentNote ? ` — ${matchedPayRequest.paymentNote}` : ''}`;
 
         const existingPnBill = bills.find((b) => b.txId === matchedPayRequest.docId);
-        const resolvedPnItems: BillLineItem[] =
-          pnPayerItems.length > 0
+        const shouldHavePnBill =
+          Boolean(existingPnBill) ||
+          Boolean(targetShop) ||
+          Boolean(payeeMerchant) ||
+          pnPayerItems.length > 0;
+        const resolvedPnItems: BillLineItem[] | undefined = shouldHavePnBill
+          ? pnPayerItems.length > 0
             ? pnPayerItems
             : existingPnBill?.items && existingPnBill.items.length > 0
             ? existingPnBill.items
@@ -1383,47 +1366,50 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                   unitPriceEmr: roundEmrPrice(amt),
                   totalEmr: roundEmrPrice(amt),
                 },
-              ];
+              ]
+          : undefined;
         let finalPnBillDocId = existingPnBill?.docId;
-        if (existingPnBill && pnPayerItems.length === 0) {
-          await upsertDoc('bills', existingPnBill.id, {
-            status: 'Paid',
-            buyerCitizenDocId: citizen.docId.slice(0, 40),
-            buyerUsername: citizen.username.slice(0, 40),
-            txId: txId.slice(0, 48),
-          });
-        } else {
-          const pnSubtotal = roundEmrPrice(resolvedPnItems.reduce((s, it) => s + it.totalEmr, 0));
-          const createdPnBill = await createTransactionBill({
-            upsertDoc,
-            txId,
-            paymentMode: 'PaymentNumber',
-            isCashRegistered: false,
-            buyerCitizenDocId: citizen.docId,
-            buyerUsername: citizen.username,
-            sellerMerchantDocId: targetShop?.docId || payeeMerchant?.docId,
-            sellerName: payeeLabel,
-            sellerCitizenDocId: payeeBank?.citizenDocId,
-            branchCode: (isRupay ? sourceCheck.linkedBank?.branchCode : sourceCheck.bank.branchCode) || 'PAY',
-            items: resolvedPnItems,
-            subtotalEmr: pnSubtotal > 0 ? pnSubtotal : amt,
-            taxEmr: 0,
-            totalEmr: roundEmrPrice(amt),
-            totalIon: emrPerIon > 0 ? roundIonTenths(amt / emrPerIon) : undefined,
-            status: 'Paid',
-            note: txNote,
-            madeByMark: `CZ:${citizen.username}`,
-            scopeCode: 'PN',
-          });
-          finalPnBillDocId = createdPnBill.docId;
-          if (existingPnBill) {
+        if (shouldHavePnBill && resolvedPnItems) {
+          if (existingPnBill && pnPayerItems.length === 0) {
             await upsertDoc('bills', existingPnBill.id, {
               status: 'Paid',
               buyerCitizenDocId: citizen.docId.slice(0, 40),
               buyerUsername: citizen.username.slice(0, 40),
-              items: resolvedPnItems,
               txId: txId.slice(0, 48),
             });
+          } else {
+            const pnSubtotal = roundEmrPrice(resolvedPnItems.reduce((s, it) => s + it.totalEmr, 0));
+            const createdPnBill = await createTransactionBill({
+              upsertDoc,
+              txId,
+              paymentMode: 'PaymentNumber',
+              isCashRegistered: false,
+              buyerCitizenDocId: citizen.docId,
+              buyerUsername: citizen.username,
+              sellerMerchantDocId: targetShop?.docId || payeeMerchant?.docId,
+              sellerName: payeeLabel,
+              sellerCitizenDocId: payeeBank?.citizenDocId,
+              branchCode: (isRupay ? sourceCheck.linkedBank?.branchCode : sourceCheck.bank.branchCode) || 'PAY',
+              items: resolvedPnItems,
+              subtotalEmr: pnSubtotal > 0 ? pnSubtotal : amt,
+              taxEmr: 0,
+              totalEmr: roundEmrPrice(amt),
+              totalIon: emrPerIon > 0 ? roundIonTenths(amt / emrPerIon) : undefined,
+              status: 'Paid',
+              note: txNote,
+              madeByMark: `CZ:${citizen.username}`,
+              scopeCode: 'PN',
+            });
+            finalPnBillDocId = createdPnBill.docId;
+            if (existingPnBill) {
+              await upsertDoc('bills', existingPnBill.id, {
+                status: 'Paid',
+                buyerCitizenDocId: citizen.docId.slice(0, 40),
+                buyerUsername: citizen.username.slice(0, 40),
+                items: resolvedPnItems,
+                txId: txId.slice(0, 48),
+              });
+            }
           }
         }
 
@@ -1450,8 +1436,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
               paymentMethod: 'PaymentNumber',
               cardTaxEmr: 0,
               cardTaxPaidBy: 'Free',
-              billDocId: finalPnBillDocId,
-              billItems: resolvedPnItems,
+              ...(finalPnBillDocId ? { billDocId: finalPnBillDocId } : {}),
+              ...(resolvedPnItems ? { billItems: resolvedPnItems } : {}),
               note: txNote,
             };
             await upsertDoc('finance', sourceCheck.linkedBank.id, {
@@ -1475,8 +1461,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             paymentMethod: 'PaymentNumber',
             cardTaxEmr: 0,
             cardTaxPaidBy: 'Free',
-            billDocId: finalPnBillDocId,
-            billItems: resolvedPnItems,
+            ...(finalPnBillDocId ? { billDocId: finalPnBillDocId } : {}),
+            ...(resolvedPnItems ? { billItems: resolvedPnItems } : {}),
             note: txNote,
           };
           await upsertDoc('finance', sourceCheck.bank.id, {
@@ -1529,8 +1515,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
             paymentMethod: 'PaymentNumber',
             cardTaxEmr: 0,
             cardTaxPaidBy: 'Free',
-            billDocId: finalPnBillDocId,
-            billItems: resolvedPnItems,
+            ...(finalPnBillDocId ? { billDocId: finalPnBillDocId } : {}),
+            ...(resolvedPnItems ? { billItems: resolvedPnItems } : {}),
             note: `Payment # ${cleanCode} paid by ${citizen.username}${matchedPayRequest.paymentNote ? ` — ${matchedPayRequest.paymentNote}` : ''}`,
           };
 
@@ -1706,40 +1692,44 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         }
       }
 
-      const reqBillItems: BillLineItem[] =
-        pnCreateItems.length > 0
-          ? pnCreateItems
-          : [
-              {
-                id: `li_pnc_${Date.now()}`,
-                name: (noteClean || `Payment # ${formatPaymentNumberDisplay(paymentNumber)}`).slice(0, 80),
-                qty: 1,
-                unitPriceEmr: roundEmrPrice(amt),
-                totalEmr: roundEmrPrice(amt),
-              },
-            ];
-      const reqSubtotal = roundEmrPrice(reqBillItems.reduce((s, it) => s + it.totalEmr, 0));
-      const createdReqBill = await createTransactionBill({
-        upsertDoc,
-        txId: docId,
-        paymentMode: 'PaymentNumber',
-        isCashRegistered: false,
-        buyerCitizenDocId: requestedFromCitizenDocId || 'PENDING',
-        buyerUsername: requestedFromUpiId || 'Pending Payer',
-        sellerMerchantDocId: linkedMerchant?.docId,
-        sellerName: payeeName,
-        sellerCitizenDocId: citizen.docId,
-        branchCode: effectiveReceiveBank.branchCode || 'BR-MAIN',
-        items: reqBillItems,
-        subtotalEmr: reqSubtotal > 0 ? reqSubtotal : amt,
-        taxEmr: 0,
-        totalEmr: roundEmrPrice(amt),
-        totalIon: emrPerIon > 0 ? roundIonTenths(amt / emrPerIon) : undefined,
-        status: 'Pending',
-        note: noteClean || `Payment # ${formatPaymentNumberDisplay(paymentNumber)}`,
-        madeByMark: `CZ:${citizen.username}`,
-        scopeCode: 'PN',
-      });
+      let createdReqBillDocId: string | undefined;
+      if (Boolean(linkedMerchant) || pnCreateItems.length > 0) {
+        const reqBillItems: BillLineItem[] =
+          pnCreateItems.length > 0
+            ? pnCreateItems
+            : [
+                {
+                  id: `li_pnc_${Date.now()}`,
+                  name: (noteClean || `Payment # ${formatPaymentNumberDisplay(paymentNumber)}`).slice(0, 80),
+                  qty: 1,
+                  unitPriceEmr: roundEmrPrice(amt),
+                  totalEmr: roundEmrPrice(amt),
+                },
+              ];
+        const reqSubtotal = roundEmrPrice(reqBillItems.reduce((s, it) => s + it.totalEmr, 0));
+        const createdReqBill = await createTransactionBill({
+          upsertDoc,
+          txId: docId,
+          paymentMode: 'PaymentNumber',
+          isCashRegistered: false,
+          buyerCitizenDocId: requestedFromCitizenDocId || 'PENDING',
+          buyerUsername: requestedFromUpiId || 'Pending Payer',
+          sellerMerchantDocId: linkedMerchant?.docId,
+          sellerName: payeeName,
+          sellerCitizenDocId: citizen.docId,
+          branchCode: effectiveReceiveBank.branchCode || 'BR-MAIN',
+          items: reqBillItems,
+          subtotalEmr: reqSubtotal > 0 ? reqSubtotal : amt,
+          taxEmr: 0,
+          totalEmr: roundEmrPrice(amt),
+          totalIon: emrPerIon > 0 ? roundIonTenths(amt / emrPerIon) : undefined,
+          status: 'Pending',
+          note: noteClean || `Payment # ${formatPaymentNumberDisplay(paymentNumber)}`,
+          madeByMark: `CZ:${citizen.username}`,
+          scopeCode: 'PN',
+        });
+        createdReqBillDocId = createdReqBill.docId;
+      }
 
       setPnCreateAmount('');
       setPnCreateNote('');
@@ -1747,8 +1737,8 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
       setPnCreateItems([]);
       notify(
         requestedFromUpiId
-          ? `Sent Payment # ${formatPaymentNumberDisplay(paymentNumber)} (${amt} EMR · ${createdReqBill.docId}) to ${requestedFromUpiId}`
-          : `Created Payment # ${formatPaymentNumberDisplay(paymentNumber)} (${amt} EMR · ${createdReqBill.docId})`,
+          ? `Sent Payment # ${formatPaymentNumberDisplay(paymentNumber)} (${amt} EMR${createdReqBillDocId ? ` · ${createdReqBillDocId}` : ''}) to ${requestedFromUpiId}`
+          : `Created Payment # ${formatPaymentNumberDisplay(paymentNumber)} (${amt} EMR${createdReqBillDocId ? ` · ${createdReqBillDocId}` : ''})`,
         'success'
       );
     } catch (err) {
@@ -2106,43 +2096,6 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         const txId = generateBankTxId('UP', 'SELF');
         const timestamp = new Date().toISOString();
 
-        const selfEqEmr = isMat ? ionToEmr(amt, emrPerIon) : amt;
-        const selfNoteClean = memoClean || `${isMat ? 'MAT ' : ''}Self-transfer to ${effectiveSelfTo.docId}`;
-        const selfBillItems: BillLineItem[] =
-          selfItems.length > 0
-            ? selfItems
-            : [
-                {
-                  id: `li_self_${Date.now()}`,
-                  name: selfNoteClean.slice(0, 80),
-                  qty: 1,
-                  unitPriceEmr: roundEmrPrice(selfEqEmr),
-                  ...(isMat ? { unitPriceIon: amt, totalIon: amt } : {}),
-                  totalEmr: roundEmrPrice(selfEqEmr),
-                },
-              ];
-        const selfSubtotalEmr = roundEmrPrice(selfBillItems.reduce((s, it) => s + it.totalEmr, 0));
-        const createdSelfBill = await createTransactionBill({
-          upsertDoc,
-          txId,
-          paymentMode: isMat ? 'MATVault' : 'Bank',
-          isCashRegistered: false,
-          buyerCitizenDocId: citizen.docId,
-          buyerUsername: citizen.username,
-          sellerName: `${effectiveSelfTo.docId} (${effectiveSelfTo.accountLabel || effectiveSelfTo.accountType || 'Account'})`,
-          sellerCitizenDocId: citizen.docId,
-          branchCode: effectiveSelfFrom.branchCode,
-          items: selfBillItems,
-          subtotalEmr: selfSubtotalEmr > 0 ? selfSubtotalEmr : selfEqEmr,
-          taxEmr: 0,
-          totalEmr: roundEmrPrice(selfEqEmr),
-          totalIon: isMat ? amt : emrPerIon > 0 ? roundIonTenths(amt / emrPerIon) : undefined,
-          status: 'Paid',
-          note: selfNoteClean,
-          madeByMark: `CZ:${citizen.username}`,
-          scopeCode: 'SELF',
-        });
-
         const outTx: BankTransaction = {
           id: `tx_${Date.now()}_sout`,
           txId,
@@ -2151,8 +2104,6 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           ...(isMat ? { amountIon: -amt } : { amountEmr: -amt }),
           counterparty: `${effectiveSelfTo.docId} (${effectiveSelfTo.accountLabel || effectiveSelfTo.accountType || 'Account'})`,
           branchCode: effectiveSelfFrom.branchCode,
-          billDocId: createdSelfBill.docId,
-          billItems: createdSelfBill.items,
           note: memoClean || `${isMat ? 'MAT ' : ''}Self-transfer to ${effectiveSelfTo.docId}`,
         };
 
@@ -2164,8 +2115,6 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
           ...(isMat ? { amountIon: amt } : { amountEmr: amt }),
           counterparty: `${effectiveSelfFrom.docId} (${effectiveSelfFrom.accountLabel || effectiveSelfFrom.accountType || 'Account'})`,
           branchCode: effectiveSelfTo.branchCode,
-          billDocId: createdSelfBill.docId,
-          billItems: createdSelfBill.items,
           note: memoClean || `${isMat ? 'MAT ' : ''}Self-transfer from ${effectiveSelfFrom.docId}`,
         };
 
@@ -2204,8 +2153,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
         });
         setSelfAmount('');
         setSelfNote('');
-        setSelfItems([]);
-        notify(`Transferred ${amtLabel} to ${effectiveSelfTo.docId} (${createdSelfBill.docId})`, 'success');
+        notify(`Transferred ${amtLabel} to ${effectiveSelfTo.docId}`, 'success');
       } catch (err) {
         notify(
           err instanceof Error ? err.message : 'Self transfer failed.',
@@ -2848,7 +2796,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                 items={sendItems}
                 onChange={handleSendItemsChange}
                 emrPerIon={emrPerIon}
-                toggleLabel="Billing Items (optional · auto-fills amount)"
+                toggleLabel="Add Billing Items (only if buying/selling)"
                 title="Payment Billing Items"
               />
 
@@ -3116,7 +3064,7 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                       items={pnCreateItems}
                       onChange={handlePnCreateItemsChange}
                       emrPerIon={emrPerIon}
-                      toggleLabel="Billing Items (optional · auto-fills amount)"
+                      toggleLabel="Add Billing Items (only if buying/selling)"
                       title="Payment Request Billing Items"
                     />
 
@@ -3625,13 +3573,9 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                     />
                   </div>
 
-                  <CollapsibleBillItemsEditor
-                    items={selfItems}
-                    onChange={(next) => handleSelfItemsChange(next, selfCurrency)}
-                    emrPerIon={emrPerIon}
-                    toggleLabel="Billing Items (optional · auto-fills amount)"
-                    title="Self-Transfer Billing Items"
-                  />
+                  <p className="text-[11px] text-slate-500">
+                    Internal transfers between your own bank accounts do not generate a bill.
+                  </p>
 
                   <button
                     type="submit"
@@ -3959,30 +3903,34 @@ export function BankPayView({ citizen }: { citizen: Citizen }) {
                           {(() => {
                             const srcBank = myBanks.find((b) => b.docId === tx.accountDocId);
                             if (!srcBank) return null;
+                            const linkedBill = bills.find(
+                              (b) =>
+                                (tx.billDocId && b.docId === tx.billDocId) ||
+                                (tx.txId && b.txId === tx.txId)
+                            );
+                            const showViewBill = isBuySellTransaction({ tx, linkedBill });
                             return (
                               <div className="flex flex-wrap items-center gap-3 mt-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const linked =
-                                      bills.find(
-                                        (b) =>
-                                          (tx.billDocId && b.docId === tx.billDocId) ||
-                                          (tx.txId && b.txId === tx.txId)
-                                      ) ||
-                                      buildSyntheticBillFromTx({
-                                        tx,
-                                        bank: srcBank,
-                                        citizen,
-                                        emrPerIon,
-                                      });
-                                    setActiveBillModal(linked);
-                                  }}
-                                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-700 hover:text-slate-900 underline cursor-pointer"
-                                >
-                                  <Receipt className="w-3 h-3" />
-                                  <span>View Bill</span>
-                                </button>
+                                {showViewBill && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveBillModal(
+                                        linkedBill ||
+                                          buildSyntheticBillFromTx({
+                                            tx,
+                                            bank: srcBank,
+                                            citizen,
+                                            emrPerIon,
+                                          })
+                                      );
+                                    }}
+                                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-700 hover:text-slate-900 underline cursor-pointer"
+                                  >
+                                    <Receipt className="w-3 h-3" />
+                                    <span>View Bill</span>
+                                  </button>
+                                )}
                                 <TransactionRefundControl
                                   tx={tx}
                                   sourceBank={srcBank}

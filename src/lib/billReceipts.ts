@@ -104,6 +104,31 @@ export function inferPaymentModeFromTx(tx: BankTransaction): BillPaymentMode {
   return 'Other';
 }
 
+export function isBuySellTransaction(params: {
+  tx: BankTransaction;
+  linkedBill?: TransactionBill;
+}): boolean {
+  const { tx, linkedBill } = params;
+  if (linkedBill) return true;
+  if (tx.billDocId && tx.billDocId.trim().length > 0) return true;
+  if (Array.isArray(tx.billItems) && tx.billItems.length > 0) return true;
+  if (
+    tx.type === 'MerchantSale' ||
+    tx.type === 'QuickPay' ||
+    tx.type === 'CreditCardSpend' ||
+    tx.type === 'Refund'
+  ) {
+    return true;
+  }
+  if (
+    tx.type === 'PaymentRequest' &&
+    Boolean(tx.merchantDocId || tx.merchantId || tx.merchantName)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function getBillTimestampIso(bill: TransactionBill): string {
   const raw = bill.createdAt;
   if (typeof raw === 'string' && raw.trim()) return raw;
@@ -453,6 +478,11 @@ export function findAllCitizenTransactionsAndBills(params: {
         (billKey && billsByDocId.get(billKey)) ||
         (txKey && billsByTxId.get(txKey)) ||
         undefined;
+
+      // Only buying/selling transactions (or ones linked to a bill / with billing items) belong in Bills
+      if (!isBuySellTransaction({ tx, linkedBill })) {
+        continue;
+      }
 
       if (linkedBill) {
         coveredBillIds.add(linkedBill.id);

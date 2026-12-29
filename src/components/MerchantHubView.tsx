@@ -9,12 +9,14 @@ import {
   CreditCard,
   Hash,
   Landmark,
+  Link2,
   Lock,
   Nfc,
   Plus,
   Receipt,
   ShieldCheck,
   Store,
+  X,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import { BankTransaction, BillLineItem, FinanceRecord, TransactionBill } from '../types/civic';
@@ -27,6 +29,7 @@ import {
   generateDocId,
   ionToEmr,
   roundEmrPrice,
+  roundIonTenths,
 } from '../lib/currency';
 import { verifySecret } from '../lib/security';
 import {
@@ -52,6 +55,8 @@ import {
   calculateBillTotals,
   createTransactionBill,
   getBillTimestampIso,
+  inferPaymentModeFromTx,
+  isBuySellTransaction,
 } from '../lib/billReceipts';
 
 const BUSINESS_CATEGORIES = [
@@ -146,6 +151,15 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
   const [cashAmount, setCashAmount] = useState<string>('');
   const [cashNote, setCashNote] = useState<string>('');
   const [activeBillModal, setActiveBillModal] = useState<TransactionBill | null>(null);
+
+  // Link Unbilled Incoming UPI / Bank Transaction to a Bill
+  const [linkTx, setLinkTx] = useState<BankTransaction | null>(null);
+  const [linkTab, setLinkTab] = useState<'new' | 'existing'>('new');
+  const [linkBuyerDocId, setLinkBuyerDocId] = useState('');
+  const [linkItems, setLinkItems] = useState<BillLineItem[]>([]);
+  const [linkTaxPct, setLinkTaxPct] = useState('0');
+  const [linkNote, setLinkNote] = useState('');
+  const [linkExistingSearch, setLinkExistingSearch] = useState('');
 
   // Business Registration Form State
   const [regOwnerDocId, setRegOwnerDocId] = useState<string>(
@@ -459,18 +473,28 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
     return null;
   }, [pnTargetUpi, bankAccounts, citizens]);
 
-  // Sales History across merchant business bank account(s)
+  // Sales History across merchant business bank account(s), including incoming bank/UPI transfers
   const merchantSalesHistory = useMemo(() => {
     if (!merchantPrimaryBank) return [];
-    const list: BankTransaction[] = (merchantPrimaryBank.transactions || []).filter(
-      (tx) =>
+    const list: BankTransaction[] = (merchantPrimaryBank.transactions || []).filter((tx) => {
+      if (
         tx.type === 'MerchantSale' ||
         tx.type === 'UPIPayment' ||
         tx.type === 'QuickPay' ||
         tx.type === 'PaymentRequest' ||
         tx.type === 'TaxPayment' ||
         tx.type === 'Refund'
-    );
+      ) {
+        return true;
+      }
+      if (
+        (tx.type === 'Transfer' || tx.type === 'BranchTransfer') &&
+        ((tx.amountEmr ?? 0) > 0 || (tx.amountIon ?? 0) > 0)
+      ) {
+        return true;
+      }
+      return false;
+    });
     return list;
   }, [merchantPrimaryBank]);
 
@@ -550,6 +574,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
           tx.upiId || '',
           tx.note || '',
           String(tx.amountEmr ?? ''),
+          String(tx.amountIon ?? ''),
         ]
           .join(' ')
           .toLowerCase()
@@ -557,6 +582,238 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       )
       .slice(0, 30);
   }, [merchantSalesHistory, salesSearch]);
+
+  const allBankTxIdsLower = useMemo(() => {
+    const set = new Set<string>();
+    for (const b of bankAccounts) {
+      for (const t of b.transactions || []) {
+        if (t.txId) set.add(t.txId.toLowerCase());
+      }
+    }
+    return set;
+  }, [bankAccounts]);
+
+  const linkableExistingBills = useMemo(() => {
+    const q = linkExistingSearch.trim().toLowerCase();
+    return merchantBills.filter((b) => {
+      const isPending = b.status === 'Pending';
+      const hasBankTx = Boolean(b.txId && allBankTxIdsLower.has(b.txId.toLowerCase()));
+      const eligible = isPending || !b.txId || !hasBankTx;
+      if (!eligible) return false;
+      if (!q) return true;
+      return [
+        b.docId,
+        b.buyerUsername,
+        b.buyerCitizenDocId,
+        b.note || '',
+        String(b.totalEmr),
+        b.items.map((i) => i.name).join(' '),
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [merchantBills, allBankTxIdsLower, linkExistingSearch]);
+
+  const resolveBuyerForTx = (tx: BankTransaction) => {
+    const cp = (tx.counterparty || '').trim();
+    const cpLower = cp.toLowerCase();
+    const cpFirstToken = cpLower.split(/\s*\(/)[0]?.trim() || '';
+    const upiLower = (tx.upiId || '').trim().toLowerCase();
+
+    if (upiLower) {
+      const senderBank = bankAccounts.find((b) =>
+        (b.upiIds || []).some((u) => u.toLowerCase() === upiLower)
+      );
+      if (senderBank?.citizenDocId) {
+        const cz = citizens.find((c) => c.docId === senderBank.citizenDocId);
+        if (cz) return cz;
+      }
+    }
+    if (tx.txId) {
+      const senderBankByTx = bankAccounts.find(
+        (b) =>
+          b.id !== merchantPrimaryBank?.id &&
+          (b.transactions || []).some((t) => t.txId === tx.txId)
+      );
+      if (senderBankByTx?.citizenDocId) {
+        const cz = citizens.find((c) => c.docId === senderBankByTx.citizenDocId);
+        if (cz) return cz;
+      }
+    }
+    return (
+      citizens.find(
+        (c) =>
+          c.docId.toLowerCase() === cpLower ||
+          c.username.toLowerCase() === cpLower ||
+          (cpFirstToken && c.username.toLowerCase() === cpFirstToken)
+      ) || null
+    );
+  };
+
+  const openLinkBillModal = (tx: BankTransaction) => {
+    const guessedBuyer = resolveBuyerForTx(tx);
+    setLinkTx(tx);
+    setLinkTab('new');
+    setLinkBuyerDocId(guessedBuyer?.docId || '');
+    setLinkItems([]);
+    setLinkTaxPct(String(activeMerchant?.taxRatePct ?? 0));
+    setLinkNote(tx.note || '');
+    setLinkExistingSearch('');
+  };
+
+  const patchBillLinkAcrossBanks = async (
+    targetTx: BankTransaction,
+    billDocId: string,
+    billItems: BillLineItem[]
+  ) => {
+    if (!activeMerchant || !merchantPrimaryBank) return;
+    const matchTx = (t: BankTransaction) =>
+      t.id === targetTx.id || (Boolean(targetTx.txId) && t.txId === targetTx.txId);
+
+    const patchFields = {
+      billDocId,
+      billItems,
+      merchantId: activeMerchant.id,
+      merchantDocId: activeMerchant.docId,
+      merchantName: activeMerchant.businessName || activeMerchant.docId,
+    };
+
+    const merchantBankUpdated = (merchantPrimaryBank.transactions || []).map((t) =>
+      matchTx(t) ? { ...t, ...patchFields } : t
+    );
+    await upsertDoc('finance', merchantPrimaryBank.id, {
+      transactions: merchantBankUpdated,
+    });
+
+    if (targetTx.txId) {
+      const otherBanks = bankAccounts.filter(
+        (b) =>
+          b.id !== merchantPrimaryBank.id &&
+          (b.transactions || []).some((t) => t.txId === targetTx.txId)
+      );
+      for (const other of otherBanks) {
+        const updatedOtherTxs = (other.transactions || []).map((t) =>
+          t.txId === targetTx.txId ? { ...t, ...patchFields } : t
+        );
+        await upsertDoc('finance', other.id, {
+          transactions: updatedOtherTxs,
+        });
+      }
+    }
+  };
+
+  const handleLinkCreateNewBill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!linkTx || !activeMerchant || !merchantPrimaryBank || busy) return;
+    const txEmrAmt =
+      (linkTx.amountEmr ?? 0) > 0
+        ? roundEmrPrice(linkTx.amountEmr!)
+        : (linkTx.amountIon ?? 0) > 0
+        ? roundEmrPrice(ionToEmr(linkTx.amountIon!, emrPerIon))
+        : 0;
+    const txIonAmt = (linkTx.amountIon ?? 0) > 0 ? roundIonTenths(linkTx.amountIon!) : undefined;
+    const taxRate = Math.max(0, Math.min(100, Number(linkTaxPct) || 0));
+    const effectiveItems: BillLineItem[] =
+      linkItems.length > 0
+        ? linkItems
+        : [
+            {
+              id: `li_lnk_${Date.now()}`,
+              name: (linkNote.trim() || linkTx.note || 'UPI Purchase').slice(0, 80),
+              qty: 1,
+              unitPriceEmr: txEmrAmt,
+              ...(txIonAmt !== undefined ? { unitPriceIon: txIonAmt, totalIon: txIonAmt } : {}),
+              totalEmr: txEmrAmt,
+            },
+          ];
+    const totals = calculateBillTotals(effectiveItems, taxRate, 0, emrPerIon);
+    const chosenBuyer = linkBuyerDocId
+      ? citizens.find((c) => c.docId.toLowerCase() === linkBuyerDocId.trim().toLowerCase()) ||
+        null
+      : resolveBuyerForTx(linkTx);
+
+    setBusy(true);
+    try {
+      const createdBill = await createTransactionBill({
+        upsertDoc,
+        txId: linkTx.txId,
+        paymentMode: inferPaymentModeFromTx(linkTx),
+        isCashRegistered: false,
+        buyerCitizenDocId: chosenBuyer?.docId || linkBuyerDocId.trim() || 'CUSTOMER',
+        buyerUsername: chosenBuyer?.username || linkTx.counterparty || 'Customer',
+        sellerMerchantDocId: activeMerchant.docId,
+        sellerName: activeMerchant.businessName || activeMerchant.docId,
+        sellerCitizenDocId: activeMerchant.citizenDocId,
+        branchCode: merchantPrimaryBank.branchCode,
+        items: effectiveItems,
+        subtotalEmr: totals.subtotalEmr,
+        taxEmr: totals.taxEmr,
+        totalEmr: totals.totalEmr > 0 ? totals.totalEmr : txEmrAmt,
+        totalIon: txIonAmt ?? (totals.totalIon > 0 ? totals.totalIon : undefined),
+        status: 'Paid',
+        note: linkNote.trim() || linkTx.note || `Linked to ${linkTx.txId || linkTx.type}`,
+        madeByMark:
+          operatorSession?.officialMark || `MR-${activeMerchant.docId}`,
+        scopeCode: 'LNK',
+      });
+
+      await patchBillLinkAcrossBanks(linkTx, createdBill.docId, createdBill.items);
+
+      setLinkTx(null);
+      setActiveBillModal(createdBill);
+      notify(`Created & linked bill ${createdBill.docId} to ${linkTx.txId || 'transaction'}.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to create & link bill.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLinkToExistingBill = async (bill: TransactionBill) => {
+    if (!linkTx || !activeMerchant || !merchantPrimaryBank || busy) return;
+    const guessedBuyer = resolveBuyerForTx(linkTx);
+    const shouldReplaceBuyer =
+      !bill.buyerCitizenDocId ||
+      bill.buyerCitizenDocId === 'PENDING' ||
+      bill.buyerCitizenDocId === 'UNKNOWN';
+
+    const updatePayload: Record<string, unknown> = {
+      status: 'Paid',
+    };
+    if (linkTx.txId) {
+      updatePayload.txId = linkTx.txId.slice(0, 48);
+    }
+    if (bill.status === 'Pending' || bill.paymentMode === 'Other') {
+      updatePayload.paymentMode = inferPaymentModeFromTx(linkTx);
+    }
+    if (shouldReplaceBuyer && (guessedBuyer || linkTx.counterparty)) {
+      updatePayload.buyerCitizenDocId = (guessedBuyer?.docId || 'CUSTOMER').slice(0, 40);
+      updatePayload.buyerUsername = (guessedBuyer?.username || linkTx.counterparty || 'Customer').slice(0, 40);
+    }
+
+    setBusy(true);
+    try {
+      await upsertDoc('bills', bill.id, updatePayload);
+      await patchBillLinkAcrossBanks(linkTx, bill.docId, bill.items);
+
+      const updatedBill: TransactionBill = {
+        ...bill,
+        txId: (updatePayload.txId as string) || bill.txId,
+        status: 'Paid',
+        paymentMode: (updatePayload.paymentMode as TransactionBill['paymentMode']) || bill.paymentMode,
+        buyerCitizenDocId: (updatePayload.buyerCitizenDocId as string) || bill.buyerCitizenDocId,
+        buyerUsername: (updatePayload.buyerUsername as string) || bill.buyerUsername,
+      };
+      setLinkTx(null);
+      setActiveBillModal(updatedBill);
+      notify(`Linked transaction ${linkTx.txId || ''} to bill ${bill.docId}.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to link bill.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleCopy = (val: string, label: string) => {
     navigator.clipboard?.writeText(val);
@@ -3527,6 +3784,19 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                   <div className="divide-y divide-slate-100 max-h-[360px] overflow-y-auto pr-1">
                     {filteredSales.map((tx) => {
                       const amt = tx.amountEmr ?? 0;
+                      const amtIon = tx.amountIon ?? 0;
+                      const isIncoming = amt > 0 || amtIon > 0;
+                      const matchedBill = bills.find(
+                        (b) =>
+                          (tx.billDocId && b.docId === tx.billDocId) ||
+                          (tx.txId && b.txId === tx.txId)
+                      );
+                      const canLinkBill =
+                        !matchedBill &&
+                        isIncoming &&
+                        tx.type !== 'Refund' &&
+                        tx.type !== 'TaxPayment';
+                      const showViewBill = isBuySellTransaction({ tx, linkedBill: matchedBill });
                       return (
                         <div
                           key={tx.id}
@@ -3543,46 +3813,68 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                                     REFUNDED
                                   </span>
                                 )}
+                                {matchedBill && (
+                                  <span className="text-[10px] font-mono font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded px-1">
+                                    {matchedBill.docId}
+                                  </span>
+                                )}
+                                {canLinkBill && (
+                                  <span className="text-[10px] font-mono font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded px-1">
+                                    UNBILLED
+                                  </span>
+                                )}
                               </div>
                               <p className="text-[11px] text-slate-500 truncate">{tx.note}</p>
                               <p className="text-[11px] font-mono text-slate-400">
                                 {tx.txId || tx.type}
+                                {tx.upiId ? ` · ${tx.upiId}` : ''}
                               </p>
                             </div>
                             <p
                               className={`text-xs font-bold font-mono tabular-nums shrink-0 ${
-                                amt >= 0 ? 'text-emerald-700' : 'text-slate-900'
+                                isIncoming ? 'text-emerald-700' : 'text-slate-900'
                               }`}
                             >
-                              {amt >= 0 ? '+' : ''}
-                              {amt.toLocaleString()} EMR
+                              {tx.amountEmr !== undefined
+                                ? `${amt >= 0 ? '+' : ''}${amt.toLocaleString()} EMR`
+                                : tx.amountIon !== undefined
+                                ? `${amtIon >= 0 ? '+' : ''}${formatMat(amtIon)}`
+                                : '—'}
                             </p>
                           </div>
                           <div className="flex flex-wrap items-center gap-3">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const linkedBill =
-                                  bills.find(
-                                    (b) =>
-                                      (tx.billDocId && b.docId === tx.billDocId) ||
-                                      (tx.txId && b.txId === tx.txId)
-                                  ) ||
-                                  (merchantPrimaryBank
-                                    ? buildSyntheticBillFromTx({
-                                        tx,
-                                        bank: merchantPrimaryBank,
-                                        citizen: merchantOwner || undefined,
-                                        emrPerIon,
-                                      })
-                                    : null);
-                                if (linkedBill) setActiveBillModal(linkedBill);
-                              }}
-                              className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-700 hover:text-slate-900 underline cursor-pointer"
-                            >
-                              <Receipt className="w-3 h-3" />
-                              <span>View Bill</span>
-                            </button>
+                            {showViewBill && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const billToShow =
+                                    matchedBill ||
+                                    (merchantPrimaryBank
+                                      ? buildSyntheticBillFromTx({
+                                          tx,
+                                          bank: merchantPrimaryBank,
+                                          citizen: merchantOwner || undefined,
+                                          emrPerIon,
+                                        })
+                                      : null);
+                                  if (billToShow) setActiveBillModal(billToShow);
+                                }}
+                                className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-700 hover:text-slate-900 underline cursor-pointer"
+                              >
+                                <Receipt className="w-3 h-3" />
+                                <span>View Bill</span>
+                              </button>
+                            )}
+                            {canLinkBill && (
+                              <button
+                                type="button"
+                                onClick={() => openLinkBillModal(tx)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-md cursor-pointer"
+                              >
+                                <Link2 className="w-3 h-3" />
+                                <span>Link / Create Bill</span>
+                              </button>
+                            )}
                             {merchantPrimaryBank && (
                               <TransactionRefundControl
                                 tx={tx}
@@ -3697,6 +3989,238 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
             </div>
           </div>
         </>
+      )}
+
+      {linkTx && activeMerchant && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Link2 className="w-4 h-4 text-emerald-700" />
+                  <span>Link UPI / Bank Payment to Bill</span>
+                </h3>
+                <p className="text-xs font-mono text-slate-600 mt-0.5 truncate">
+                  {linkTx.txId || linkTx.type} ·{' '}
+                  {linkTx.amountEmr !== undefined
+                    ? `${Math.abs(linkTx.amountEmr).toLocaleString()} EMR`
+                    : linkTx.amountIon !== undefined
+                    ? formatMat(Math.abs(linkTx.amountIon))
+                    : '—'}{' '}
+                  from {linkTx.counterparty || linkTx.upiId || 'Sender'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLinkTx(null)}
+                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-5 pt-3 flex gap-2 border-b border-slate-100 bg-slate-50/70">
+              <button
+                type="button"
+                onClick={() => setLinkTab('new')}
+                className={`px-3 py-2 text-xs font-semibold border-b-2 cursor-pointer ${
+                  linkTab === 'new'
+                    ? 'border-emerald-700 text-emerald-800'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Create New Bill
+              </button>
+              <button
+                type="button"
+                onClick={() => setLinkTab('existing')}
+                className={`px-3 py-2 text-xs font-semibold border-b-2 cursor-pointer ${
+                  linkTab === 'existing'
+                    ? 'border-emerald-700 text-emerald-800'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Link Existing Bill ({linkableExistingBills.length})
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto flex-1">
+              {linkTab === 'new' ? (
+                <form onSubmit={(e) => void handleLinkCreateNewBill(e)} className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <CitizenCodeInput
+                        label="Buyer CZ ID / Username"
+                        value={linkBuyerDocId}
+                        onChange={(docId) => setLinkBuyerDocId(docId)}
+                        placeholder="CZ-... or exact MC username"
+                        requireAgentAuth={false}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Tax % <span className="font-normal text-slate-400">(0 if included)</span>
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="any"
+                        value={linkTaxPct}
+                        onChange={(e) => setLinkTaxPct(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Bill Note
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={280}
+                      value={linkNote}
+                      onChange={(e) => setLinkNote(e.target.value)}
+                      placeholder="Pre-paid order, items picked up later..."
+                      className="w-full min-h-[40px] px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+
+                  <BillItemsEditor
+                    items={linkItems}
+                    onChange={setLinkItems}
+                    menuItems={linkedStoreMenuItems}
+                    emrPerIon={emrPerIon}
+                    title="Bill Items for This Payment"
+                    showStorePicker={linkedStoreMenuItems.length === 0}
+                  />
+
+                  {(() => {
+                    const paidEmr =
+                      (linkTx.amountEmr ?? 0) > 0
+                        ? roundEmrPrice(linkTx.amountEmr!)
+                        : (linkTx.amountIon ?? 0) > 0
+                        ? roundEmrPrice(ionToEmr(linkTx.amountIon!, emrPerIon))
+                        : 0;
+                    const totals =
+                      linkItems.length > 0
+                        ? calculateBillTotals(linkItems, Number(linkTaxPct) || 0, 0, emrPerIon)
+                        : { subtotalEmr: paidEmr, taxEmr: 0, totalEmr: paidEmr };
+                    const diff = roundEmrPrice(totals.totalEmr - paidEmr);
+                    return (
+                      <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="space-y-0.5">
+                          <p className="text-slate-600">
+                            Received Payment:{' '}
+                            <span className="font-mono font-bold text-emerald-700">
+                              {formatPriceValue(paidEmr)} EMR
+                            </span>
+                          </p>
+                          <p className="text-slate-700">
+                            Bill Total:{' '}
+                            <span className="font-mono font-bold text-slate-900">
+                              {formatPriceValue(totals.totalEmr)} EMR
+                            </span>
+                            {totals.taxEmr > 0 ? ` (incl. ${formatPriceValue(totals.taxEmr)} tax)` : ''}
+                          </p>
+                        </div>
+                        {Math.abs(diff) > 0.009 && (
+                          <span
+                            className={`text-[11px] font-mono font-semibold px-2 py-1 rounded-lg border ${
+                              diff > 0
+                                ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                : 'bg-blue-50 text-blue-900 border-blue-200'
+                            }`}
+                          >
+                            {diff > 0
+                              ? `Balance due: ${formatPriceValue(diff)} EMR`
+                              : `Overpaid: ${formatPriceValue(Math.abs(diff))} EMR`}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setLinkTx(null)}
+                      className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-xl cursor-pointer"
+                    >
+                      {busy ? 'Linking...' : 'Create & Link Bill'}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="space-y-3">
+                  <p className="text-xs text-slate-500">
+                    Choose a Pending bill or a bill not yet matched to a bank transaction. Both your business ledger and the buyer&apos;s bank history will be linked to it.
+                  </p>
+                  <FindBar
+                    value={linkExistingSearch}
+                    onChange={setLinkExistingSearch}
+                    placeholder="Search bill ID, buyer, item..."
+                    matchCount={linkableExistingBills.length}
+                    totalCount={merchantBills.length}
+                    compact
+                  />
+                  {linkableExistingBills.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-6 text-center bg-slate-50 border border-slate-200 rounded-xl">
+                      No pending or unlinked business bills found. Switch to &ldquo;Create New Bill&rdquo; to make one now.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl max-h-72 overflow-y-auto">
+                      {linkableExistingBills.map((b) => (
+                        <div
+                          key={b.id}
+                          className="p-3 flex items-center justify-between gap-3 text-xs hover:bg-slate-50"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono font-bold text-slate-900">{b.docId}</span>
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                                {b.status}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-600 truncate">
+                              {b.buyerUsername} ({b.buyerCitizenDocId}) · {b.items.length} item
+                              {b.items.length === 1 ? '' : 's'}
+                            </p>
+                            {b.note && (
+                              <p className="text-[10px] text-slate-400 truncate">{b.note}</p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-mono font-bold text-slate-900 tabular-nums">
+                              {formatPriceValue(b.totalEmr)} EMR
+                            </span>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleLinkToExistingBill(b)}
+                              className="px-2.5 py-1.5 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg cursor-pointer"
+                            >
+                              Link This Bill
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       <BillReceiptModal

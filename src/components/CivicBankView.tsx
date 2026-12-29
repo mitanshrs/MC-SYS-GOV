@@ -92,7 +92,11 @@ import { BankAccountType, BankTransaction, BillLineItem, CardNetwork, CardType, 
 import { CitizenCodeInput } from './CitizenCodeInput';
 import { BillReceiptModal } from './BillReceiptModal';
 import { CollapsibleBillItemsEditor } from './BillItemsEditor';
-import { buildSyntheticBillFromTx, createTransactionBill } from '../lib/billReceipts';
+import {
+  buildSyntheticBillFromTx,
+  createTransactionBill,
+  isBuySellTransaction,
+} from '../lib/billReceipts';
 import { FindBar } from './FindBar';
 import { PinPromptModal } from './PinPromptModal';
 import { BankSecurityPinsPanel } from './BankSecurityPinsPanel';
@@ -2880,42 +2884,30 @@ export function CivicBankView({
     await runSafe(async () => {
       if (isMatUpi) {
         const matNote = upiMemo.trim() || `MAT UPI Pay (${formatMat(safeIon)}) to ${receiverDisplay}`;
-        const matItems: BillLineItem[] =
+        const createdMatUpiBill =
           upiItems.length > 0
-            ? upiItems
-            : [
-                {
-                  id: `li_umat_${Date.now()}`,
-                  name: matNote.slice(0, 80),
-                  qty: 1,
-                  unitPriceEmr: roundEmrPrice(equivEmr),
-                  unitPriceIon: safeIon,
-                  totalEmr: roundEmrPrice(equivEmr),
-                  totalIon: safeIon,
-                },
-              ];
-        const matSub = roundEmrPrice(matItems.reduce((s, it) => s + it.totalEmr, 0));
-        const createdMatUpiBill = await createTransactionBill({
-          upsertDoc,
-          txId,
-          paymentMode: 'UPI',
-          isCashRegistered: false,
-          buyerCitizenDocId: activeBank.citizenDocId || 'UNKNOWN',
-          buyerUsername: senderHolder,
-          sellerMerchantDocId: resolvedUpiRecipient.merchant?.docId,
-          sellerName: receiverCounterparty,
-          sellerCitizenDocId: targetBank.citizenDocId,
-          branchCode: activeBank.branchCode,
-          items: matItems,
-          subtotalEmr: matSub > 0 ? matSub : equivEmr,
-          taxEmr: 0,
-          totalEmr: roundEmrPrice(equivEmr),
-          totalIon: safeIon,
-          status: 'Paid',
-          note: matNote,
-          madeByMark: operatorSession?.officialMark || `CZ:${senderHolder}`,
-          scopeCode: 'MAT',
-        });
+            ? await createTransactionBill({
+                upsertDoc,
+                txId,
+                paymentMode: 'UPI',
+                isCashRegistered: false,
+                buyerCitizenDocId: activeBank.citizenDocId || 'UNKNOWN',
+                buyerUsername: senderHolder,
+                sellerMerchantDocId: resolvedUpiRecipient.merchant?.docId,
+                sellerName: receiverCounterparty,
+                sellerCitizenDocId: targetBank.citizenDocId,
+                branchCode: activeBank.branchCode,
+                items: upiItems,
+                subtotalEmr: roundEmrPrice(upiItems.reduce((s, it) => s + it.totalEmr, 0)) || equivEmr,
+                taxEmr: 0,
+                totalEmr: roundEmrPrice(equivEmr),
+                totalIon: safeIon,
+                status: 'Paid',
+                note: matNote,
+                madeByMark: operatorSession?.officialMark || `CZ:${senderHolder}`,
+                scopeCode: 'MAT',
+              })
+            : null;
 
         await upsertDoc(
           'finance',
@@ -2934,8 +2926,9 @@ export function CivicBankView({
                 merchantId: resolvedUpiRecipient.merchant?.id,
                 merchantDocId: resolvedUpiRecipient.merchant?.docId,
                 merchantName: receiverBusinessName,
-                billDocId: createdMatUpiBill.docId,
-                billItems: createdMatUpiBill.items,
+                ...(createdMatUpiBill
+                  ? { billDocId: createdMatUpiBill.docId, billItems: createdMatUpiBill.items }
+                  : {}),
                 note: matNote,
               },
               ...(activeBank.transactions || []),
@@ -2968,8 +2961,9 @@ export function CivicBankView({
                 merchantId: resolvedUpiRecipient.merchant?.id,
                 merchantDocId: resolvedUpiRecipient.merchant?.docId,
                 merchantName: receiverBusinessName,
-                billDocId: createdMatUpiBill.docId,
-                billItems: createdMatUpiBill.items,
+                ...(createdMatUpiBill
+                  ? { billDocId: createdMatUpiBill.docId, billItems: createdMatUpiBill.items }
+                  : {}),
                 note:
                   upiMemo.trim() ||
                   `MAT UPI Received (${formatMat(safeIon)}) from ${senderHolder} via ${receiverDisplay}`,
@@ -2990,7 +2984,10 @@ export function CivicBankView({
         setUpiMemo('');
         setUpiTargetInput('');
         setUpiItems([]);
-        notify(`MAT UPI ${txId}: Sent ${formatMat(safeIon)} to ${receiverDisplay} (${createdMatUpiBill.docId})`, 'success');
+        notify(
+          `MAT UPI ${txId}: Sent ${formatMat(safeIon)} to ${receiverDisplay}${createdMatUpiBill ? ` (${createdMatUpiBill.docId})` : ''}`,
+          'success'
+        );
         return;
       }
 
@@ -2999,40 +2996,30 @@ export function CivicBankView({
         (usingRuPayCredit && ruPayCard
           ? `RuPay Credit UPI (•••• ${ruPayCard.cardLast4} · Pay Later · 0% Tax) to ${receiverDisplay}`
           : `UPI Pay to ${receiverDisplay}`);
-      const emrUpiBillItems: BillLineItem[] =
+      const createdUpiBill =
         upiItems.length > 0
-          ? upiItems
-          : [
-              {
-                id: `li_upi_${Date.now()}`,
-                name: upiBillNote.slice(0, 80),
-                qty: 1,
-                unitPriceEmr: roundEmrPrice(upiAmountEmr),
-                totalEmr: roundEmrPrice(upiAmountEmr),
-              },
-            ];
-      const emrUpiSub = roundEmrPrice(emrUpiBillItems.reduce((s, it) => s + it.totalEmr, 0));
-      const createdUpiBill = await createTransactionBill({
-        upsertDoc,
-        txId,
-        paymentMode: usingRuPayCredit ? 'CreditCard' : 'UPI',
-        isCashRegistered: false,
-        buyerCitizenDocId: activeBank.citizenDocId || 'UNKNOWN',
-        buyerUsername: senderHolder,
-        sellerMerchantDocId: resolvedUpiRecipient.merchant?.docId,
-        sellerName: receiverCounterparty,
-        sellerCitizenDocId: targetBank.citizenDocId,
-        branchCode: activeBank.branchCode,
-        items: emrUpiBillItems,
-        subtotalEmr: emrUpiSub > 0 ? emrUpiSub : upiAmountEmr,
-        taxEmr: 0,
-        totalEmr: roundEmrPrice(upiAmountEmr),
-        totalIon: emrPerIon > 0 ? roundIonTenths(upiAmountEmr / emrPerIon) : undefined,
-        status: 'Paid',
-        note: upiBillNote,
-        madeByMark: operatorSession?.officialMark || `CZ:${senderHolder}`,
-        scopeCode: usingRuPayCredit ? 'RUPAY' : 'UPI',
-      });
+          ? await createTransactionBill({
+              upsertDoc,
+              txId,
+              paymentMode: usingRuPayCredit ? 'CreditCard' : 'UPI',
+              isCashRegistered: false,
+              buyerCitizenDocId: activeBank.citizenDocId || 'UNKNOWN',
+              buyerUsername: senderHolder,
+              sellerMerchantDocId: resolvedUpiRecipient.merchant?.docId,
+              sellerName: receiverCounterparty,
+              sellerCitizenDocId: targetBank.citizenDocId,
+              branchCode: activeBank.branchCode,
+              items: upiItems,
+              subtotalEmr: roundEmrPrice(upiItems.reduce((s, it) => s + it.totalEmr, 0)) || upiAmountEmr,
+              taxEmr: 0,
+              totalEmr: roundEmrPrice(upiAmountEmr),
+              totalIon: emrPerIon > 0 ? roundIonTenths(upiAmountEmr / emrPerIon) : undefined,
+              status: 'Paid',
+              note: upiBillNote,
+              madeByMark: operatorSession?.officialMark || `CZ:${senderHolder}`,
+              scopeCode: usingRuPayCredit ? 'RUPAY' : 'UPI',
+            })
+          : null;
 
       if (usingRuPayCredit && ruPayCard) {
         // Pay via RuPay Credit Card on UPI (Pay Later!)
@@ -3069,8 +3056,9 @@ export function CivicBankView({
                 paymentMethod: 'CreditSpend',
                 cardTaxEmr: 0,
                 cardTaxPaidBy: 'Free',
-                billDocId: createdUpiBill.docId,
-                billItems: createdUpiBill.items,
+                ...(createdUpiBill
+                  ? { billDocId: createdUpiBill.docId, billItems: createdUpiBill.items }
+                  : {}),
                 note: upiBillNote,
               },
               ...(cardLinkedBank.transactions || []),
@@ -3103,8 +3091,9 @@ export function CivicBankView({
                 merchantId: resolvedUpiRecipient.merchant?.id,
                 merchantDocId: resolvedUpiRecipient.merchant?.docId,
                 merchantName: receiverBusinessName,
-                billDocId: createdUpiBill.docId,
-                billItems: createdUpiBill.items,
+                ...(createdUpiBill
+                  ? { billDocId: createdUpiBill.docId, billItems: createdUpiBill.items }
+                  : {}),
                 note: upiBillNote,
               },
               ...(activeBank.transactions || []),
@@ -3139,8 +3128,9 @@ export function CivicBankView({
               merchantId: resolvedUpiRecipient.merchant?.id,
               merchantDocId: resolvedUpiRecipient.merchant?.docId,
               merchantName: receiverBusinessName,
-              billDocId: createdUpiBill.docId,
-              billItems: createdUpiBill.items,
+              ...(createdUpiBill
+                ? { billDocId: createdUpiBill.docId, billItems: createdUpiBill.items }
+                : {}),
               note:
                 upiMemo.trim() ||
                 `UPI Received from ${senderHolder}${usingRuPayCredit ? ' (RuPay Credit)' : ''} via ${receiverDisplay}`,
@@ -3176,8 +3166,8 @@ export function CivicBankView({
       setUpiItems([]);
       notify(
         usingRuPayCredit
-          ? `RuPay Credit UPI ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay} (${createdUpiBill.docId})${ptsNote}`
-          : `UPI Payment ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay} (${createdUpiBill.docId})${ptsNote}`,
+          ? `RuPay Credit UPI ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay}${createdUpiBill ? ` (${createdUpiBill.docId})` : ''}${ptsNote}`
+          : `UPI Payment ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay}${createdUpiBill ? ` (${createdUpiBill.docId})` : ''}${ptsNote}`,
         'success'
       );
     });
@@ -6266,7 +6256,7 @@ export function CivicBankView({
                     items={upiItems}
                     onChange={(next) => handleUpiItemsChange(next, upiCurrency)}
                     emrPerIon={emrPerIon}
-                    toggleLabel="Billing Items (optional · auto-fills amount)"
+                    toggleLabel="Add Billing Items (only if buying/selling)"
                     title="UPI Billing Items"
                   />
                   <button
@@ -6653,31 +6643,36 @@ export function CivicBankView({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 pt-1">
-                            {activeBank && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const matchedBill = bills.find(
-                                    (b) =>
-                                      (tx.billDocId && b.docId === tx.billDocId) ||
-                                      (tx.txId && b.txId === tx.txId)
-                                  );
-                                  setActiveBillModal(
-                                    matchedBill ||
-                                      buildSyntheticBillFromTx({
-                                        tx,
-                                        bank: activeBank,
-                                        citizen: targetCitizen || undefined,
-                                        emrPerIon,
-                                      })
-                                  );
-                                }}
-                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
-                              >
-                                <Receipt className="w-3 h-3 text-emerald-700" />
-                                <span>View Bill</span>
-                              </button>
-                            )}
+                            {activeBank && (() => {
+                              const matchedBill = bills.find(
+                                (b) =>
+                                  (tx.billDocId && b.docId === tx.billDocId) ||
+                                  (tx.txId && b.txId === tx.txId)
+                              );
+                              if (!isBuySellTransaction({ tx, linkedBill: matchedBill })) {
+                                return null;
+                              }
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveBillModal(
+                                      matchedBill ||
+                                        buildSyntheticBillFromTx({
+                                          tx,
+                                          bank: activeBank,
+                                          citizen: targetCitizen || undefined,
+                                          emrPerIon,
+                                        })
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+                                >
+                                  <Receipt className="w-3 h-3 text-emerald-700" />
+                                  <span>View Bill</span>
+                                </button>
+                              );
+                            })()}
                             {!readOnly && activeBank && (
                               <TransactionRefundControl
                                 tx={tx}
