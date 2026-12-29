@@ -3051,7 +3051,9 @@ export function PlotMapperView({
                               </span>
                               {u.ownedPlot ? (
                                 <span className="text-amber-800 font-semibold truncate">
-                                  Owned: {getOwnershipDisplayLabel(u.ownedPlot, citizens)}
+                                  {effectiveReadOnly
+                                    ? 'Owned'
+                                    : `Owned: ${getOwnershipDisplayLabel(u.ownedPlot, citizens)}`}
                                 </span>
                               ) : !effectiveReadOnly ? (
                                 <button

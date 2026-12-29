@@ -1069,7 +1069,9 @@ export function WorldMapView({
       const hay = [
         pl.name,
         pl.docId,
-        pl.citizenDocId,
+        canEdit || !pl.apartmentComplexName || resolvePlotOwnershipKind(pl) !== 'private_person'
+          ? pl.citizenDocId
+          : '',
         pl.areaCode,
         pl.districtName,
         pl.sectionName,
@@ -1085,7 +1087,7 @@ export function WorldMapView({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [plots, apartmentComplexFeatureNames, kindFilter, areaFilter, searchQuery, searchedPinTarget]);
+  }, [plots, apartmentComplexFeatureNames, kindFilter, areaFilter, searchQuery, searchedPinTarget, canEdit]);
 
   // Group stacked plots sharing exact X/Z footprint
   const stackedPlotPeersMap = useMemo(() => {
@@ -5637,22 +5639,27 @@ export function WorldMapView({
                           : item.kind === 'gov_land' || item.kind === 'gov_office'
                           ? 'government'
                           : undefined);
-                      const ownerLabel = ownKind
-                        ? getOwnershipDisplayLabel(
-                            {
-                              ownershipType: ownKind,
-                              plotType: item.kind === 'store' ? 'shop' : undefined,
-                              ownerCitizenDocId: item.ownerCitizenDocId,
-                              ownerBusinessDocId: item.ownerBusinessDocId || item.merchantDocId,
-                              ownerBusinessName:
-                                item.ownerBusinessName ||
-                                (item.kind === 'store' ? item.name : undefined),
-                              ownerGroupLabel: item.ownerGroupLabel,
-                              apartmentComplexName: item.apartmentComplexName,
-                            },
-                            citizens
-                          )
-                        : '';
+                      const isApartmentFeature =
+                        item.kind === 'apartment' || Boolean(item.apartmentComplexName);
+                      const hideAptPersonalOwner =
+                        !canEdit && isApartmentFeature && ownKind === 'private_person';
+                      const ownerLabel =
+                        ownKind && !hideAptPersonalOwner
+                          ? getOwnershipDisplayLabel(
+                              {
+                                ownershipType: ownKind,
+                                plotType: item.kind === 'store' ? 'shop' : undefined,
+                                ownerCitizenDocId: item.ownerCitizenDocId,
+                                ownerBusinessDocId: item.ownerBusinessDocId || item.merchantDocId,
+                                ownerBusinessName:
+                                  item.ownerBusinessName ||
+                                  (item.kind === 'store' ? item.name : undefined),
+                                ownerGroupLabel: item.ownerGroupLabel,
+                                apartmentComplexName: item.apartmentComplexName,
+                              },
+                              citizens
+                            )
+                          : '';
                       const generatedFlats =
                         complexName && (item.floorCount || 0) > 0 && (item.unitsPerFloor || 0) > 0
                           ? generateApartmentBlockFlats(
@@ -5702,7 +5709,9 @@ export function WorldMapView({
                               <span
                                 className={`px-2 py-0.5 font-semibold rounded border ${OWNERSHIP_KIND_BADGE_CLASSES[ownKind]}`}
                               >
-                                {OWNERSHIP_KIND_LABELS[ownKind]}: {ownerLabel}
+                                {ownerLabel
+                                  ? `${OWNERSHIP_KIND_LABELS[ownKind]}: ${ownerLabel}`
+                                  : OWNERSHIP_KIND_LABELS[ownKind]}
                               </span>
                             )}
                             {item.housingPrefix && (item.kind === 'housing_area' || item.kind === 'section') && (
@@ -5807,7 +5816,9 @@ export function WorldMapView({
                                                 </div>
                                                 {u.ownedPlot ? (
                                                   <span className="text-amber-800 font-semibold truncate">
-                                                    Owned: {getOwnershipDisplayLabel(u.ownedPlot, citizens)}
+                                                    {canEdit
+                                                      ? `Owned: ${getOwnershipDisplayLabel(u.ownedPlot, citizens)}`
+                                                      : 'Owned'}
                                                   </span>
                                                 ) : onClaimAreaFromMap ? (
                                                   <div className="flex items-center gap-1.5 shrink-0">
@@ -5953,7 +5964,9 @@ export function WorldMapView({
                                                     </div>
                                                     {u.ownedPlot ? (
                                                       <span className="text-amber-800 font-semibold truncate">
-                                                        Owned: {getOwnershipDisplayLabel(u.ownedPlot, citizens)}
+                                                        {canEdit
+                                                          ? `Owned: ${getOwnershipDisplayLabel(u.ownedPlot, citizens)}`
+                                                          : 'Owned'}
                                                       </span>
                                                     ) : onClaimAreaFromMap ? (
                                                       <div className="flex items-center gap-1.5 shrink-0">
@@ -6102,7 +6115,9 @@ export function WorldMapView({
                                                 </div>
                                                 {u.ownedPlot ? (
                                                   <span className="text-amber-800 font-semibold truncate">
-                                                    Owned: {getOwnershipDisplayLabel(u.ownedPlot, citizens)}
+                                                    {canEdit
+                                                      ? `Owned: ${getOwnershipDisplayLabel(u.ownedPlot, citizens)}`
+                                                      : 'Owned'}
                                                   </span>
                                                 ) : onClaimAreaFromMap ? (
                                                   <button
@@ -6662,7 +6677,13 @@ export function WorldMapView({
                             : selected.item.name}
                         </h3>
                         <p className="text-[11px] font-mono text-slate-500 tabular-nums">
-                          {selected.item.docId} · Owner {getOwnershipDisplayLabel(selected.item, citizens)} · {selected.item.areaCode}
+                          {selected.item.docId} ·{' '}
+                          {!canEdit &&
+                          selected.item.apartmentComplexName &&
+                          resolvePlotOwnershipKind(selected.item) === 'private_person'
+                            ? 'Owned'
+                            : `Owner ${getOwnershipDisplayLabel(selected.item, citizens)}`}{' '}
+                          · {selected.item.areaCode}
                         </p>
                       </div>
                       <button
@@ -6912,7 +6933,10 @@ export function WorldMapView({
                           {pl.name} ({pl.docId})
                         </p>
                         <p className="text-[10px] font-mono text-slate-500 tabular-nums mt-0.5">
-                          PIN {pl.pinCode || deriveBoxPinInfo(pl.minX, pl.maxX, pl.minZ, pl.maxZ).primaryPin} · ({pl.minX},{pl.minZ}) · {pl.citizenDocId}
+                          PIN {pl.pinCode || deriveBoxPinInfo(pl.minX, pl.maxX, pl.minZ, pl.maxZ).primaryPin} · ({pl.minX},{pl.minZ})
+                          {canEdit || !pl.apartmentComplexName || resolvePlotOwnershipKind(pl) !== 'private_person'
+                            ? ` · ${pl.citizenDocId}`
+                            : ' · Owned'}
                         </p>
                       </div>
                       <span className="px-1.5 py-0.5 text-[10px] font-medium rounded border bg-amber-50 text-amber-900 border-amber-300 shrink-0">

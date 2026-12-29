@@ -347,6 +347,9 @@ export interface UnifiedCitizenTxRow {
   bill: TransactionBill;
   source: 'bill' | 'bank';
   bankDocId?: string;
+  scope: 'personal' | 'business';
+  businessName?: string;
+  merchantDocId?: string;
 }
 
 export function findAllCitizenTransactionsAndBills(params: {
@@ -354,15 +357,19 @@ export function findAllCitizenTransactionsAndBills(params: {
   citizens: Citizen[];
   bankAccounts: FinanceRecord[];
   bills: TransactionBill[];
+  merchants?: FinanceRecord[];
   emrPerIon: number;
 }): {
   matchedCitizens: Citizen[];
+  matchedMerchants: FinanceRecord[];
   rows: UnifiedCitizenTxRow[];
 } {
   const q = params.query.trim().toLowerCase();
   if (!q) {
-    return { matchedCitizens: [], rows: [] };
+    return { matchedCitizens: [], matchedMerchants: [], rows: [] };
   }
+
+  const allMerchants = params.merchants || [];
 
   // Exact match preferred when someone types exact CZ ID or username; otherwise substring
   const exactCitizens = params.citizens.filter(
@@ -383,6 +390,35 @@ export function findAllCitizenTransactionsAndBills(params: {
   matchedDocIds.add(q);
   matchedUsernames.add(q);
 
+  // Match businesses owned/managed by matched citizens OR directly matching the search query
+  const matchedMerchants = allMerchants.filter((m) => {
+    const mDocLower = (m.docId || '').toLowerCase();
+    const mNameLower = (m.businessName || '').toLowerCase();
+    const ownerLower = (m.citizenDocId || '').toLowerCase();
+    const isManager = (m.managerCitizenDocIds || []).some((id) =>
+      matchedDocIds.has(id.toLowerCase())
+    );
+    const isOwner = ownerLower && matchedDocIds.has(ownerLower);
+    const isDirectQuery =
+      mDocLower === q ||
+      mNameLower === q ||
+      (exactCitizens.length === 0 && (mDocLower.includes(q) || (mNameLower && mNameLower.includes(q))));
+    return Boolean(isOwner || isManager || isDirectQuery);
+  });
+
+  const merchantByDocId = new Map<string, FinanceRecord>();
+  const matchedMerchantDocIds = new Set<string>();
+  const matchedMerchantBankIds = new Set<string>();
+  const matchedMerchantBankDocIds = new Set<string>();
+  for (const m of allMerchants) {
+    if (m.docId) merchantByDocId.set(m.docId.toLowerCase(), m);
+  }
+  for (const m of matchedMerchants) {
+    if (m.docId) matchedMerchantDocIds.add(m.docId.toLowerCase());
+    if (m.bankAccountId) matchedMerchantBankIds.add(m.bankAccountId);
+    if (m.bankDocId) matchedMerchantBankDocIds.add(m.bankDocId.toLowerCase());
+  }
+
   const billsByTxId = new Map<string, TransactionBill>();
   const billsByDocId = new Map<string, TransactionBill>();
   for (const b of params.bills) {
@@ -392,14 +428,23 @@ export function findAllCitizenTransactionsAndBills(params: {
 
   const rows: UnifiedCitizenTxRow[] = [];
   const coveredBillIds = new Set<string>();
-  const coveredTxIds = new Set<string>();
 
-  // 1. All matching bank transactions across banks owned by matched citizens
+  // 1. All matching bank transactions across personal & business banks owned/managed by matched citizens or matched merchants
   for (const bank of params.bankAccounts) {
     const ownerDocIdLower = (bank.citizenDocId || '').toLowerCase();
     const isMatchedOwner = matchedDocIds.has(ownerDocIdLower);
-    if (!isMatchedOwner) continue;
+    const isMatchedMerchantBank =
+      matchedMerchantBankIds.has(bank.id) ||
+      (bank.docId ? matchedMerchantBankDocIds.has(bank.docId.toLowerCase()) : false);
+    if (!isMatchedOwner && !isMatchedMerchantBank) continue;
+
     const ownerCitizen = params.citizens.find((c) => c.docId === bank.citizenDocId);
+    const linkedMerchant = allMerchants.find(
+      (m) =>
+        m.bankAccountId === bank.id ||
+        (m.bankDocId && bank.docId && m.bankDocId.toLowerCase() === bank.docId.toLowerCase())
+    );
+    const isBusinessBank = bank.accountType === 'Business' || Boolean(linkedMerchant);
 
     for (const tx of bank.transactions || []) {
       const txKey = (tx.txId || '').toLowerCase();
@@ -412,9 +457,6 @@ export function findAllCitizenTransactionsAndBills(params: {
       if (linkedBill) {
         coveredBillIds.add(linkedBill.id);
       }
-      if (txKey) {
-        coveredTxIds.add(txKey);
-      }
 
       const effectiveBill =
         linkedBill ||
@@ -424,6 +466,20 @@ export function findAllCitizenTransactionsAndBills(params: {
           citizen: ownerCitizen,
           emrPerIon: params.emrPerIon,
         });
+
+      const billMerchantDocId = (effectiveBill.sellerMerchantDocId || tx.merchantDocId || linkedMerchant?.docId || '').trim();
+      const resolvedMerchant = billMerchantDocId
+        ? merchantByDocId.get(billMerchantDocId.toLowerCase())
+        : linkedMerchant;
+      const isBusinessRow =
+        isBusinessBank ||
+        Boolean(billMerchantDocId) ||
+        tx.type === 'MerchantSale' ||
+        tx.type === 'QuickPay';
+      const businessName =
+        resolvedMerchant?.businessName ||
+        tx.merchantName ||
+        (isBusinessBank ? bank.accountLabel || effectiveBill.sellerName : undefined);
 
       const signedAmountEmr = round2(tx.amountEmr ?? 0);
       const absEmr = Math.abs(signedAmountEmr) || effectiveBill.totalEmr;
@@ -445,28 +501,53 @@ export function findAllCitizenTransactionsAndBills(params: {
         bill: effectiveBill,
         source: linkedBill ? 'bill' : 'bank',
         bankDocId: bank.docId,
+        scope: isBusinessRow ? 'business' : 'personal',
+        businessName: isBusinessRow ? businessName : undefined,
+        merchantDocId: billMerchantDocId || undefined,
       });
     }
   }
 
-  // 2. All standalone / cash-registered bills matching buyer CZ ID, buyer username, or seller CZ ID
+  // Track all bill txIds covered by a bank row so standalone duplicate bills are skipped
+  const coveredBillTxLower = new Set<string>();
+  for (const r of rows) {
+    if (r.txId) coveredBillTxLower.add(r.txId.toLowerCase());
+  }
+
+  // 2. All standalone / cash-registered / business bills matching buyer, seller CZ ID, owned/managed merchant, or business name
   for (const bill of params.bills) {
     if (coveredBillIds.has(bill.id)) continue;
     const txLower = (bill.txId || '').toLowerCase();
-    if (txLower && coveredTxIds.has(txLower)) continue;
+    if (txLower && coveredBillTxLower.has(txLower)) continue;
 
     const buyerIdLower = (bill.buyerCitizenDocId || '').toLowerCase();
     const buyerUserLower = (bill.buyerUsername || '').toLowerCase();
     const sellerIdLower = (bill.sellerCitizenDocId || '').toLowerCase();
+    const sellerMerchantLower = (bill.sellerMerchantDocId || '').toLowerCase();
+    const sellerNameLower = (bill.sellerName || '').toLowerCase();
 
     const isBuyerMatch =
       matchedDocIds.has(buyerIdLower) ||
       matchedUsernames.has(buyerUserLower) ||
       (exactCitizens.length === 0 && (buyerIdLower.includes(q) || buyerUserLower.includes(q)));
-    const isSellerMatch =
-      sellerIdLower && matchedDocIds.has(sellerIdLower);
+    const isSellerCitizenMatch =
+      Boolean(sellerIdLower) && matchedDocIds.has(sellerIdLower);
+    const isSellerMerchantMatch =
+      (Boolean(sellerMerchantLower) && matchedMerchantDocIds.has(sellerMerchantLower)) ||
+      (exactCitizens.length === 0 &&
+        ((Boolean(sellerMerchantLower) && sellerMerchantLower.includes(q)) ||
+          (Boolean(sellerNameLower) && sellerNameLower.includes(q))));
 
-    if (!isBuyerMatch && !isSellerMatch) continue;
+    if (!isBuyerMatch && !isSellerCitizenMatch && !isSellerMerchantMatch) continue;
+
+    const resolvedMerchant = sellerMerchantLower
+      ? merchantByDocId.get(sellerMerchantLower)
+      : undefined;
+    const isBusinessRow =
+      Boolean(bill.sellerMerchantDocId) ||
+      isSellerMerchantMatch ||
+      (Boolean(resolvedMerchant));
+    const isIncoming = isSellerCitizenMatch || isSellerMerchantMatch;
 
     const tsIso = getBillTimestampIso(bill);
     rows.push({
@@ -484,15 +565,20 @@ export function findAllCitizenTransactionsAndBills(params: {
       paymentMode: bill.paymentMode,
       isCashRegistered: bill.isCashRegistered,
       amountEmr: bill.totalEmr,
-      signedAmountEmr: isBuyerMatch ? -bill.totalEmr : bill.totalEmr,
+      signedAmountEmr: isIncoming && !isBuyerMatch ? bill.totalEmr : -bill.totalEmr,
       amountIon: bill.totalIon,
       status: bill.status,
       itemCount: bill.items?.length || 0,
       bill,
       source: 'bill',
+      scope: isBusinessRow ? 'business' : 'personal',
+      businessName: isBusinessRow
+        ? resolvedMerchant?.businessName || bill.sellerName || bill.sellerMerchantDocId
+        : undefined,
+      merchantDocId: bill.sellerMerchantDocId,
     });
   }
 
   rows.sort((a, b) => (b.timestampIso || '').localeCompare(a.timestampIso || ''));
-  return { matchedCitizens, rows };
+  return { matchedCitizens, matchedMerchants, rows };
 }

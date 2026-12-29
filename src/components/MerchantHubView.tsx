@@ -22,6 +22,7 @@ import {
   emrToIon,
   formatMat,
   generateAvailablePaymentNumber,
+  formatPriceValue,
   generateBankTxId,
   generateDocId,
   ionToEmr,
@@ -50,6 +51,7 @@ import {
   buildSyntheticBillFromTx,
   calculateBillTotals,
   createTransactionBill,
+  getBillTimestampIso,
 } from '../lib/billReceipts';
 
 const BUSINESS_CATEGORIES = [
@@ -122,10 +124,17 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
 
   const visibleMerchants = useMemo(() => {
     if (scopedCitizenDocId) {
-      return merchants.filter((m) => m.citizenDocId === scopedCitizenDocId);
+      const czLower = scopedCitizenDocId.toLowerCase();
+      return merchants.filter(
+        (m) =>
+          (m.citizenDocId || '').toLowerCase() === czLower ||
+          (m.managerCitizenDocIds || []).some((id) => id.toLowerCase() === czLower)
+      );
     }
     return merchants;
   }, [merchants, scopedCitizenDocId]);
+
+  const [bizBillFilter, setBizBillFilter] = useState<'all' | 'cash' | 'online' | 'pending' | 'refunded'>('all');
 
   const [selectedMerchantId, setSelectedMerchantId] = useState<string>('');
   const [showRegisterForm, setShowRegisterForm] = useState<boolean>(false);
@@ -487,12 +496,36 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
     return out;
   }, [activeMerchant, mapFeatures]);
 
-  const merchantCashBills = useMemo(() => {
+  const merchantBills = useMemo(() => {
     if (!activeMerchant) return [];
-    return bills.filter(
-      (b) => b.isCashRegistered && b.sellerMerchantDocId === activeMerchant.docId
-    );
+    const mDocLower = activeMerchant.docId.toLowerCase();
+    const mNameLower = (activeMerchant.businessName || '').trim().toLowerCase();
+    return bills
+      .filter((b) => {
+        if (b.sellerMerchantDocId && b.sellerMerchantDocId.toLowerCase() === mDocLower) {
+          return true;
+        }
+        if (
+          !b.sellerMerchantDocId &&
+          mNameLower &&
+          (b.sellerName || '').trim().toLowerCase() === mNameLower
+        ) {
+          return true;
+        }
+        return false;
+      })
+      .sort((a, b) => getBillTimestampIso(b).localeCompare(getBillTimestampIso(a)));
   }, [activeMerchant, bills]);
+
+  const filteredMerchantBills = useMemo(() => {
+    return merchantBills.filter((b) => {
+      if (bizBillFilter === 'cash') return b.isCashRegistered || b.paymentMode === 'Cash';
+      if (bizBillFilter === 'online') return !b.isCashRegistered && b.paymentMode !== 'Cash';
+      if (bizBillFilter === 'pending') return b.status === 'Pending';
+      if (bizBillFilter === 'refunded') return b.status === 'Refunded';
+      return true;
+    });
+  }, [merchantBills, bizBillFilter]);
 
   const handlePosItemsChange = (next: BillLineItem[]) => {
     setPosItems(next);
@@ -3574,47 +3607,92 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                   </div>
                 )}
 
-                {merchantCashBills.length > 0 && (
-                  <div className="pt-3 border-t border-slate-200 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-bold text-amber-900">
-                        Registered Cash Bills ({merchantCashBills.length})
-                      </p>
-                      <span className="text-[10px] font-mono text-amber-700">
-                        Cash Register
-                      </span>
-                    </div>
-                    <div className="divide-y divide-amber-100 max-h-48 overflow-y-auto bg-amber-50/40 border border-amber-200 rounded-xl px-3">
-                      {merchantCashBills.slice(0, 20).map((b) => (
-                        <div
-                          key={b.id}
-                          className="py-2 flex items-center justify-between gap-2 text-xs"
+                <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-slate-900">
+                      All Business Bills ({merchantBills.length})
+                    </p>
+                    <div className="flex flex-wrap gap-1">
+                      {(
+                        [
+                          { id: 'all', label: 'All' },
+                          { id: 'cash', label: 'Cash' },
+                          { id: 'online', label: 'Online' },
+                          { id: 'pending', label: 'Pending' },
+                          { id: 'refunded', label: 'Refunded' },
+                        ] as const
+                      ).map((chip) => (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          onClick={() => setBizBillFilter(chip.id)}
+                          className={`px-2 py-0.5 text-[10px] font-semibold rounded cursor-pointer ${
+                            bizBillFilter === chip.id
+                              ? 'bg-slate-900 text-white'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
                         >
-                          <div className="min-w-0">
-                            <p className="font-semibold text-slate-900 truncate">
-                              {b.buyerUsername} ({b.buyerCitizenDocId})
-                            </p>
-                            <p className="text-[10px] font-mono text-slate-600 truncate">
-                              {b.docId} · {b.items.length} item{b.items.length === 1 ? '' : 's'}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className="font-mono font-bold text-amber-900 tabular-nums">
-                              {b.totalEmr.toLocaleString()} EMR
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setActiveBillModal(b)}
-                              className="px-2 py-1 text-[10px] font-semibold bg-white border border-amber-300 text-amber-900 rounded hover:bg-amber-100 cursor-pointer"
-                            >
-                              Bill
-                            </button>
-                          </div>
-                        </div>
+                          {chip.label}
+                        </button>
                       ))}
                     </div>
                   </div>
-                )}
+                  {filteredMerchantBills.length === 0 ? (
+                    <p className="text-[11px] text-slate-500 py-3 text-center bg-slate-50 border border-slate-200 rounded-xl">
+                      No business bills match this filter yet.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 max-h-60 overflow-y-auto bg-slate-50/60 border border-slate-200 rounded-xl px-3">
+                      {filteredMerchantBills.slice(0, 40).map((b) => {
+                        const isCash = b.isCashRegistered || b.paymentMode === 'Cash';
+                        return (
+                          <div
+                            key={b.id}
+                            className="py-2 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="font-semibold text-slate-900 truncate">
+                                  {b.buyerUsername} ({b.buyerCitizenDocId})
+                                </p>
+                                {isCash && (
+                                  <span className="text-[9px] font-mono font-semibold px-1 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200">
+                                    CASH
+                                  </span>
+                                )}
+                                {b.status === 'Pending' && (
+                                  <span className="text-[9px] font-mono font-semibold px-1 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200">
+                                    PENDING
+                                  </span>
+                                )}
+                                {b.status === 'Refunded' && (
+                                  <span className="text-[9px] font-mono font-semibold px-1 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                    REFUNDED
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[10px] font-mono text-slate-500 truncate">
+                                {b.docId} · {b.paymentMode} · {b.items.length} item{b.items.length === 1 ? '' : 's'}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-mono font-bold text-slate-900 tabular-nums">
+                                {formatPriceValue(b.totalEmr)} EMR
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setActiveBillModal(b)}
+                                className="px-2 py-1 text-[10px] font-semibold bg-white border border-slate-300 text-slate-800 rounded hover:bg-slate-100 cursor-pointer"
+                              >
+                                Bill
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </div>

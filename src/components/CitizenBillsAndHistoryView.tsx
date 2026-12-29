@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Banknote,
+  Building2,
   CreditCard,
   Landmark,
   Plus,
@@ -27,6 +28,7 @@ import { BillReceiptModal } from './BillReceiptModal';
 import { CitizenCodeInput } from './CitizenCodeInput';
 
 type HistoryFilter = 'all' | 'cash' | 'bank' | 'card' | 'upi' | 'refund';
+type BillScopeFilter = 'all' | 'personal' | 'business';
 
 interface CitizenBillsAndHistoryViewProps {
   scopedCitizen?: Citizen | null;
@@ -41,6 +43,7 @@ export function CitizenBillsAndHistoryView({
     registry,
     citizens,
     bankAccounts,
+    merchants,
     bills,
     operatorSession,
     upsertDoc,
@@ -53,6 +56,7 @@ export function CitizenBillsAndHistoryView({
   const [lookupQuery, setLookupQuery] = useState(
     scopedCitizen ? scopedCitizen.docId : ''
   );
+  const [scopeFilter, setScopeFilter] = useState<BillScopeFilter>('all');
   const [filter, setFilter] = useState<HistoryFilter>('all');
   const [textFilter, setTextFilter] = useState('');
   const [selectedBill, setSelectedBill] = useState<TransactionBill | null>(null);
@@ -60,6 +64,7 @@ export function CitizenBillsAndHistoryView({
   // Cash Transaction Registration drawer/form (for staff or citizen self-registering cash paid)
   const [showCashForm, setShowCashForm] = useState(false);
   const [cashBuyerId, setCashBuyerId] = useState(scopedCitizen?.docId || '');
+  const [cashSellerMerchantId, setCashSellerMerchantId] = useState('');
   const [cashSellerName, setCashSellerName] = useState('');
   const [cashItems, setCashItems] = useState<BillLineItem[]>([]);
   const [cashManualAmount, setCashManualAmount] = useState('');
@@ -67,53 +72,77 @@ export function CitizenBillsAndHistoryView({
   const [cashNote, setCashNote] = useState('');
   const [cashBusy, setCashBusy] = useState(false);
 
+  const availableBusinesses = useMemo(() => {
+    if (!isScoped) return merchants;
+    const czLower = scopedCitizen!.docId.toLowerCase();
+    return merchants.filter(
+      (m) =>
+        (m.citizenDocId || '').toLowerCase() === czLower ||
+        (m.managerCitizenDocIds || []).some((id) => id.toLowerCase() === czLower)
+    );
+  }, [isScoped, merchants, scopedCitizen]);
+
   const effectiveQuery = isScoped ? scopedCitizen!.docId : lookupQuery;
 
-  const { matchedCitizens, rows: allRows } = useMemo(
+  const { matchedCitizens, matchedMerchants, rows: allRows } = useMemo(
     () =>
       findAllCitizenTransactionsAndBills({
         query: effectiveQuery,
         citizens,
         bankAccounts,
         bills,
+        merchants,
         emrPerIon,
       }),
-    [effectiveQuery, citizens, bankAccounts, bills, emrPerIon]
+    [effectiveQuery, citizens, bankAccounts, bills, merchants, emrPerIon]
   );
 
-  // In staff mode when lookupQuery is blank, show most recent registered bills overall
+  // In staff mode when lookupQuery is blank, show most recent registered bills overall (personal + business)
   const recentAllBillsRows = useMemo(() => {
     if (isScoped || lookupQuery.trim().length > 0) return [];
     return bills
-      .map((b) => ({
-        key: `allbill_${b.id}`,
-        timestampIso:
-          typeof b.createdAt === 'string'
-            ? b.createdAt
-            : b.createdAt && typeof b.createdAt === 'object' && 'seconds' in (b.createdAt as object)
-            ? new Date(((b.createdAt as { seconds: number }).seconds || 0) * 1000).toISOString()
-            : '',
-        txId: b.txId,
-        billDocId: b.docId,
-        title:
-          b.items.length > 0
-            ? b.items.map((i) => `${i.qty}× ${i.name}`).join(', ')
-            : b.note || `${b.paymentMode} Bill`,
-        counterparty: `${b.buyerUsername} (${b.buyerCitizenDocId}) → ${b.sellerName || b.sellerMerchantDocId || 'Counterparty'}`,
-        paymentMode: b.paymentMode,
-        isCashRegistered: b.isCashRegistered,
-        amountEmr: b.totalEmr,
-        signedAmountEmr: -b.totalEmr,
-        amountIon: b.totalIon,
-        status: b.status,
-        itemCount: b.items.length,
-        bill: b,
-        source: 'bill' as const,
-        bankDocId: undefined,
-      }))
+      .map((b) => {
+        const linkedMerchant = b.sellerMerchantDocId
+          ? merchants.find(
+              (m) => (m.docId || '').toLowerCase() === b.sellerMerchantDocId!.toLowerCase()
+            )
+          : undefined;
+        const isBiz = Boolean(b.sellerMerchantDocId) || Boolean(linkedMerchant);
+        return {
+          key: `allbill_${b.id}`,
+          timestampIso:
+            typeof b.createdAt === 'string'
+              ? b.createdAt
+              : b.createdAt && typeof b.createdAt === 'object' && 'seconds' in (b.createdAt as object)
+              ? new Date(((b.createdAt as { seconds: number }).seconds || 0) * 1000).toISOString()
+              : '',
+          txId: b.txId,
+          billDocId: b.docId,
+          title:
+            b.items.length > 0
+              ? b.items.map((i) => `${i.qty}× ${i.name}`).join(', ')
+              : b.note || `${b.paymentMode} Bill`,
+          counterparty: `${b.buyerUsername} (${b.buyerCitizenDocId}) → ${b.sellerName || b.sellerMerchantDocId || 'Counterparty'}`,
+          paymentMode: b.paymentMode,
+          isCashRegistered: b.isCashRegistered,
+          amountEmr: b.totalEmr,
+          signedAmountEmr: -b.totalEmr,
+          amountIon: b.totalIon,
+          status: b.status,
+          itemCount: b.items.length,
+          bill: b,
+          source: 'bill' as const,
+          bankDocId: undefined,
+          scope: (isBiz ? 'business' : 'personal') as 'personal' | 'business',
+          businessName: isBiz
+            ? linkedMerchant?.businessName || b.sellerName || b.sellerMerchantDocId
+            : undefined,
+          merchantDocId: b.sellerMerchantDocId,
+        };
+      })
       .sort((a, b) => (b.timestampIso || '').localeCompare(a.timestampIso || ''))
-      .slice(0, 100);
-  }, [isScoped, lookupQuery, bills]);
+      .slice(0, 150);
+  }, [isScoped, lookupQuery, bills, merchants]);
 
   const baseRows =
     !isScoped && !lookupQuery.trim() ? recentAllBillsRows : allRows;
@@ -121,6 +150,8 @@ export function CitizenBillsAndHistoryView({
   const filteredRows = useMemo(() => {
     const q = textFilter.trim().toLowerCase();
     return baseRows.filter((row) => {
+      if (scopeFilter === 'personal' && row.scope !== 'personal') return false;
+      if (scopeFilter === 'business' && row.scope !== 'business') return false;
       if (filter === 'cash' && !row.isCashRegistered && row.paymentMode !== 'Cash') {
         return false;
       }
@@ -151,6 +182,8 @@ export function CitizenBillsAndHistoryView({
         row.txId || '',
         row.title,
         row.counterparty,
+        row.businessName || '',
+        row.merchantDocId || '',
         row.paymentMode,
         row.bill.buyerCitizenDocId,
         row.bill.buyerUsername,
@@ -160,17 +193,21 @@ export function CitizenBillsAndHistoryView({
         .toLowerCase()
         .includes(q);
     });
-  }, [baseRows, filter, textFilter]);
+  }, [baseRows, scopeFilter, filter, textFilter]);
 
   const stats = useMemo(() => {
+    const businessCount = baseRows.filter((r) => r.scope === 'business').length;
+    const personalCount = baseRows.filter((r) => r.scope === 'personal').length;
     const cashCount = baseRows.filter((r) => r.isCashRegistered || r.paymentMode === 'Cash').length;
-    const totalBillsEmr = baseRows.reduce((s, r) => s + r.amountEmr, 0);
+    const totalBillsEmr = filteredRows.reduce((s, r) => s + r.amountEmr, 0);
     return {
       totalCount: baseRows.length,
+      personalCount,
+      businessCount,
       cashCount,
       totalBillsEmr: roundEmrPrice(totalBillsEmr),
     };
-  }, [baseRows]);
+  }, [baseRows, filteredRows]);
 
   const handleRegisterCash = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -217,6 +254,10 @@ export function CitizenBillsAndHistoryView({
       operatorSession?.officialMark ||
       (scopedCitizen ? `CZ-${scopedCitizen.docId}` : 'CASH-REG');
 
+    const selectedBiz = cashSellerMerchantId
+      ? merchants.find((m) => m.id === cashSellerMerchantId)
+      : undefined;
+
     setCashBusy(true);
     try {
       const created = await createTransactionBill({
@@ -226,7 +267,12 @@ export function CitizenBillsAndHistoryView({
         isCashRegistered: true,
         buyerCitizenDocId: matchedBuyer?.docId || rawBuyer.toUpperCase().slice(0, 40),
         buyerUsername: matchedBuyer?.username || rawBuyer.slice(0, 40),
-        sellerName: cashSellerName.trim() || 'Cash Counter / Private Seller',
+        sellerMerchantDocId: selectedBiz?.docId,
+        sellerCitizenDocId: selectedBiz?.citizenDocId,
+        sellerName:
+          cashSellerName.trim() ||
+          selectedBiz?.businessName ||
+          'Cash Counter / Private Seller',
         items: itemsToUse,
         subtotalEmr: totals.subtotalEmr,
         taxEmr: totals.taxEmr,
@@ -240,6 +286,7 @@ export function CitizenBillsAndHistoryView({
       setSelectedBill(created);
       setCashItems([]);
       setCashManualAmount('');
+      setCashSellerMerchantId('');
       setCashSellerName('');
       setCashNote('');
       if (!isScoped) setCashBuyerId('');
@@ -271,8 +318,8 @@ export function CitizenBillsAndHistoryView({
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
               {isScoped
-                ? `Showing all bank, card, UPI, Quick Pay, and registered cash bills for ${scopedCitizen!.username} (${scopedCitizen!.docId}).`
-                : 'Look up any citizen by CZ ID or MC username to see every transaction and itemized bill — including registered cash payments.'}
+                ? `Showing all personal and business bank, card, UPI, Quick Pay, and registered cash bills for ${scopedCitizen!.username} (${scopedCitizen!.docId}).`
+                : 'Look up any citizen (CZ ID / MC username) or business (name / MER ID) to see every personal and business transaction and itemized bill.'}
             </p>
           </div>
 
@@ -288,7 +335,7 @@ export function CitizenBillsAndHistoryView({
           )}
         </div>
 
-        {/* Citizen Lookup Bar (Staff / Gov mode) */}
+        {/* Citizen / Business Lookup Bar (Staff / Gov mode) */}
         {!isScoped && (
           <div className="flex flex-col sm:flex-row gap-2">
             <div className="relative flex-1">
@@ -297,7 +344,7 @@ export function CitizenBillsAndHistoryView({
                 type="text"
                 value={lookupQuery}
                 onChange={(e) => setLookupQuery(e.target.value)}
-                placeholder="Search by CZ ID (e.g. CZ-1234) or MC Username..."
+                placeholder="Search CZ ID, MC Username, Business Name, or MER ID..."
                 className="w-full min-h-[42px] pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-emerald-700"
               />
             </div>
@@ -313,13 +360,27 @@ export function CitizenBillsAndHistoryView({
           </div>
         )}
 
-        {!isScoped && lookupQuery.trim() && matchedCitizens.length > 0 && (
+        {!isScoped && lookupQuery.trim() && (matchedCitizens.length > 0 || matchedMerchants.length > 0) && (
           <p className="text-[11px] font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5">
-            Matched Citizen{matchedCitizens.length === 1 ? '' : 's'}:{' '}
-            {matchedCitizens
-              .slice(0, 5)
-              .map((c) => `${c.username} (${c.docId})`)
-              .join(' · ')}
+            {matchedCitizens.length > 0 && (
+              <span>
+                Citizens:{' '}
+                {matchedCitizens
+                  .slice(0, 5)
+                  .map((c) => `${c.username} (${c.docId})`)
+                  .join(' · ')}
+              </span>
+            )}
+            {matchedCitizens.length > 0 && matchedMerchants.length > 0 && ' | '}
+            {matchedMerchants.length > 0 && (
+              <span>
+                Businesses:{' '}
+                {matchedMerchants
+                  .slice(0, 5)
+                  .map((m) => `${m.businessName || m.docId} (${m.docId})`)
+                  .join(' · ')}
+              </span>
+            )}
           </p>
         )}
 
@@ -345,18 +406,40 @@ export function CitizenBillsAndHistoryView({
                   />
                 </div>
               )}
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Seller / Shop / Counterparty
-                </label>
-                <input
-                  type="text"
-                  maxLength={100}
-                  value={cashSellerName}
-                  onChange={(e) => setCashSellerName(e.target.value)}
-                  placeholder="e.g. Starbara Central, Private Trade..."
-                  className="w-full min-h-[38px] px-3 py-1.5 text-xs bg-white border border-amber-300 rounded-lg"
-                />
+              <div className="space-y-1.5">
+                {availableBusinesses.length > 0 && (
+                  <select
+                    value={cashSellerMerchantId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setCashSellerMerchantId(id);
+                      const biz = availableBusinesses.find((m) => m.id === id);
+                      if (biz?.businessName) setCashSellerName(biz.businessName);
+                    }}
+                    aria-label="Link to business"
+                    className="w-full min-h-[36px] px-2.5 py-1 text-xs bg-white border border-amber-300 rounded-lg"
+                  >
+                    <option value="">Personal / Unlinked Seller (optional business)...</option>
+                    {availableBusinesses.map((biz) => (
+                      <option key={biz.id} value={biz.id}>
+                        {biz.businessName || biz.docId} ({biz.docId})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Seller / Shop / Counterparty
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={cashSellerName}
+                    onChange={(e) => setCashSellerName(e.target.value)}
+                    placeholder="e.g. Starbara Central, Private Trade..."
+                    className="w-full min-h-[38px] px-3 py-1.5 text-xs bg-white border border-amber-300 rounded-lg"
+                  />
+                </div>
               </div>
             </div>
 
@@ -434,25 +517,58 @@ export function CitizenBillsAndHistoryView({
         )}
 
         {/* Quick Stats */}
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-            <p className="text-[11px] text-slate-500">Total Records</p>
+            <p className="text-[11px] text-slate-500">All Bills</p>
             <p className="text-lg font-bold font-mono tabular-nums text-slate-900">
               {stats.totalCount}
             </p>
           </div>
+          <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3">
+            <p className="text-[11px] text-blue-800">Business Bills</p>
+            <p className="text-lg font-bold font-mono tabular-nums text-blue-950">
+              {stats.businessCount}
+            </p>
+          </div>
           <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3">
-            <p className="text-[11px] text-amber-800">Registered Cash Bills</p>
+            <p className="text-[11px] text-amber-800">Cash Bills</p>
             <p className="text-lg font-bold font-mono tabular-nums text-amber-950">
               {stats.cashCount}
             </p>
           </div>
           <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3">
-            <p className="text-[11px] text-emerald-800">Total Volume</p>
+            <p className="text-[11px] text-emerald-800">Filtered Volume</p>
             <p className="text-lg font-bold font-mono tabular-nums text-emerald-900">
               {stats.totalBillsEmr.toLocaleString()} EMR
             </p>
           </div>
+        </div>
+
+        {/* Scope Toggle: All / Personal / Business */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'all', label: `All (${stats.totalCount})` },
+              { id: 'personal', label: `Personal (${stats.personalCount})` },
+              { id: 'business', label: `Business (${stats.businessCount})` },
+            ] as { id: BillScopeFilter; label: string }[]
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setScopeFilter(tab.id)}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                scopeFilter === tab.id
+                  ? tab.id === 'business'
+                    ? 'bg-blue-700 border-blue-700 text-white'
+                    : 'bg-slate-900 border-slate-900 text-white'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {tab.id === 'business' && <Building2 className="w-3.5 h-3.5" />}
+              <span>{tab.label}</span>
+            </button>
+          ))}
         </div>
 
         {/* Filter Chips & Text Filter */}
@@ -460,7 +576,7 @@ export function CitizenBillsAndHistoryView({
           <div className="flex flex-wrap gap-1.5">
             {(
               [
-                { id: 'all', label: 'All' },
+                { id: 'all', label: 'All Modes' },
                 { id: 'cash', label: 'Cash Bills' },
                 { id: 'bank', label: 'Bank / MAT' },
                 { id: 'card', label: 'Card / Quick Pay' },
@@ -486,7 +602,7 @@ export function CitizenBillsAndHistoryView({
             type="text"
             value={textFilter}
             onChange={(e) => setTextFilter(e.target.value)}
-            placeholder="Filter by item, BL-, TX-, seller..."
+            placeholder="Filter by item, business, BL-, TX-..."
             className="sm:w-60 px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
           />
         </div>
@@ -536,6 +652,14 @@ export function CitizenBillsAndHistoryView({
                         <p className="text-xs font-semibold text-slate-900 truncate">
                           {row.counterparty}
                         </p>
+                        {row.scope === 'business' && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200">
+                            <Building2 className="w-2.5 h-2.5" />
+                            <span>
+                              {row.businessName ? `BIZ: ${row.businessName}` : 'BUSINESS'}
+                            </span>
+                          </span>
+                        )}
                         {row.isCashRegistered && (
                           <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200">
                             CASH
