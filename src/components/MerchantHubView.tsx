@@ -501,6 +501,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       if (posMode === 'quickpay') setQpAmount(String(sub));
       if (posMode === 'card') setCardAmount(String(sub));
       if (posMode === 'cash') setCashAmount(String(sub));
+      if (posMode === 'paynum') setPnAmount(String(sub));
     }
   };
 
@@ -1715,7 +1716,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
   const handleCreatePaymentNumber = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeMerchant || !merchantPrimaryBank || busy) return;
-    const amt = Number(Number(pnAmount).toFixed(2));
+    const amt = roundEmrPrice(Number(pnAmount));
     if (!Number.isFinite(amt) || amt <= 0) {
       notify('Enter a valid EMR amount greater than 0.', 'error');
       return;
@@ -1798,13 +1799,47 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
         }
       }
 
+      const bill = await createTransactionBill({
+        upsertDoc,
+        txId: docId,
+        paymentMode: 'PaymentNumber',
+        isCashRegistered: false,
+        buyerCitizenDocId: requestedFromCitizenDocId || 'PAYER',
+        buyerUsername: resolvedPnTarget?.citizen?.username || requestedFromUpiId || 'Payer',
+        sellerMerchantDocId: activeMerchant.docId,
+        sellerName: activeMerchant.businessName || activeMerchant.docId,
+        sellerCitizenDocId: activeMerchant.citizenDocId,
+        branchCode: merchantPrimaryBank.branchCode || activeMerchant.branchCode,
+        items:
+          posItems.length > 0
+            ? posItems
+            : [
+                {
+                  id: `li_pn_${Date.now()}`,
+                  name: noteClean || `Payment Request ${formatPaymentNumberDisplay(paymentNumber)}`,
+                  qty: 1,
+                  unitPriceEmr: amt,
+                  totalEmr: amt,
+                },
+              ],
+        subtotalEmr: posItems.length > 0 ? roundEmrPrice(posItems.reduce((s, i) => s + i.totalEmr, 0)) : amt,
+        taxEmr: 0,
+        totalEmr: amt,
+        status: 'Pending',
+        note: noteClean || `Payment # ${paymentNumber}`,
+        madeByMark: actorMark,
+        scopeCode: activeMerchant.docId,
+      });
+
       setPnAmount('');
       setPnNote('');
       setPnTargetUpi('');
+      setPosItems([]);
+      setActiveBillModal(bill);
       notify(
         requestedFromUpiId
-          ? `Payment # ${formatPaymentNumberDisplay(paymentNumber)} (${amt} EMR) sent to ${requestedFromUpiId}!`
-          : `Payment # ${formatPaymentNumberDisplay(paymentNumber)} (${amt} EMR) generated!`,
+          ? `Payment # ${formatPaymentNumberDisplay(paymentNumber)} (${amt} EMR) & bill ${bill.docId} sent to ${requestedFromUpiId}!`
+          : `Payment # ${formatPaymentNumberDisplay(paymentNumber)} (${amt} EMR) & bill ${bill.docId} generated!`,
         'success'
       );
     } catch (err) {
@@ -2502,21 +2537,21 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                   </div>
                 </div>
 
-                {/* Shared Itemized Line Items Builder (attaches items to Quick Pay, Card, or Cash Bill) */}
-                {posMode !== 'paynum' && (
-                  <BillItemsEditor
-                    items={posItems}
-                    onChange={handlePosItemsChange}
-                    menuItems={linkedStoreMenuItems}
-                    emrPerIon={emrPerIon}
-                    title={
-                      posMode === 'cash'
-                        ? 'Cash Bill Items (Optional if entering manual amount)'
-                        : 'Itemized Bill Items (Auto-fills Charge Amount)'
-                    }
-                    compact
-                  />
-                )}
+                {/* Shared Itemized Line Items Builder (ALL POS payment methods: Quick Pay, Card, Payment #, Cash Bill) */}
+                <BillItemsEditor
+                  items={posItems}
+                  onChange={handlePosItemsChange}
+                  menuItems={linkedStoreMenuItems}
+                  emrPerIon={emrPerIon}
+                  title={
+                    posMode === 'cash'
+                      ? 'Cash Bill Items (Optional if entering manual amount)'
+                      : posMode === 'paynum'
+                      ? 'Payment # Bill Items (Auto-fills Request Amount)'
+                      : 'Itemized Bill Items (Auto-fills Charge Amount)'
+                  }
+                  compact
+                />
 
                 {/* POS Mode A: Quick Pay Tap Code */}
                 {posMode === 'quickpay' && (

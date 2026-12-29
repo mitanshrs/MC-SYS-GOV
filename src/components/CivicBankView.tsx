@@ -38,6 +38,7 @@ import {
   PhysicalCurrencyCounts,
   calculateCurrencyExchange,
   calculateMatToEmrWithFee,
+  convertPriceEmrToIon,
   emrToIon,
   evaluatePhysicalCurrencyCounts,
   formatDecimalIonBreakdown,
@@ -49,6 +50,7 @@ import {
   ionToEmr,
   matToIon,
   pointsToRedeemableIon,
+  roundEmrPrice,
   roundIonTenths,
 } from '../lib/currency';
 import { WithdrawalItemHelper } from './MoneyItemCalculatorPanel';
@@ -86,10 +88,11 @@ import {
   getCreditCardInterestRatePct,
 } from '../lib/bankEconomics';
 import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
-import { BankAccountType, BankTransaction, CardNetwork, CardType, FinanceRecord, TransactionBill } from '../types/civic';
+import { BankAccountType, BankTransaction, BillLineItem, CardNetwork, CardType, FinanceRecord, TransactionBill } from '../types/civic';
 import { CitizenCodeInput } from './CitizenCodeInput';
 import { BillReceiptModal } from './BillReceiptModal';
-import { buildSyntheticBillFromTx } from '../lib/billReceipts';
+import { CollapsibleBillItemsEditor } from './BillItemsEditor';
+import { buildSyntheticBillFromTx, createTransactionBill } from '../lib/billReceipts';
 import { FindBar } from './FindBar';
 import { PinPromptModal } from './PinPromptModal';
 import { BankSecurityPinsPanel } from './BankSecurityPinsPanel';
@@ -416,6 +419,14 @@ export function CivicBankView({
   const [cardSpendTargetId, setCardSpendTargetId] = useState<string>('');
   const [cardSpendAmt, setCardSpendAmt] = useState(50);
   const [cardSpendMemo, setCardSpendMemo] = useState('');
+  const [cardSpendItems, setCardSpendItems] = useState<BillLineItem[]>([]);
+  const handleCardSpendItemsChange = (next: BillLineItem[]) => {
+    setCardSpendItems(next);
+    if (next.length > 0) {
+      const sumEmr = roundEmrPrice(next.reduce((s, it) => s + it.totalEmr, 0));
+      if (sumEmr > 0) setCardSpendAmt(sumEmr);
+    }
+  };
 
   // Unified Per-Card Limit Settings Editor (Debit & Credit)
   const [editingLimitsCardId, setEditingLimitsCardId] = useState<string>('');
@@ -508,6 +519,20 @@ export function CivicBankView({
   const [upiAmountEmr, setUpiAmountEmr] = useState(25);
   const [upiAmountIon, setUpiAmountIon] = useState(5);
   const [upiMemo, setUpiMemo] = useState('');
+  const [upiItems, setUpiItems] = useState<BillLineItem[]>([]);
+  const handleUpiItemsChange = (next: BillLineItem[], currentCurrency: 'EMR' | 'MAT') => {
+    setUpiItems(next);
+    if (next.length > 0) {
+      const sumEmr = roundEmrPrice(next.reduce((s, it) => s + it.totalEmr, 0));
+      if (sumEmr > 0) {
+        if (currentCurrency === 'MAT') {
+          setUpiAmountIon(Math.max(0.1, roundIonTenths(convertPriceEmrToIon(sumEmr, emrPerIon))));
+        } else {
+          setUpiAmountEmr(sumEmr);
+        }
+      }
+    }
+  };
 
   // Reset UPI source if selected card is no longer available or MAT mode is selected
   useEffect(() => {
@@ -2383,6 +2408,40 @@ export function CivicBankView({
     }
     const txId = generateBankTxId('CC', card.cardNetwork || 'CRD');
     await runSafe(async () => {
+      const spendNote = cardSpendMemo.trim() || `Pay-Later Card Spend (${card.cardNetwork} •••• ${card.cardLast4})`;
+      const spendBillItems: BillLineItem[] =
+        cardSpendItems.length > 0
+          ? cardSpendItems
+          : [
+              {
+                id: `li_cc_${Date.now()}`,
+                name: spendNote.slice(0, 80),
+                qty: 1,
+                unitPriceEmr: roundEmrPrice(cardSpendAmt),
+                totalEmr: roundEmrPrice(cardSpendAmt),
+              },
+            ];
+      const spendSubtotal = roundEmrPrice(spendBillItems.reduce((s, it) => s + it.totalEmr, 0));
+      const createdSpendBill = await createTransactionBill({
+        upsertDoc,
+        txId,
+        paymentMode: 'CreditCard',
+        isCashRegistered: false,
+        buyerCitizenDocId: activeBank.citizenDocId || 'UNKNOWN',
+        buyerUsername: citizens.find((c) => c.docId === activeBank.citizenDocId)?.username || activeBank.citizenDocId || 'Citizen',
+        sellerName: `${card.cardNetwork} Credit •••• ${card.cardLast4}`,
+        branchCode: activeBank.branchCode,
+        items: spendBillItems,
+        subtotalEmr: spendSubtotal > 0 ? spendSubtotal : cardSpendAmt,
+        taxEmr: 0,
+        totalEmr: roundEmrPrice(cardSpendAmt),
+        totalIon: emrPerIon > 0 ? roundIonTenths(cardSpendAmt / emrPerIon) : undefined,
+        status: 'Paid',
+        note: spendNote,
+        madeByMark: operatorSession?.officialMark || `CZ:${activeBank.citizenDocId || 'USER'}`,
+        scopeCode: card.cardNetwork || 'CRD',
+      });
+
       await upsertDoc(
         'finance',
         card.id,
@@ -2405,7 +2464,9 @@ export function CivicBankView({
               cardLast4: card.cardLast4,
               cardNetwork: card.cardNetwork,
               paymentMethod: 'CreditSpend',
-              note: cardSpendMemo.trim() || `Pay-Later Card Spend (${card.cardNetwork} •••• ${card.cardLast4})`,
+              billDocId: createdSpendBill.docId,
+              billItems: createdSpendBill.items,
+              note: spendNote,
             },
             ...(activeBank.transactions || []),
           ].slice(0, 100),
@@ -2416,7 +2477,7 @@ export function CivicBankView({
         activeBank,
         cardSpendAmt,
         `Big Credit Card Spend (${cardSpendAmt.toLocaleString()} EMR)`,
-        `${txId}: Charged ${cardSpendAmt.toLocaleString()} EMR to ${card.cardNetwork} Credit •••• ${card.cardLast4} (${cardSpendMemo.trim() || 'Pay Later'}).`
+        `${txId}: Charged ${cardSpendAmt.toLocaleString()} EMR to ${card.cardNetwork} Credit •••• ${card.cardLast4} (${spendNote}).`
       );
       let cbNote = '';
       if (isVisaOrMastercard(card)) {
@@ -2446,8 +2507,9 @@ export function CivicBankView({
       }
       setCardSpendTargetId('');
       setCardSpendMemo('');
+      setCardSpendItems([]);
       notify(
-        `${txId}: Charged ${cardSpendAmt} EMR to ${card.cardNetwork} Credit •••• ${card.cardLast4} (Pay Later)${cbNote}`,
+        `${txId}: Charged ${cardSpendAmt} EMR to ${card.cardNetwork} Credit •••• ${card.cardLast4} (${createdSpendBill.docId})${cbNote}`,
         'success'
       );
     });
@@ -2817,6 +2879,44 @@ export function CivicBankView({
 
     await runSafe(async () => {
       if (isMatUpi) {
+        const matNote = upiMemo.trim() || `MAT UPI Pay (${formatMat(safeIon)}) to ${receiverDisplay}`;
+        const matItems: BillLineItem[] =
+          upiItems.length > 0
+            ? upiItems
+            : [
+                {
+                  id: `li_umat_${Date.now()}`,
+                  name: matNote.slice(0, 80),
+                  qty: 1,
+                  unitPriceEmr: roundEmrPrice(equivEmr),
+                  unitPriceIon: safeIon,
+                  totalEmr: roundEmrPrice(equivEmr),
+                  totalIon: safeIon,
+                },
+              ];
+        const matSub = roundEmrPrice(matItems.reduce((s, it) => s + it.totalEmr, 0));
+        const createdMatUpiBill = await createTransactionBill({
+          upsertDoc,
+          txId,
+          paymentMode: 'UPI',
+          isCashRegistered: false,
+          buyerCitizenDocId: activeBank.citizenDocId || 'UNKNOWN',
+          buyerUsername: senderHolder,
+          sellerMerchantDocId: resolvedUpiRecipient.merchant?.docId,
+          sellerName: receiverCounterparty,
+          sellerCitizenDocId: targetBank.citizenDocId,
+          branchCode: activeBank.branchCode,
+          items: matItems,
+          subtotalEmr: matSub > 0 ? matSub : equivEmr,
+          taxEmr: 0,
+          totalEmr: roundEmrPrice(equivEmr),
+          totalIon: safeIon,
+          status: 'Paid',
+          note: matNote,
+          madeByMark: operatorSession?.officialMark || `CZ:${senderHolder}`,
+          scopeCode: 'MAT',
+        });
+
         await upsertDoc(
           'finance',
           activeBank.id,
@@ -2834,7 +2934,9 @@ export function CivicBankView({
                 merchantId: resolvedUpiRecipient.merchant?.id,
                 merchantDocId: resolvedUpiRecipient.merchant?.docId,
                 merchantName: receiverBusinessName,
-                note: upiMemo.trim() || `MAT UPI Pay (${formatMat(safeIon)}) to ${receiverDisplay}`,
+                billDocId: createdMatUpiBill.docId,
+                billItems: createdMatUpiBill.items,
+                note: matNote,
               },
               ...(activeBank.transactions || []),
             ].slice(0, 100),
@@ -2866,6 +2968,8 @@ export function CivicBankView({
                 merchantId: resolvedUpiRecipient.merchant?.id,
                 merchantDocId: resolvedUpiRecipient.merchant?.docId,
                 merchantName: receiverBusinessName,
+                billDocId: createdMatUpiBill.docId,
+                billItems: createdMatUpiBill.items,
                 note:
                   upiMemo.trim() ||
                   `MAT UPI Received (${formatMat(safeIon)}) from ${senderHolder} via ${receiverDisplay}`,
@@ -2885,9 +2989,50 @@ export function CivicBankView({
 
         setUpiMemo('');
         setUpiTargetInput('');
-        notify(`MAT UPI ${txId}: Sent ${formatMat(safeIon)} to ${receiverDisplay}`, 'success');
+        setUpiItems([]);
+        notify(`MAT UPI ${txId}: Sent ${formatMat(safeIon)} to ${receiverDisplay} (${createdMatUpiBill.docId})`, 'success');
         return;
       }
+
+      const upiBillNote =
+        upiMemo.trim() ||
+        (usingRuPayCredit && ruPayCard
+          ? `RuPay Credit UPI (•••• ${ruPayCard.cardLast4} · Pay Later · 0% Tax) to ${receiverDisplay}`
+          : `UPI Pay to ${receiverDisplay}`);
+      const emrUpiBillItems: BillLineItem[] =
+        upiItems.length > 0
+          ? upiItems
+          : [
+              {
+                id: `li_upi_${Date.now()}`,
+                name: upiBillNote.slice(0, 80),
+                qty: 1,
+                unitPriceEmr: roundEmrPrice(upiAmountEmr),
+                totalEmr: roundEmrPrice(upiAmountEmr),
+              },
+            ];
+      const emrUpiSub = roundEmrPrice(emrUpiBillItems.reduce((s, it) => s + it.totalEmr, 0));
+      const createdUpiBill = await createTransactionBill({
+        upsertDoc,
+        txId,
+        paymentMode: usingRuPayCredit ? 'CreditCard' : 'UPI',
+        isCashRegistered: false,
+        buyerCitizenDocId: activeBank.citizenDocId || 'UNKNOWN',
+        buyerUsername: senderHolder,
+        sellerMerchantDocId: resolvedUpiRecipient.merchant?.docId,
+        sellerName: receiverCounterparty,
+        sellerCitizenDocId: targetBank.citizenDocId,
+        branchCode: activeBank.branchCode,
+        items: emrUpiBillItems,
+        subtotalEmr: emrUpiSub > 0 ? emrUpiSub : upiAmountEmr,
+        taxEmr: 0,
+        totalEmr: roundEmrPrice(upiAmountEmr),
+        totalIon: emrPerIon > 0 ? roundIonTenths(upiAmountEmr / emrPerIon) : undefined,
+        status: 'Paid',
+        note: upiBillNote,
+        madeByMark: operatorSession?.officialMark || `CZ:${senderHolder}`,
+        scopeCode: usingRuPayCredit ? 'RUPAY' : 'UPI',
+      });
 
       if (usingRuPayCredit && ruPayCard) {
         // Pay via RuPay Credit Card on UPI (Pay Later!)
@@ -2924,9 +3069,9 @@ export function CivicBankView({
                 paymentMethod: 'CreditSpend',
                 cardTaxEmr: 0,
                 cardTaxPaidBy: 'Free',
-                note:
-                  upiMemo.trim() ||
-                  `RuPay Credit UPI (•••• ${ruPayCard.cardLast4} · Pay Later · 0% Tax) to ${receiverDisplay}`,
+                billDocId: createdUpiBill.docId,
+                billItems: createdUpiBill.items,
+                note: upiBillNote,
               },
               ...(cardLinkedBank.transactions || []),
             ].slice(0, 100),
@@ -2958,7 +3103,9 @@ export function CivicBankView({
                 merchantId: resolvedUpiRecipient.merchant?.id,
                 merchantDocId: resolvedUpiRecipient.merchant?.docId,
                 merchantName: receiverBusinessName,
-                note: upiMemo.trim() || `UPI Pay to ${receiverDisplay}`,
+                billDocId: createdUpiBill.docId,
+                billItems: createdUpiBill.items,
+                note: upiBillNote,
               },
               ...(activeBank.transactions || []),
             ].slice(0, 100),
@@ -2992,6 +3139,8 @@ export function CivicBankView({
               merchantId: resolvedUpiRecipient.merchant?.id,
               merchantDocId: resolvedUpiRecipient.merchant?.docId,
               merchantName: receiverBusinessName,
+              billDocId: createdUpiBill.docId,
+              billItems: createdUpiBill.items,
               note:
                 upiMemo.trim() ||
                 `UPI Received from ${senderHolder}${usingRuPayCredit ? ' (RuPay Credit)' : ''} via ${receiverDisplay}`,
@@ -3024,10 +3173,11 @@ export function CivicBankView({
 
       setUpiMemo('');
       setUpiTargetInput('');
+      setUpiItems([]);
       notify(
         usingRuPayCredit
-          ? `RuPay Credit UPI ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay} (Pay Later)${ptsNote}`
-          : `UPI Payment ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay}${ptsNote}`,
+          ? `RuPay Credit UPI ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay} (${createdUpiBill.docId})${ptsNote}`
+          : `UPI Payment ${txId}: Sent ${upiAmountEmr} EMR to ${receiverDisplay} (${createdUpiBill.docId})${ptsNote}`,
         'success'
       );
     });
@@ -5795,6 +5945,14 @@ export function CivicBankView({
                                   className="px-2 py-1 text-xs bg-slate-900 text-white border border-slate-600 rounded"
                                 />
                               </div>
+                              <CollapsibleBillItemsEditor
+                                items={cardSpendItems}
+                                onChange={handleCardSpendItemsChange}
+                                emrPerIon={emrPerIon}
+                                toggleLabel="Billing Items (optional)"
+                                title="Card Charge Items"
+                                darkSurface
+                              />
                               <div className="flex justify-end gap-1.5">
                                 <button
                                   type="button"
@@ -6104,6 +6262,13 @@ export function CivicBankView({
                       {formatDecimalIonBreakdown(upiAmountIon)} · ≈ {ionToEmr(roundIonTenths(upiAmountIon), emrPerIon).toLocaleString()} EMR limit equiv
                     </p>
                   )}
+                  <CollapsibleBillItemsEditor
+                    items={upiItems}
+                    onChange={(next) => handleUpiItemsChange(next, upiCurrency)}
+                    emrPerIon={emrPerIon}
+                    toggleLabel="Billing Items (optional · auto-fills amount)"
+                    title="UPI Billing Items"
+                  />
                   <button
                     type="submit"
                     disabled={

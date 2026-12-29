@@ -8,10 +8,12 @@ import {
   Pencil,
   Plus,
   ShoppingBag,
+  Store,
   Trash2,
   Unlink,
   X,
 } from 'lucide-react';
+import { useCivic } from '../context/CivicContext';
 import { BillLineItem, StoreMenuItem } from '../types/civic';
 import {
   convertPriceEmrToIon,
@@ -28,13 +30,14 @@ import {
   groupMenuItemsByCategoryAndSubGroup,
 } from '../lib/menuCategories';
 
-interface BillItemsEditorProps {
+export interface BillItemsEditorProps {
   items: BillLineItem[];
   onChange: (next: BillLineItem[]) => void;
   menuItems?: StoreMenuItem[];
   emrPerIon?: number;
   title?: string;
   compact?: boolean;
+  showStorePicker?: boolean;
 }
 
 export function BillItemsEditor({
@@ -44,8 +47,27 @@ export function BillItemsEditor({
   emrPerIon = 1,
   title = 'Bill Line Items',
   compact = false,
+  showStorePicker,
 }: BillItemsEditorProps) {
-  const safeRate = Math.max(0.0001, Number(emrPerIon) || 1);
+  const { mapFeatures, registry } = useCivic();
+  const safeRate = Math.max(0.0001, Number(emrPerIon || registry?.emrPerIon) || 1);
+
+  const shouldShowStorePicker = showStorePicker ?? menuItems.length === 0;
+  const storesWithMenus = useMemo(
+    () =>
+      mapFeatures
+        .filter((f) => Array.isArray(f.menuItems) && f.menuItems.length > 0)
+        .sort((a, b) => (a.name || '').localeCompare(b.name || '')),
+    [mapFeatures]
+  );
+  const [selectedStoreId, setSelectedStoreId] = useState('');
+
+  const effectiveMenuItems = useMemo(() => {
+    if (menuItems.length > 0) return menuItems;
+    if (!selectedStoreId) return [];
+    const store = storesWithMenus.find((s) => s.id === selectedStoreId);
+    return store?.menuItems || [];
+  }, [menuItems, selectedStoreId, storesWithMenus]);
 
   const [name, setName] = useState('');
   const [qty, setQty] = useState('1');
@@ -62,8 +84,8 @@ export function BillItemsEditor({
   const [openSubs, setOpenSubs] = useState<Record<string, boolean>>({});
 
   const availableMenu = useMemo(
-    () => menuItems.filter((m) => m.available !== false),
-    [menuItems]
+    () => effectiveMenuItems.filter((m) => m.available !== false),
+    [effectiveMenuItems]
   );
 
   const groupedMenu = useMemo(
@@ -72,21 +94,21 @@ export function BillItemsEditor({
   );
 
   const categoryOptions = useMemo(
-    () => collectMenuCategoryOptions(menuItems),
-    [menuItems]
+    () => collectMenuCategoryOptions(effectiveMenuItems),
+    [effectiveMenuItems]
   );
 
   const resolvedCategory =
     categorySelect === CUSTOM_OPTION_VALUE ? customCategory.trim() : categorySelect.trim();
 
   const subGroupOptions = useMemo(
-    () => collectMenuSubGroupOptions(menuItems, resolvedCategory || undefined),
-    [menuItems, resolvedCategory]
+    () => collectMenuSubGroupOptions(effectiveMenuItems, resolvedCategory || undefined),
+    [effectiveMenuItems, resolvedCategory]
   );
 
   const sizeOptions = useMemo(
-    () => collectMenuSizeOptions(menuItems),
-    [menuItems]
+    () => collectMenuSizeOptions(effectiveMenuItems),
+    [effectiveMenuItems]
   );
 
   const resolvedSize =
@@ -394,6 +416,28 @@ export function BillItemsEditor({
           )}
         </div>
       </div>
+
+      {/* Optional Store Menu picker when no fixed menuItems were supplied */}
+      {shouldShowStorePicker && storesWithMenus.length > 0 && (
+        <div className="flex items-center gap-2">
+          <Store className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+          <select
+            value={selectedStoreId}
+            onChange={(e) => setSelectedStoreId(e.target.value)}
+            aria-label="Pick from store menu"
+            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+          >
+            <option value="">Pick from Store Menu (optional)...</option>
+            {storesWithMenus.map((st) => (
+              <option key={st.id} value={st.id}>
+                {st.name}
+                {st.chainGroup ? ` (${st.chainGroup})` : ''} · {st.menuItems?.length || 0} item
+                {(st.menuItems?.length || 0) === 1 ? '' : 's'}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       {/* Quick-add grouped into collapsible Category & Sub-group accordions */}
       {groupedMenu.length > 0 && (
@@ -711,3 +755,73 @@ export function BillItemsEditor({
     </div>
   );
 }
+
+export interface CollapsibleBillItemsEditorProps extends BillItemsEditorProps {
+  toggleLabel?: string;
+  defaultOpen?: boolean;
+  darkSurface?: boolean;
+}
+
+export function CollapsibleBillItemsEditor({
+  toggleLabel = 'Billing Items',
+  defaultOpen = false,
+  darkSurface = false,
+  items,
+  ...rest
+}: CollapsibleBillItemsEditorProps) {
+  const [open, setOpen] = useState(defaultOpen || items.length > 0);
+  const subtotalEmr = roundEmrPrice(items.reduce((s, it) => s + it.totalEmr, 0));
+
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-semibold rounded-xl border cursor-pointer transition-colors ${
+          darkSurface
+            ? 'bg-slate-900 border-slate-600 text-slate-100 hover:bg-slate-800'
+            : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+        }`}
+      >
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+          {open ? (
+            <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <ShoppingBag className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+          <span className="truncate">{toggleLabel}</span>
+          {items.length > 0 && (
+            <span
+              className={`font-mono text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+                darkSurface
+                  ? 'bg-emerald-900/70 text-emerald-200'
+                  : 'bg-emerald-100 text-emerald-800'
+              }`}
+            >
+              {items.length}
+            </span>
+          )}
+        </span>
+        <span
+          className={`font-mono text-[11px] shrink-0 tabular-nums ${
+            darkSurface ? 'text-emerald-300' : 'text-emerald-700'
+          }`}
+        >
+          {items.length > 0
+            ? `${formatPriceValue(subtotalEmr)} EMR`
+            : open
+            ? 'Hide'
+            : '+ Add items'}
+        </span>
+      </button>
+
+      {open && (
+        <div className={darkSurface ? 'text-slate-900' : ''}>
+          <BillItemsEditor items={items} compact {...rest} />
+        </div>
+      )}
+    </div>
+  );
+}
+
