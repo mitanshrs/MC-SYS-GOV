@@ -26,6 +26,7 @@ import { GovToolsPortal } from './components/GovToolsPortal';
 import { PushNotificationManager } from './components/PushNotificationManager';
 import { CivicBankApp } from './components/CivicBankApp';
 import { OfflineIndicator } from './components/InstallAppsHub';
+import { UiThemeButton, UiThemeProvider } from './components/UiThemeProvider';
 
 function AppSwitchOverlay() {
   const { appSwitchPrompt, dismissAppSwitchPrompt } = useCivic();
@@ -393,11 +394,26 @@ function RegistryShell() {
     return <PortalEntry />;
   };
 
+  const isShowingPortalEntry =
+    !cloudReady ||
+    (lockedAppMode === 'bank' && !activeCitizen) ||
+    (lockedAppMode === 'cz' && !activeCitizen) ||
+    (lockedAppMode === 'worker' && !operatorSession) ||
+    (!lockedAppMode && activeWorkspace === 'worker' && !operatorSession) ||
+    (!lockedAppMode && (activeWorkspace === 'bank' || activeWorkspace === 'cz') && !activeCitizen) ||
+    (!lockedAppMode && activeWorkspace !== 'worker' && activeWorkspace !== 'bank' && activeWorkspace !== 'cz');
+
   return (
     <>
       <OfflineIndicator />
 
       {cloudReady && <PushNotificationManager />}
+
+      {isShowingPortalEntry && (
+        <div className="fixed top-3 right-3 z-40 pt-safe">
+          <UiThemeButton compact className="shadow-sm" />
+        </div>
+      )}
 
       {renderWorkspace()}
 
@@ -426,9 +442,11 @@ function RegistryShell() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <CivicProvider>
-        <RegistryShell />
-      </CivicProvider>
+      <UiThemeProvider>
+        <CivicProvider>
+          <RegistryShell />
+        </CivicProvider>
+      </UiThemeProvider>
     </ErrorBoundary>
   );
 }

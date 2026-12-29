@@ -45,6 +45,7 @@ import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { UniversalDocSearchView } from './UniversalDocSearchView';
 import { AgentSettlementView } from './AgentSettlementView';
 import { PWAInstallButton } from './InstallAppsHub';
+import { UiThemeButton } from './UiThemeProvider';
 import { UnifiedAtlasAndPlotsView } from './UnifiedAtlasAndPlotsView';
 import { MoneyItemCalculatorPanel } from './MoneyItemCalculatorPanel';
 import { CitizenBillsAndHistoryView } from './CitizenBillsAndHistoryView';
@@ -592,6 +593,7 @@ export function GovToolsPortal() {
             <span className="hidden xl:inline text-xs font-mono text-slate-600 tabular-nums">
               1 ION = {emrPerIon} EMR
             </span>
+            <UiThemeButton compact />
             <PWAInstallButton compact />
             {hasTool('citizens') && (
               <button

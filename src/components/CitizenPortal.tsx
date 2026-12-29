@@ -33,6 +33,7 @@ import { MerchantHubView } from './MerchantHubView';
 import { BankRequestsAlertsView } from './BankRequestsAlertsView';
 import { FindBar } from './FindBar';
 import { PWAInstallButton } from './InstallAppsHub';
+import { UiThemeButton } from './UiThemeProvider';
 import {
   authenticateCitizenPasskey,
   detectDefaultPasskeyLabel,
@@ -487,6 +488,7 @@ export function CitizenPortal() {
             <span className="hidden xl:inline text-xs text-slate-500 whitespace-nowrap">
               {hasPrivatePassword ? 'Private Password Active' : 'Set Private Password'}
             </span>
+            <UiThemeButton compact />
             <PWAInstallButton compact />
           </div>
         </header>

@@ -36,3 +36,742 @@
   padding-top: env(safe-area-inset-top);
 }
 
+/* ==========================================================================
+   Universal Device-Locked UI Systems
+   (Scoped under html[data-ui-theme="..."]; "default" preserves original UI)
+   ========================================================================== */
+
+/* 1. Apple Liquid Glass (iOS 26 / macOS Tahoe inspired) */
+html[data-ui-theme="apple-liquid-glass"] {
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Plus Jakarta Sans", sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Public Sans", sans-serif;
+}
+html[data-ui-theme="apple-liquid-glass"][data-color-mode="light"] body,
+html[data-ui-theme="apple-liquid-glass"][data-color-mode="light"] .bg-slate-50,
+html[data-ui-theme="apple-liquid-glass"]:not([data-color-mode="dark"]) body,
+html[data-ui-theme="apple-liquid-glass"]:not([data-color-mode="dark"]) .bg-slate-50 {
+  background:
+    radial-gradient(at 10% 8%, rgba(56, 189, 248, 0.22) 0px, transparent 48%),
+    radial-gradient(at 90% 12%, rgba(99, 102, 241, 0.16) 0px, transparent 45%),
+    radial-gradient(at 50% 95%, rgba(16, 185, 129, 0.16) 0px, transparent 50%),
+    #edf3f9;
+  background-attachment: fixed;
+  color: #0f172a;
+}
+html[data-ui-theme="apple-liquid-glass"]:not([data-color-mode="dark"]) .bg-white,
+html[data-ui-theme="apple-liquid-glass"]:not([data-color-mode="dark"]) header,
+html[data-ui-theme="apple-liquid-glass"]:not([data-color-mode="dark"]) aside,
+html[data-ui-theme="apple-liquid-glass"]:not([data-color-mode="dark"]) nav {
+  background-color: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+}
+html[data-ui-theme="apple-liquid-glass"]:not([data-color-mode="dark"]) .border-slate-200,
+html[data-ui-theme="apple-liquid-glass"]:not([data-color-mode="dark"]) .border-slate-100 {
+  border-color: rgba(255, 255, 255, 0.75);
+}
+html[data-ui-theme="apple-liquid-glass"] .rounded-2xl {
+  border-radius: 1.5rem;
+  box-shadow: 0 8px 30px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+html[data-ui-theme="apple-liquid-glass"] .rounded-xl {
+  border-radius: 1.1rem;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.045), inset 0 1px 0 rgba(255, 255, 255, 0.78);
+}
+html[data-ui-theme="apple-liquid-glass"] .rounded-lg {
+  border-radius: 0.9rem;
+}
+html[data-ui-theme="apple-liquid-glass"] button {
+  transition: transform 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+html[data-ui-theme="apple-liquid-glass"] button:active {
+  transform: scale(0.98);
+}
+
+/* 2. Samsung One UI */
+html[data-ui-theme="samsung-ui"] {
+  --font-display: "One UI Sans", "SamsungOne", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "One UI Sans", "SamsungOne", "Public Sans", system-ui, sans-serif;
+}
+html[data-ui-theme="samsung-ui"]:not([data-color-mode="dark"]) body,
+html[data-ui-theme="samsung-ui"]:not([data-color-mode="dark"]) .bg-slate-50 {
+  background-color: #f2f2f7;
+  color: #1c1c1e;
+}
+html[data-ui-theme="samsung-ui"] .rounded-2xl {
+  border-radius: 1.625rem;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+html[data-ui-theme="samsung-ui"] .rounded-xl {
+  border-radius: 1.25rem;
+}
+html[data-ui-theme="samsung-ui"] .rounded-lg {
+  border-radius: 9999px;
+}
+html[data-ui-theme="samsung-ui"]:not([data-color-mode="dark"]) input,
+html[data-ui-theme="samsung-ui"]:not([data-color-mode="dark"]) select,
+html[data-ui-theme="samsung-ui"]:not([data-color-mode="dark"]) textarea {
+  border-radius: 1rem;
+  background-color: #f5f6fa;
+}
+html[data-ui-theme="samsung-ui"]:not([data-color-mode="dark"]) .border-slate-200 {
+  border-color: rgba(15, 23, 42, 0.06);
+}
+html[data-ui-theme="samsung-ui"] .bg-emerald-700,
+html[data-ui-theme="samsung-ui"] .bg-blue-700 {
+  background-color: #0381fe;
+}
+html[data-ui-theme="samsung-ui"] .hover\:bg-emerald-800:hover,
+html[data-ui-theme="samsung-ui"] .hover\:bg-blue-800:hover {
+  background-color: #006be0;
+}
+html[data-ui-theme="samsung-ui"]:not([data-color-mode="dark"]) .text-emerald-700,
+html[data-ui-theme="samsung-ui"]:not([data-color-mode="dark"]) .text-blue-700 {
+  color: #0381fe;
+}
+html[data-ui-theme="samsung-ui"]:not([data-color-mode="dark"]) .bg-emerald-50 {
+  background-color: #e6f2ff;
+}
+
+/* 3. Pixel UI (Material You / Expressive Tonal) */
+html[data-ui-theme="pixel-ui"] {
+  --font-display: "Google Sans", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "Roboto", "Public Sans", system-ui, sans-serif;
+}
+html[data-ui-theme="pixel-ui"]:not([data-color-mode="dark"]) body,
+html[data-ui-theme="pixel-ui"]:not([data-color-mode="dark"]) .bg-slate-50 {
+  background-color: #f4f1f8;
+  color: #1d1b20;
+}
+html[data-ui-theme="pixel-ui"]:not([data-color-mode="dark"]) .bg-white {
+  background-color: #fbf8ff;
+}
+html[data-ui-theme="pixel-ui"]:not([data-color-mode="dark"]) .border-slate-200 {
+  border-color: #e2dceb;
+}
+html[data-ui-theme="pixel-ui"] .rounded-2xl {
+  border-radius: 1.75rem;
+}
+html[data-ui-theme="pixel-ui"] .rounded-xl {
+  border-radius: 1.25rem;
+}
+html[data-ui-theme="pixel-ui"] .rounded-lg {
+  border-radius: 1.1rem;
+}
+html[data-ui-theme="pixel-ui"] .bg-emerald-700 {
+  background-color: #4f46a5;
+}
+html[data-ui-theme="pixel-ui"] .hover\:bg-emerald-800:hover {
+  background-color: #433890;
+}
+html[data-ui-theme="pixel-ui"]:not([data-color-mode="dark"]) .bg-emerald-50 {
+  background-color: #ece8f8;
+}
+html[data-ui-theme="pixel-ui"]:not([data-color-mode="dark"]) .text-emerald-700,
+html[data-ui-theme="pixel-ui"]:not([data-color-mode="dark"]) .text-emerald-800,
+html[data-ui-theme="pixel-ui"]:not([data-color-mode="dark"]) .text-emerald-900 {
+  color: #3f3688;
+}
+html[data-ui-theme="pixel-ui"]:not([data-color-mode="dark"]) input,
+html[data-ui-theme="pixel-ui"]:not([data-color-mode="dark"]) select,
+html[data-ui-theme="pixel-ui"]:not([data-color-mode="dark"]) textarea {
+  border-radius: 1rem;
+  background-color: #eee9f6;
+  border-color: #d8d0e5;
+}
+
+/* 4. Plain UI (Nothing OS-like monochrome minimalism) */
+html[data-ui-theme="plain-ui"] {
+  --font-display: "JetBrains Mono", ui-monospace, monospace;
+  --font-sans: "Public Sans", system-ui, sans-serif;
+}
+html[data-ui-theme="plain-ui"]:not([data-color-mode="dark"]) body,
+html[data-ui-theme="plain-ui"]:not([data-color-mode="dark"]) .bg-slate-50 {
+  background-color: #f3f3f0;
+  background-image: radial-gradient(rgba(17, 17, 17, 0.08) 1px, transparent 1px);
+  background-size: 16px 16px;
+  color: #111111;
+}
+html[data-ui-theme="plain-ui"]:not([data-color-mode="dark"]) .bg-white {
+  background-color: #ffffff;
+}
+html[data-ui-theme="plain-ui"]:not([data-color-mode="dark"]) .border-slate-200,
+html[data-ui-theme="plain-ui"]:not([data-color-mode="dark"]) .border-slate-300 {
+  border-color: #1d1d1b;
+}
+html[data-ui-theme="plain-ui"] .rounded-2xl,
+html[data-ui-theme="plain-ui"] .rounded-xl,
+html[data-ui-theme="plain-ui"] .rounded-lg {
+  border-radius: 0.25rem;
+  box-shadow: none;
+}
+html[data-ui-theme="plain-ui"] h1,
+html[data-ui-theme="plain-ui"] h2,
+html[data-ui-theme="plain-ui"] h3 {
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+html[data-ui-theme="plain-ui"]:not([data-color-mode="dark"]) .bg-emerald-700,
+html[data-ui-theme="plain-ui"]:not([data-color-mode="dark"]) .bg-blue-700 {
+  background-color: #111111;
+  color: #ffffff;
+}
+html[data-ui-theme="plain-ui"] .hover\:bg-emerald-800:hover,
+html[data-ui-theme="plain-ui"] .hover\:bg-blue-800:hover {
+  background-color: #d71921;
+}
+html[data-ui-theme="plain-ui"]:not([data-color-mode="dark"]) .bg-emerald-50 {
+  background-color: #ecece8;
+  border-color: #111111;
+}
+html[data-ui-theme="plain-ui"]:not([data-color-mode="dark"]) .text-emerald-700,
+html[data-ui-theme="plain-ui"]:not([data-color-mode="dark"]) .text-emerald-800,
+html[data-ui-theme="plain-ui"]:not([data-color-mode="dark"]) .text-emerald-900 {
+  color: #111111;
+}
+html[data-ui-theme="plain-ui"] .bg-red-600 {
+  background-color: #d71921;
+}
+
+/* 5. Reading Mode (Warm sepia, serif, zero glare) */
+html[data-ui-theme="reading-mode"] {
+  --font-display: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  --font-sans: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+}
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) body,
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) .bg-slate-50 {
+  background-color: #f4ede0;
+  color: #2c241b;
+  line-height: 1.62;
+}
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) .bg-white {
+  background-color: #fcf7ee;
+}
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) .border-slate-200,
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) .border-slate-100 {
+  border-color: #ddd2be;
+}
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) .border-slate-300 {
+  border-color: #c9baa0;
+}
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) .text-slate-900,
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) .text-slate-800 {
+  color: #2c241b;
+}
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) .text-slate-600,
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) .text-slate-500 {
+  color: #5e503f;
+}
+html[data-ui-theme="reading-mode"] .bg-emerald-700,
+html[data-ui-theme="reading-mode"] .bg-blue-700 {
+  background-color: #6f4e37;
+}
+html[data-ui-theme="reading-mode"] .hover\:bg-emerald-800:hover,
+html[data-ui-theme="reading-mode"] .hover\:bg-blue-800:hover {
+  background-color: #5a3e2b;
+}
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) .bg-emerald-50 {
+  background-color: #efe4cf;
+}
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) .text-emerald-700,
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) .text-emerald-800,
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) .text-emerald-900 {
+  color: #5c3d28;
+}
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) input,
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) select,
+html[data-ui-theme="reading-mode"]:not([data-color-mode="dark"]) textarea {
+  background-color: #faf3e6;
+  border-color: #c9baa0;
+  color: #2c241b;
+}
+
+/* 6. Windows 10 (Sharp flat Fluent) */
+html[data-ui-theme="windows-10"] {
+  --font-display: "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Segoe UI", system-ui, sans-serif;
+}
+html[data-ui-theme="windows-10"]:not([data-color-mode="dark"]) body,
+html[data-ui-theme="windows-10"]:not([data-color-mode="dark"]) .bg-slate-50 {
+  background-color: #f0f0f0;
+  color: #1a1a1a;
+}
+html[data-ui-theme="windows-10"] .rounded-2xl,
+html[data-ui-theme="windows-10"] .rounded-xl,
+html[data-ui-theme="windows-10"] .rounded-lg,
+html[data-ui-theme="windows-10"] .rounded-md {
+  border-radius: 0px;
+  box-shadow: none;
+}
+html[data-ui-theme="windows-10"]:not([data-color-mode="dark"]) .border-slate-200 {
+  border-color: #d4d4d4;
+}
+html[data-ui-theme="windows-10"]:not([data-color-mode="dark"]) .border-slate-300 {
+  border-color: #a8a8a8;
+}
+html[data-ui-theme="windows-10"] .bg-emerald-700,
+html[data-ui-theme="windows-10"] .bg-blue-700 {
+  background-color: #0067c0;
+}
+html[data-ui-theme="windows-10"] .hover\:bg-emerald-800:hover,
+html[data-ui-theme="windows-10"] .hover\:bg-blue-800:hover {
+  background-color: #00559f;
+}
+html[data-ui-theme="windows-10"]:not([data-color-mode="dark"]) .bg-emerald-50 {
+  background-color: #e5f1fb;
+}
+html[data-ui-theme="windows-10"]:not([data-color-mode="dark"]) .text-emerald-700,
+html[data-ui-theme="windows-10"]:not([data-color-mode="dark"]) .text-emerald-800,
+html[data-ui-theme="windows-10"]:not([data-color-mode="dark"]) .text-emerald-900 {
+  color: #00559f;
+}
+
+/* 7. Windows 11 (Mica / Fluent 2) */
+html[data-ui-theme="windows-11"] {
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+html[data-ui-theme="windows-11"]:not([data-color-mode="dark"]) body,
+html[data-ui-theme="windows-11"]:not([data-color-mode="dark"]) .bg-slate-50 {
+  background: linear-gradient(160deg, #f3f6fa 0%, #eef2f7 55%, #f5f3f8 100%);
+  background-attachment: fixed;
+  color: #1f1f1f;
+}
+html[data-ui-theme="windows-11"]:not([data-color-mode="dark"]) .bg-white {
+  background-color: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(16px);
+}
+html[data-ui-theme="windows-11"] .rounded-2xl {
+  border-radius: 0.5rem;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(0, 0, 0, 0.04);
+}
+html[data-ui-theme="windows-11"] .rounded-xl {
+  border-radius: 0.5rem;
+}
+html[data-ui-theme="windows-11"] .rounded-lg {
+  border-radius: 0.375rem;
+}
+html[data-ui-theme="windows-11"]:not([data-color-mode="dark"]) .border-slate-200 {
+  border-color: rgba(0, 0, 0, 0.075);
+}
+html[data-ui-theme="windows-11"] .bg-emerald-700,
+html[data-ui-theme="windows-11"] .bg-blue-700 {
+  background-color: #0067c0;
+}
+html[data-ui-theme="windows-11"] .hover\:bg-emerald-800:hover,
+html[data-ui-theme="windows-11"] .hover\:bg-blue-800:hover {
+  background-color: #1975c5;
+}
+html[data-ui-theme="windows-11"]:not([data-color-mode="dark"]) .bg-emerald-50 {
+  background-color: #ebf3fc;
+}
+html[data-ui-theme="windows-11"]:not([data-color-mode="dark"]) .text-emerald-700,
+html[data-ui-theme="windows-11"]:not([data-color-mode="dark"]) .text-emerald-800,
+html[data-ui-theme="windows-11"]:not([data-color-mode="dark"]) .text-emerald-900 {
+  color: #005a9e;
+}
+
+/* 8. Windows 7 / Vista (Aero Glass) */
+html[data-ui-theme="windows-7-vista"] {
+  --font-display: "Segoe UI", "Trebuchet MS", Tahoma, sans-serif;
+  --font-sans: "Segoe UI", Tahoma, sans-serif;
+}
+html[data-ui-theme="windows-7-vista"]:not([data-color-mode="dark"]) body,
+html[data-ui-theme="windows-7-vista"]:not([data-color-mode="dark"]) .bg-slate-50 {
+  background:
+    linear-gradient(135deg, #c7ddf5 0%, #ddebfb 40%, #d2e4f4 75%, #c5d9ec 100%);
+  background-attachment: fixed;
+  color: #142233;
+}
+html[data-ui-theme="windows-7-vista"]:not([data-color-mode="dark"]) .bg-white,
+html[data-ui-theme="windows-7-vista"]:not([data-color-mode="dark"]) header,
+html[data-ui-theme="windows-7-vista"]:not([data-color-mode="dark"]) aside,
+html[data-ui-theme="windows-7-vista"]:not([data-color-mode="dark"]) nav {
+  background: linear-gradient(180deg, rgba(252, 254, 255, 0.9) 0%, rgba(235, 244, 253, 0.85) 100%);
+  backdrop-filter: blur(12px);
+  border-color: rgba(110, 148, 190, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 4px 14px rgba(24, 58, 96, 0.12);
+}
+html[data-ui-theme="windows-7-vista"] .rounded-2xl,
+html[data-ui-theme="windows-7-vista"] .rounded-xl,
+html[data-ui-theme="windows-7-vista"] .rounded-lg {
+  border-radius: 0.375rem;
+}
+html[data-ui-theme="windows-7-vista"] .bg-emerald-700,
+html[data-ui-theme="windows-7-vista"] .bg-blue-700 {
+  background: linear-gradient(180deg, #4f9ae6 0%, #2a78cb 50%, #1d64b3 51%, #16559a 100%);
+  border: 1px solid #164982;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+html[data-ui-theme="windows-7-vista"]:not([data-color-mode="dark"]) .bg-emerald-50 {
+  background: linear-gradient(180deg, #eff6fd 0%, #dcebf9 100%);
+  border-color: #8ab4dc;
+}
+html[data-ui-theme="windows-7-vista"]:not([data-color-mode="dark"]) .text-emerald-700,
+html[data-ui-theme="windows-7-vista"]:not([data-color-mode="dark"]) .text-emerald-800,
+html[data-ui-theme="windows-7-vista"]:not([data-color-mode="dark"]) .text-emerald-900 {
+  color: #144e8c;
+}
+
+/* 9. Classic iOS / macOS (Aqua & Linen) */
+html[data-ui-theme="classic-ios-macos"] {
+  --font-display: "Helvetica Neue", "Lucida Grande", Helvetica, Arial, sans-serif;
+  --font-sans: "Helvetica Neue", "Lucida Grande", Helvetica, Arial, sans-serif;
+}
+html[data-ui-theme="classic-ios-macos"]:not([data-color-mode="dark"]) body,
+html[data-ui-theme="classic-ios-macos"]:not([data-color-mode="dark"]) .bg-slate-50 {
+  background-color: #e4e7ec;
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0.45) 0px,
+    rgba(255, 255, 255, 0.45) 1px,
+    rgba(0, 0, 0, 0.025) 1px,
+    rgba(0, 0, 0, 0.025) 2px
+  );
+  color: #1c1e21;
+}
+html[data-ui-theme="classic-ios-macos"]:not([data-color-mode="dark"]) .bg-white {
+  background: linear-gradient(180deg, #ffffff 0%, #f1f3f7 100%);
+  border-color: #adb5c2;
+  box-shadow: inset 0 1px 0 #ffffff, 0 2px 5px rgba(0, 0, 0, 0.08);
+}
+html[data-ui-theme="classic-ios-macos"]:not([data-color-mode="dark"]) header {
+  background: linear-gradient(180deg, #f3f5f8 0%, #d4d9e2 100%);
+  border-bottom: 1px solid #8e96a4;
+  box-shadow: inset 0 1px 0 #ffffff;
+}
+html[data-ui-theme="classic-ios-macos"] .rounded-2xl,
+html[data-ui-theme="classic-ios-macos"] .rounded-xl {
+  border-radius: 0.625rem;
+}
+html[data-ui-theme="classic-ios-macos"] .bg-emerald-700,
+html[data-ui-theme="classic-ios-macos"] .bg-blue-700 {
+  background: linear-gradient(180deg, #68a5f3 0%, #2f7ae3 48%, #2166c9 50%, #3d88eb 100%);
+  border: 1px solid #1e53a3;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+html[data-ui-theme="classic-ios-macos"]:not([data-color-mode="dark"]) .bg-emerald-50 {
+  background: linear-gradient(180deg, #eef4fd 0%, #d9e6fa 100%);
+  border-color: #93b4e0;
+}
+html[data-ui-theme="classic-ios-macos"]:not([data-color-mode="dark"]) .text-emerald-700,
+html[data-ui-theme="classic-ios-macos"]:not([data-color-mode="dark"]) .text-emerald-800,
+html[data-ui-theme="classic-ios-macos"]:not([data-color-mode="dark"]) .text-emerald-900 {
+  color: #1c4e94;
+}
+
+/* ==========================================================================
+   Universal Dark Mode System (html[data-color-mode="dark"])
+   Paired with custom dark palettes for every UI System
+   ========================================================================== */
+
+html[data-color-mode="dark"] body {
+  background-color: #0b1120;
+  color: #e2e8f0;
+}
+html[data-color-mode="dark"] .bg-slate-50,
+html[data-color-mode="dark"] .bg-slate-50\/60,
+html[data-color-mode="dark"] .bg-slate-50\/70 {
+  background-color: #0f172a;
+}
+html[data-color-mode="dark"] .bg-white,
+html[data-color-mode="dark"] .bg-white\/95 {
+  background-color: #162033;
+}
+html[data-color-mode="dark"] .bg-slate-100 {
+  background-color: #1e293b;
+}
+html[data-color-mode="dark"] .bg-slate-200 {
+  background-color: #334155;
+}
+html[data-color-mode="dark"] header,
+html[data-color-mode="dark"] aside,
+html[data-color-mode="dark"] nav {
+  background-color: #111827;
+  border-color: #273449;
+}
+
+/* Borders in dark mode */
+html[data-color-mode="dark"] .border-slate-100 {
+  border-color: #1f2b3f;
+}
+html[data-color-mode="dark"] .border-slate-200 {
+  border-color: #2a3950;
+}
+html[data-color-mode="dark"] .border-slate-300 {
+  border-color: #3b4d68;
+}
+html[data-color-mode="dark"] .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+html[data-color-mode="dark"] .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #243247;
+}
+
+/* Typography contrast in dark mode */
+html[data-color-mode="dark"] .text-slate-900,
+html[data-color-mode="dark"] .text-slate-950 {
+  color: #f1f5f9;
+}
+html[data-color-mode="dark"] .text-slate-800 {
+  color: #e2e8f0;
+}
+html[data-color-mode="dark"] .text-slate-700 {
+  color: #cbd5e1;
+}
+html[data-color-mode="dark"] .text-slate-600 {
+  color: #94a3b8;
+}
+html[data-color-mode="dark"] .text-slate-500 {
+  color: #8ea0b8;
+}
+html[data-color-mode="dark"] .text-slate-400 {
+  color: #6f829c;
+}
+
+/* Hover states in dark mode */
+html[data-color-mode="dark"] .hover\:bg-slate-50:hover,
+html[data-color-mode="dark"] .hover\:bg-slate-100:hover {
+  background-color: #223047;
+}
+html[data-color-mode="dark"] .hover\:text-slate-900:hover,
+html[data-color-mode="dark"] .hover\:text-slate-700:hover {
+  color: #f8fafc;
+}
+
+/* Form controls in dark mode */
+html[data-color-mode="dark"] input,
+html[data-color-mode="dark"] select,
+html[data-color-mode="dark"] textarea {
+  background-color: #0f172a;
+  color: #f1f5f9;
+  border-color: #334155;
+}
+html[data-color-mode="dark"] input::placeholder,
+html[data-color-mode="dark"] textarea::placeholder {
+  color: #64748b;
+}
+
+/* Tinted status & accent surfaces in dark mode */
+html[data-color-mode="dark"] .bg-emerald-50,
+html[data-color-mode="dark"] .bg-emerald-50\/60,
+html[data-color-mode="dark"] .bg-emerald-50\/90 {
+  background-color: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.35);
+}
+html[data-color-mode="dark"] .text-emerald-700,
+html[data-color-mode="dark"] .text-emerald-800,
+html[data-color-mode="dark"] .text-emerald-900,
+html[data-color-mode="dark"] .text-emerald-950 {
+  color: #6ee7b7;
+}
+html[data-color-mode="dark"] .border-emerald-200 {
+  border-color: rgba(52, 211, 153, 0.35);
+}
+
+html[data-color-mode="dark"] .bg-blue-50,
+html[data-color-mode="dark"] .bg-blue-50\/50 {
+  background-color: rgba(59, 130, 246, 0.14);
+  border-color: rgba(96, 165, 250, 0.35);
+}
+html[data-color-mode="dark"] .text-blue-700,
+html[data-color-mode="dark"] .text-blue-800,
+html[data-color-mode="dark"] .text-blue-900,
+html[data-color-mode="dark"] .text-blue-950 {
+  color: #93c5fd;
+}
+html[data-color-mode="dark"] .border-blue-200,
+html[data-color-mode="dark"] .border-blue-300 {
+  border-color: rgba(96, 165, 250, 0.35);
+}
+
+html[data-color-mode="dark"] .bg-amber-50,
+html[data-color-mode="dark"] .bg-amber-50\/70 {
+  background-color: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.35);
+}
+html[data-color-mode="dark"] .text-amber-700,
+html[data-color-mode="dark"] .text-amber-800,
+html[data-color-mode="dark"] .text-amber-900,
+html[data-color-mode="dark"] .text-amber-950 {
+  color: #fcd34d;
+}
+html[data-color-mode="dark"] .border-amber-200,
+html[data-color-mode="dark"] .border-amber-300 {
+  border-color: rgba(251, 191, 36, 0.35);
+}
+
+html[data-color-mode="dark"] .bg-red-50,
+html[data-color-mode="dark"] .bg-red-50\/70 {
+  background-color: rgba(239, 68, 68, 0.14);
+  border-color: rgba(248, 113, 113, 0.35);
+}
+html[data-color-mode="dark"] .text-red-700,
+html[data-color-mode="dark"] .text-red-800,
+html[data-color-mode="dark"] .text-red-900 {
+  color: #fca5a5;
+}
+html[data-color-mode="dark"] .border-red-200 {
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+/* Primary dark buttons stay vibrant */
+html[data-color-mode="dark"] .bg-slate-900 {
+  background-color: #2563eb;
+  color: #ffffff;
+}
+html[data-color-mode="dark"] .hover\:bg-slate-800:hover {
+  background-color: #1d4ed8;
+}
+
+/* ---- Bespoke Dark Mode Palettes per UI System ---- */
+
+/* Apple Liquid Glass Dark */
+html[data-ui-theme="apple-liquid-glass"][data-color-mode="dark"] body,
+html[data-ui-theme="apple-liquid-glass"][data-color-mode="dark"] .bg-slate-50 {
+  background:
+    radial-gradient(at 10% 10%, rgba(56, 189, 248, 0.18) 0px, transparent 50%),
+    radial-gradient(at 90% 12%, rgba(99, 102, 241, 0.2) 0px, transparent 48%),
+    radial-gradient(at 50% 95%, rgba(16, 185, 129, 0.14) 0px, transparent 52%),
+    #070b14;
+  background-attachment: fixed;
+}
+html[data-ui-theme="apple-liquid-glass"][data-color-mode="dark"] .bg-white,
+html[data-ui-theme="apple-liquid-glass"][data-color-mode="dark"] header,
+html[data-ui-theme="apple-liquid-glass"][data-color-mode="dark"] aside,
+html[data-ui-theme="apple-liquid-glass"][data-color-mode="dark"] nav {
+  background-color: rgba(22, 30, 46, 0.68);
+  backdrop-filter: blur(22px) saturate(170%);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+html[data-ui-theme="apple-liquid-glass"][data-color-mode="dark"] .rounded-2xl,
+html[data-ui-theme="apple-liquid-glass"][data-color-mode="dark"] .rounded-xl {
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+/* Samsung One UI AMOLED Dark */
+html[data-ui-theme="samsung-ui"][data-color-mode="dark"] body,
+html[data-ui-theme="samsung-ui"][data-color-mode="dark"] .bg-slate-50 {
+  background-color: #000000;
+}
+html[data-ui-theme="samsung-ui"][data-color-mode="dark"] .bg-white,
+html[data-ui-theme="samsung-ui"][data-color-mode="dark"] header,
+html[data-ui-theme="samsung-ui"][data-color-mode="dark"] aside,
+html[data-ui-theme="samsung-ui"][data-color-mode="dark"] nav {
+  background-color: #17171a;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+/* Pixel UI Material You Dark */
+html[data-ui-theme="pixel-ui"][data-color-mode="dark"] body,
+html[data-ui-theme="pixel-ui"][data-color-mode="dark"] .bg-slate-50 {
+  background-color: #141218;
+}
+html[data-ui-theme="pixel-ui"][data-color-mode="dark"] .bg-white,
+html[data-ui-theme="pixel-ui"][data-color-mode="dark"] header,
+html[data-ui-theme="pixel-ui"][data-color-mode="dark"] aside,
+html[data-ui-theme="pixel-ui"][data-color-mode="dark"] nav {
+  background-color: #211f26;
+  border-color: #36323d;
+}
+
+/* Plain UI (Nothing OS Dark — pitch black + crisp hairline + red accent) */
+html[data-ui-theme="plain-ui"][data-color-mode="dark"] body,
+html[data-ui-theme="plain-ui"][data-color-mode="dark"] .bg-slate-50 {
+  background-color: #050505;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.12) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+html[data-ui-theme="plain-ui"][data-color-mode="dark"] .bg-white,
+html[data-ui-theme="plain-ui"][data-color-mode="dark"] header,
+html[data-ui-theme="plain-ui"][data-color-mode="dark"] aside,
+html[data-ui-theme="plain-ui"][data-color-mode="dark"] nav {
+  background-color: #0e0e0e;
+  border-color: #3a3a3a;
+}
+html[data-ui-theme="plain-ui"][data-color-mode="dark"] .bg-slate-900,
+html[data-ui-theme="plain-ui"][data-color-mode="dark"] .bg-emerald-700,
+html[data-ui-theme="plain-ui"][data-color-mode="dark"] .bg-blue-700 {
+  background-color: #f4f4f2;
+  color: #0a0a0a;
+}
+
+/* Reading Mode Dark (Warm Charcoal Sepia) */
+html[data-ui-theme="reading-mode"][data-color-mode="dark"] body,
+html[data-ui-theme="reading-mode"][data-color-mode="dark"] .bg-slate-50 {
+  background-color: #1c1813;
+  color: #e6dac6;
+}
+html[data-ui-theme="reading-mode"][data-color-mode="dark"] .bg-white,
+html[data-ui-theme="reading-mode"][data-color-mode="dark"] header,
+html[data-ui-theme="reading-mode"][data-color-mode="dark"] aside,
+html[data-ui-theme="reading-mode"][data-color-mode="dark"] nav {
+  background-color: #262018;
+  border-color: #3d3326;
+}
+html[data-ui-theme="reading-mode"][data-color-mode="dark"] .text-slate-900,
+html[data-ui-theme="reading-mode"][data-color-mode="dark"] .text-slate-800 {
+  color: #efe4cf;
+}
+
+/* Windows 10 Dark */
+html[data-ui-theme="windows-10"][data-color-mode="dark"] body,
+html[data-ui-theme="windows-10"][data-color-mode="dark"] .bg-slate-50 {
+  background-color: #171717;
+}
+html[data-ui-theme="windows-10"][data-color-mode="dark"] .bg-white,
+html[data-ui-theme="windows-10"][data-color-mode="dark"] header,
+html[data-ui-theme="windows-10"][data-color-mode="dark"] aside,
+html[data-ui-theme="windows-10"][data-color-mode="dark"] nav {
+  background-color: #222222;
+  border-color: #3a3a3a;
+}
+
+/* Windows 11 Dark Mica */
+html[data-ui-theme="windows-11"][data-color-mode="dark"] body,
+html[data-ui-theme="windows-11"][data-color-mode="dark"] .bg-slate-50 {
+  background: linear-gradient(160deg, #1b1e24 0%, #20232a 55%, #1d1b24 100%);
+  background-attachment: fixed;
+}
+html[data-ui-theme="windows-11"][data-color-mode="dark"] .bg-white,
+html[data-ui-theme="windows-11"][data-color-mode="dark"] header,
+html[data-ui-theme="windows-11"][data-color-mode="dark"] aside,
+html[data-ui-theme="windows-11"][data-color-mode="dark"] nav {
+  background-color: rgba(38, 42, 50, 0.85);
+  backdrop-filter: blur(16px);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+/* Windows 7 / Vista Midnight Aero Glass */
+html[data-ui-theme="windows-7-vista"][data-color-mode="dark"] body,
+html[data-ui-theme="windows-7-vista"][data-color-mode="dark"] .bg-slate-50 {
+  background: linear-gradient(135deg, #0b1f38 0%, #102b4b 50%, #0d213a 100%);
+  background-attachment: fixed;
+}
+html[data-ui-theme="windows-7-vista"][data-color-mode="dark"] .bg-white,
+html[data-ui-theme="windows-7-vista"][data-color-mode="dark"] header,
+html[data-ui-theme="windows-7-vista"][data-color-mode="dark"] aside,
+html[data-ui-theme="windows-7-vista"][data-color-mode="dark"] nav {
+  background: linear-gradient(180deg, rgba(24, 44, 70, 0.88) 0%, rgba(15, 31, 52, 0.85) 100%);
+  backdrop-filter: blur(12px);
+  border-color: rgba(110, 160, 215, 0.35);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+
+/* Classic iOS / macOS Dark Graphite */
+html[data-ui-theme="classic-ios-macos"][data-color-mode="dark"] body,
+html[data-ui-theme="classic-ios-macos"][data-color-mode="dark"] .bg-slate-50 {
+  background-color: #1f2228;
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0.03) 0px,
+    rgba(255, 255, 255, 0.03) 1px,
+    rgba(0, 0, 0, 0.12) 1px,
+    rgba(0, 0, 0, 0.12) 2px
+  );
+}
+html[data-ui-theme="classic-ios-macos"][data-color-mode="dark"] .bg-white,
+html[data-ui-theme="classic-ios-macos"][data-color-mode="dark"] header {
+  background: linear-gradient(180deg, #323740 0%, #242830 100%);
+  border-color: #4a515d;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 5px rgba(0, 0, 0, 0.35);
+}

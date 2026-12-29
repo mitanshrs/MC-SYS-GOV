@@ -39,6 +39,7 @@ import { BankSecurityPinsPanel } from './BankSecurityPinsPanel';
 import { InstallAppsModal, PWAInstallButton } from './InstallAppsHub';
 import { MoneyItemCalculatorPanel } from './MoneyItemCalculatorPanel';
 import { CitizenBillsAndHistoryView } from './CitizenBillsAndHistoryView';
+import { UiThemeButton } from './UiThemeProvider';
 
 type BankAppTab = 'banking' | 'pay' | 'bills' | 'alerts' | 'calculator' | 'security';
 
@@ -563,6 +564,7 @@ export function CivicBankApp() {
             <span className="hidden md:inline text-xs font-mono text-slate-500 tabular-nums">
               1 ION = {emrPerIon} EMR
             </span>
+            <UiThemeButton compact className="hidden sm:inline-flex" />
             {lockEnabled && (
               <button
                 type="button"
@@ -776,6 +778,9 @@ export function CivicBankApp() {
                   </p>
                 </div>
               </button>
+              <div className="pt-1">
+                <UiThemeButton className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5" />
+              </div>
             </div>
 
             <div className="space-y-1.5 pt-2 border-t border-slate-100">
