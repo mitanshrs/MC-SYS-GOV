@@ -15,6 +15,7 @@ import {
   saveStoredUiThemeMode,
   UI_THEME_MAP,
   UI_THEMES,
+  UI_THEMES_ENABLED,
   UiThemeId,
   UiThemeMode,
 } from '../lib/uiTheme';
@@ -25,6 +26,7 @@ interface UiThemeContextValue {
   detected: DetectedDeviceUiResult;
   colorMode: ColorMode;
   resolvedColorMode: ResolvedColorMode;
+  themesEnabled: boolean;
   setMode: (mode: UiThemeMode) => void;
   setColorMode: (mode: ColorMode) => void;
   toggleLightDark: () => void;
@@ -43,14 +45,20 @@ export function UiThemeProvider({ children }: { children: React.ReactNode }) {
   );
   const [pickerOpen, setPickerOpen] = useState(false);
 
-  const activeTheme: UiThemeId = mode === 'auto' ? detected.theme : mode;
+  const activeTheme: UiThemeId = UI_THEMES_ENABLED
+    ? mode === 'auto'
+      ? detected.theme
+      : mode
+    : 'default';
+
   const resolvedColorMode: ResolvedColorMode = useMemo(() => {
     void systemTick;
     return resolveColorMode(colorMode);
   }, [colorMode, systemTick]);
 
-  // Refine device detection asynchronously (e.g., Windows 11 vs Windows 10, Nothing/Samsung/Pixel model hints)
+  // Refine device detection asynchronously (only active when UI_THEMES_ENABLED is true)
   useEffect(() => {
+    if (!UI_THEMES_ENABLED) return;
     let alive = true;
     void detectDeviceUiThemeAsync().then((res) => {
       if (alive) setDetected(res);
@@ -73,7 +81,7 @@ export function UiThemeProvider({ children }: { children: React.ReactNode }) {
     return () => mq.removeListener(onChange);
   }, []);
 
-  // Apply active UI theme & color mode onto <html> immediately
+  // Apply color mode (and UI theme only when UI_THEMES_ENABLED is true) onto <html>
   useEffect(() => {
     applyUiThemeToDocument(activeTheme);
     applyColorModeToDocument(resolvedColorMode, activeTheme);
@@ -105,8 +113,26 @@ export function UiThemeProvider({ children }: { children: React.ReactNode }) {
     setColorModeState(next);
   }, [resolvedColorMode]);
 
+  const openPicker = useCallback(() => {
+    if (!UI_THEMES_ENABLED) return;
+    setPickerOpen(true);
+  }, []);
+
   const value = useMemo<UiThemeContextValue>(
     () => ({
+      mode,
+      activeTheme,
+      detected,
+      colorMode,
+      resolvedColorMode,
+      themesEnabled: UI_THEMES_ENABLED,
+      setMode,
+      setColorMode,
+      toggleLightDark,
+      openPicker,
+      closePicker: () => setPickerOpen(false),
+    }),
+    [
       mode,
       activeTheme,
       detected,
@@ -115,16 +141,14 @@ export function UiThemeProvider({ children }: { children: React.ReactNode }) {
       setMode,
       setColorMode,
       toggleLightDark,
-      openPicker: () => setPickerOpen(true),
-      closePicker: () => setPickerOpen(false),
-    }),
-    [mode, activeTheme, detected, colorMode, resolvedColorMode, setMode, setColorMode, toggleLightDark]
+      openPicker,
+    ]
   );
 
   return (
     <UiThemeContext.Provider value={value}>
       {children}
-      {pickerOpen && (
+      {UI_THEMES_ENABLED && pickerOpen && (
         <UiThemePickerModal
           mode={mode}
           activeTheme={activeTheme}
@@ -155,7 +179,16 @@ export function UiThemeButton({
   compact?: boolean;
   className?: string;
 }) {
-  const { mode, activeTheme, resolvedColorMode, toggleLightDark, openPicker } = useUiTheme();
+  const {
+    mode,
+    activeTheme,
+    colorMode,
+    resolvedColorMode,
+    themesEnabled,
+    setColorMode,
+    toggleLightDark,
+    openPicker,
+  } = useUiTheme();
   const meta = UI_THEME_MAP[activeTheme];
   const isDark = resolvedColorMode === 'dark';
 
@@ -175,16 +208,73 @@ export function UiThemeButton({
             <Moon className="w-4 h-4 text-slate-600" />
           )}
         </button>
-        <button
-          type="button"
-          onClick={openPicker}
-          title={`UI System: ${meta.name}${mode === 'auto' ? ' (Auto)' : ' (Device Override)'}`}
-          aria-label="Change UI system theme"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer whitespace-nowrap transition-colors"
-        >
-          <Palette className="w-4 h-4 text-slate-500 shrink-0" />
-          <span className="hidden sm:inline truncate">{meta.shortName}</span>
-        </button>
+        {themesEnabled && (
+          <button
+            type="button"
+            onClick={openPicker}
+            title={`UI System: ${meta.name}${mode === 'auto' ? ' (Auto)' : ' (Device Override)'}`}
+            aria-label="Change UI system theme"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer whitespace-nowrap transition-colors"
+          >
+            <Palette className="w-4 h-4 text-slate-500 shrink-0" />
+            <span className="hidden sm:inline truncate">{meta.shortName}</span>
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  // When UI themes are disabled, render clean device-local Light / Dark / Auto controls
+  if (!themesEnabled) {
+    return (
+      <div className={`flex flex-col gap-2 ${className}`}>
+        <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 px-0.5">
+          <span className="flex items-center gap-1.5">
+            {isDark ? (
+              <Moon className="w-3.5 h-3.5 text-indigo-400" />
+            ) : (
+              <Sun className="w-3.5 h-3.5 text-amber-500" />
+            )}
+            <span>Appearance</span>
+          </span>
+          <span className="text-[10px] font-mono text-slate-400">
+            {colorMode === 'system' ? `Auto (${isDark ? 'Dark' : 'Light'})` : isDark ? 'Dark' : 'Light'}
+          </span>
+        </div>
+        <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
+          {(
+            [
+              { id: 'light', label: 'Light', Icon: Sun },
+              { id: 'dark', label: 'Dark', Icon: Moon },
+              { id: 'system', label: 'Auto', Icon: Monitor },
+            ] as const
+          ).map(({ id, label, Icon }) => {
+            const active = colorMode === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setColorMode(id)}
+                className={`min-h-[34px] px-2 py-1 text-xs font-semibold rounded-md flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                  active
+                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
+                    : 'text-slate-600 hover:text-slate-900 border border-transparent'
+                }`}
+              >
+                <Icon
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    active && id === 'light'
+                      ? 'text-amber-500'
+                      : active && id === 'dark'
+                        ? 'text-indigo-500'
+                        : ''
+                  }`}
+                />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
     );
   }

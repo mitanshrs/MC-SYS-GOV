@@ -6718,6 +6718,14 @@ export function CivicBankView({
                                 merchants={merchants}
                                 upsertDoc={upsertDoc}
                                 notify={notify}
+                                actorRole={
+                                  operatorSession
+                                    ? 'operator'
+                                    : activeBank.accountType === 'Business'
+                                      ? 'business'
+                                      : 'citizen'
+                                }
+                                isOperatorOverride={Boolean(operatorSession)}
                                 actorMark={
                                   operatorSession?.officialMark ||
                                   (targetCitizenDocId ? `CZ-${targetCitizenDocId}` : 'SELF')

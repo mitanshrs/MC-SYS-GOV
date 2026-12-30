@@ -3875,7 +3875,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                                 <span>Link / Create Bill</span>
                               </button>
                             )}
-                            {merchantPrimaryBank && (
+                            {merchantPrimaryBank && isIncoming && (
                               <TransactionRefundControl
                                 tx={tx}
                                 sourceBank={merchantPrimaryBank}
@@ -3884,11 +3884,13 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                                 merchants={merchants}
                                 upsertDoc={upsertDoc}
                                 notify={notify}
+                                actorRole="business"
                                 actorMark={
                                   operatorSession?.officialMark ||
                                   (activeMerchant ? `MR-${activeMerchant.docId}` : 'MERCHANT')
                                 }
                                 allowBusinessQuickPayRefund={true}
+                                businessRefundOnly={true}
                                 label="Refund Customer"
                               />
                             )}

@@ -3959,6 +3959,7 @@ export function BankPayView({
                                   merchants={merchants}
                                   upsertDoc={upsertDoc}
                                   notify={notify}
+                                  actorRole={srcBank.accountType === 'Business' ? 'business' : 'citizen'}
                                   actorMark={`CZ-${citizen.docId}`}
                                 />
                               </div>

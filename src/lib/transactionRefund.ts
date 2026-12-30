@@ -9,6 +9,8 @@ import {
 
 export type RefundScope = 'both' | 'single';
 
+export type RefundActorRole = 'operator' | 'business' | 'citizen';
+
 export type RefundUpsertDocFn = (
   subcollection: string,
   rawId: string,
@@ -20,6 +22,8 @@ export interface RefundEligibility {
   refundable: boolean;
   reason: string;
   isQuickPayBlocked?: boolean;
+  forceBothSides?: boolean;
+  recommendedLabel?: string;
 }
 
 const NON_REFUNDABLE_TYPES = new Set<BankTransaction['type']>([
@@ -27,6 +31,57 @@ const NON_REFUNDABLE_TYPES = new Set<BankTransaction['type']>([
   'DepositReversal',
   'GambleRefund',
 ]);
+
+/**
+ * Transaction types that represent incoming customer payments a business/merchant
+ * is allowed to refund (must also have a positive + amount, both sides only).
+ */
+const BUSINESS_REFUNDABLE_CUSTOMER_TYPES = new Set<BankTransaction['type']>([
+  'MerchantSale',
+  'QuickPay',
+  'UPIPayment',
+  'CreditCardUPI',
+  'CreditCardSpend',
+  'PaymentRequest',
+  'Transfer',
+  'BranchTransfer',
+]);
+
+/**
+ * Transaction types that a normal citizen (receiver) may undo between players
+ * (must be incoming +, no merchant/card link, both sides only).
+ */
+const CITIZEN_RECEIVER_UNDO_TRANSFER_TYPES = new Set<BankTransaction['type']>([
+  'Transfer',
+  'BranchTransfer',
+  'UPIPayment',
+  'PaymentRequest',
+]);
+
+export function isIncomingTransaction(tx: BankTransaction): boolean {
+  const rawEmr = typeof tx.amountEmr === 'number' && Number.isFinite(tx.amountEmr) ? tx.amountEmr : 0;
+  const rawIon = typeof tx.amountIon === 'number' && Number.isFinite(tx.amountIon) ? tx.amountIon : 0;
+  return rawEmr > 0 || rawIon > 0;
+}
+
+function isOutgoingTransaction(tx: BankTransaction): boolean {
+  const rawEmr = typeof tx.amountEmr === 'number' && Number.isFinite(tx.amountEmr) ? tx.amountEmr : 0;
+  const rawIon = typeof tx.amountIon === 'number' && Number.isFinite(tx.amountIon) ? tx.amountIon : 0;
+  return rawEmr < 0 || rawIon < 0;
+}
+
+export function resolveRefundActorRole(opts?: RefundEligibilityOptions): RefundActorRole {
+  if (opts?.actorRole) return opts.actorRole;
+  if (opts?.isOperatorOverride) return 'operator';
+  if (
+    opts?.businessRefundOnly ||
+    opts?.allowBusinessQuickPayRefund ||
+    opts?.sourceBank?.accountType === 'Business'
+  ) {
+    return 'business';
+  }
+  return 'citizen';
+}
 
 function round2(n: number): number {
   return Number(n.toFixed(2));
@@ -68,10 +123,24 @@ function isPointsEarningSpendLeg(tx: BankTransaction): boolean {
   );
 }
 
+export interface RefundEligibilityOptions {
+  /** Explicit actor role: bank/gov 'operator', 'business' merchant, or normal 'citizen'. */
+  actorRole?: RefundActorRole;
+  allowBusinessQuickPayRefund?: boolean;
+  /** When true, enforces business refund rules: only incoming (+) customer payment transactions may be refunded (both sides only). */
+  businessRefundOnly?: boolean;
+  /** Optional source bank account — if accountType === 'Business' and not an operator, business rules apply. */
+  sourceBank?: FinanceRecord;
+  /** Optional bank accounts list to verify matching counterparty leg for both-sides-only refunds/undos. */
+  bankAccounts?: FinanceRecord[];
+  /** Explicit operator override (bank branch manager / gov worker). */
+  isOperatorOverride?: boolean;
+}
+
 export function isTransactionRefundable(
   tx: BankTransaction,
   merchants: FinanceRecord[],
-  opts?: { allowBusinessQuickPayRefund?: boolean }
+  opts?: RefundEligibilityOptions
 ): RefundEligibility {
   if (tx.refunded || tx.disputeStatus === 'Refunded') {
     return { refundable: false, reason: 'Already refunded.' };
@@ -79,6 +148,114 @@ export function isTransactionRefundable(
   if (NON_REFUNDABLE_TYPES.has(tx.type)) {
     return { refundable: false, reason: `${tx.type} entries cannot be refunded again.` };
   }
+
+  const role = resolveRefundActorRole(opts);
+
+  if (role === 'business') {
+    if (!isIncomingTransaction(tx)) {
+      return {
+        refundable: false,
+        reason: 'Businesses can only refund incoming (+) customer transactions.',
+      };
+    }
+    if (!BUSINESS_REFUNDABLE_CUSTOMER_TYPES.has(tx.type)) {
+      return {
+        refundable: false,
+        reason: `Businesses cannot refund ${tx.type} entries — only customer (+) payment transactions.`,
+      };
+    }
+    if (opts?.sourceBank && opts?.bankAccounts) {
+      const legs = findCounterpartyLegs(tx, opts.sourceBank, opts.bankAccounts).filter(
+        (o) => !o.tx.refunded && o.tx.disputeStatus !== 'Refunded'
+      );
+      if (legs.length === 0) {
+        return {
+          refundable: false,
+          reason: 'Both sides are required for business refunds, and no matching customer payment leg was found. Ask a Bank Branch Manager.',
+          forceBothSides: true,
+        };
+      }
+    }
+    return {
+      refundable: true,
+      reason: 'Refundable (both sides only)',
+      forceBothSides: true,
+      recommendedLabel: 'Refund Customer',
+    };
+  }
+
+  if (role === 'citizen') {
+    // Quick Pay non-refundable notice stays visible for customers if unflagged
+    const isQuickPay = tx.type === 'QuickPay' || tx.paymentMethod === 'QuickPay';
+    if (isQuickPay) {
+      const linkedMerchant = tx.merchantDocId
+        ? merchants.find((m) => m.docId === tx.merchantDocId)
+        : undefined;
+      if (!linkedMerchant?.fraudFlagged) {
+        return {
+          refundable: false,
+          reason: 'Quick Pay is non-refundable (only merchant or Bank Branch Manager can refund).',
+          isQuickPayBlocked: true,
+        };
+      }
+      return {
+        refundable: false,
+        reason: 'Only the business or a Bank Branch Manager can issue this refund.',
+      };
+    }
+
+    // Normal people can ONLY undo a player-to-player transfer where THEY are the receiver (+)
+    if (!isIncomingTransaction(tx)) {
+      return {
+        refundable: false,
+        reason: 'Normal users cannot refund transactions. Only businesses (for incoming sales) or the Bank can refund.',
+      };
+    }
+    if (!CITIZEN_RECEIVER_UNDO_TRANSFER_TYPES.has(tx.type)) {
+      return {
+        refundable: false,
+        reason: 'Only player-to-player transfers you received can be undone.',
+      };
+    }
+    if (
+      tx.merchantDocId ||
+      tx.merchantId ||
+      tx.paymentMethod === 'CardPOS' ||
+      tx.paymentMethod === 'CreditSpend' ||
+      tx.paymentMethod === 'QuickPay'
+    ) {
+      return {
+        refundable: false,
+        reason: 'Only direct player-to-player transfers you received can be undone.',
+      };
+    }
+    if (opts?.sourceBank && opts?.bankAccounts) {
+      const senderLegs = findCounterpartyLegs(tx, opts.sourceBank, opts.bankAccounts).filter(
+        (o) =>
+          !o.tx.refunded &&
+          o.tx.disputeStatus !== 'Refunded' &&
+          isOutgoingTransaction(o.tx) &&
+          !o.tx.merchantDocId &&
+          !o.tx.merchantId &&
+          o.bank.accountType !== 'Business'
+      );
+      if (senderLegs.length === 0) {
+        return {
+          refundable: false,
+          reason: 'Matching player sender transfer leg was not found (both sides required).',
+          forceBothSides: true,
+        };
+      }
+    }
+    return {
+      refundable: true,
+      reason: 'Undo received player transfer (returns funds to sender, both sides only)',
+      forceBothSides: true,
+      recommendedLabel: 'Undo Transfer',
+    };
+  }
+
+  // role === 'operator' (Bank / Government)
   const isQuickPay = tx.type === 'QuickPay' || tx.paymentMethod === 'QuickPay';
   if (isQuickPay && !opts?.allowBusinessQuickPayRefund) {
     const linkedMerchant = tx.merchantDocId
@@ -92,7 +269,7 @@ export function isTransactionRefundable(
       };
     }
   }
-  return { refundable: true, reason: 'Refundable' };
+  return { refundable: true, reason: 'Refundable', forceBothSides: false };
 }
 
 export interface CounterpartyLegRef {
@@ -162,7 +339,10 @@ export function buildTransactionRefundPlan(params: {
   merchants: FinanceRecord[];
   reason?: string;
   actorMark: string;
+  actorRole?: RefundActorRole;
   allowBusinessQuickPayRefund?: boolean;
+  businessRefundOnly?: boolean;
+  isOperatorOverride?: boolean;
 }): TransactionRefundPlan {
   const {
     tx,
@@ -173,27 +353,60 @@ export function buildTransactionRefundPlan(params: {
     merchants,
     reason,
     actorMark,
+    actorRole,
     allowBusinessQuickPayRefund,
+    businessRefundOnly,
+    isOperatorOverride,
   } = params;
 
-  const check = isTransactionRefundable(tx, merchants, { allowBusinessQuickPayRefund });
+  const eligibilityOpts: RefundEligibilityOptions = {
+    actorRole,
+    allowBusinessQuickPayRefund,
+    businessRefundOnly,
+    isOperatorOverride,
+    sourceBank,
+    bankAccounts,
+  };
+  const role = resolveRefundActorRole(eligibilityOpts);
+  const check = isTransactionRefundable(tx, merchants, eligibilityOpts);
   if (!check.refundable) {
     throw new Error(check.reason);
   }
 
+  if (check.forceBothSides && scope !== 'both') {
+    throw new Error('This refund/undo must be processed on both sides only.');
+  }
+
   const legsToRefund: CounterpartyLegRef[] = [{ bank: sourceBank, tx }];
-  if (scope === 'both') {
-    const others = findCounterpartyLegs(tx, sourceBank, bankAccounts);
-    for (const o of others) {
-      if (!o.tx.refunded && o.tx.disputeStatus !== 'Refunded') {
-        legsToRefund.push(o);
+  if (scope === 'both' || check.forceBothSides) {
+    const others = findCounterpartyLegs(tx, sourceBank, bankAccounts).filter((o) => {
+      if (o.tx.refunded || o.tx.disputeStatus === 'Refunded') return false;
+      if (role === 'citizen') {
+        return (
+          isOutgoingTransaction(o.tx) &&
+          !o.tx.merchantDocId &&
+          !o.tx.merchantId &&
+          o.bank.accountType !== 'Business'
+        );
       }
+      return true;
+    });
+    if (check.forceBothSides && others.length === 0) {
+      throw new Error(
+        role === 'citizen'
+          ? 'Matching player sender transfer leg was not found (both sides required).'
+          : 'Matching customer payment leg was not found (both sides required for business refunds).'
+      );
+    }
+    for (const o of others) {
+      legsToRefund.push(o);
     }
   }
 
   const nowIso = new Date().toISOString();
   const refundReceiptId = generateBankTxId('RF', sourceBank.branchCode || 'REF');
-  const cleanReason = reason?.trim() || 'Transaction refunded';
+  const cleanReason =
+    reason?.trim() || (role === 'citizen' ? 'Received player transfer undone' : 'Transaction refunded');
 
   const bankPatchMap = new Map<string, RefundBankPatch>();
   const cardPatchMap = new Map<string, RefundCardPatch>();

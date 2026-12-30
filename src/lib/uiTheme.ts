@@ -1,3 +1,13 @@
+/**
+ * Master toggle for the multi-UI design system (Apple Liquid Glass, Samsung One UI,
+ * Pixel UI, Plain/Nothing, Reading Mode, Windows 10/11/7, Classic Apple).
+ *
+ * Set to `false` to disable all custom UI themes while keeping the full theme code
+ * and CSS definitions intact. Also flip `UI_THEMES_ENABLED` in `index.html` when
+ * re-enabling so pre-paint application stays in sync.
+ */
+export const UI_THEMES_ENABLED = false;
+
 export type UiThemeId =
   | 'default'
   | 'apple-liquid-glass'
@@ -42,7 +52,7 @@ export const UI_THEMES: UiThemeMeta[] = [
     id: 'samsung-ui',
     name: 'Samsung One UI',
     shortName: 'Samsung UI',
-    tagline: 'Ultra-rounded squircle cards, airy padding & One UI blue',
+    tagline: 'Signature ultra-round squircle cards, pill controls & One UI blue',
     swatches: ['#f2f2f7', '#ffffff', '#0381fe'],
     themeColor: '#0381fe',
   },
@@ -295,6 +305,10 @@ export async function detectDeviceUiThemeAsync(): Promise<DetectedDeviceUiResult
 export function applyUiThemeToDocument(themeId: UiThemeId): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
+  if (!UI_THEMES_ENABLED) {
+    root.removeAttribute('data-ui-theme');
+    return;
+  }
   root.setAttribute('data-ui-theme', themeId);
   const meta = UI_THEME_MAP[themeId] || UI_THEME_MAP.default;
   const themeMeta = document.getElementById('theme-color-meta');
@@ -355,8 +369,13 @@ export function applyColorModeToDocument(
   root.style.colorScheme = resolved;
   const themeMeta = document.getElementById('theme-color-meta');
   if (themeMeta) {
+    if (!themeMeta.dataset.baseThemeColor) {
+      themeMeta.dataset.baseThemeColor = themeMeta.getAttribute('content') || '#1d4ed8';
+    }
     if (resolved === 'dark') {
       themeMeta.setAttribute('content', '#0f172a');
+    } else if (!UI_THEMES_ENABLED) {
+      themeMeta.setAttribute('content', themeMeta.dataset.baseThemeColor || '#1d4ed8');
     } else {
       const id = activeThemeId || (root.getAttribute('data-ui-theme') as UiThemeId) || 'default';
       themeMeta.setAttribute('content', (UI_THEME_MAP[id] || UI_THEME_MAP.default).themeColor);

@@ -6,6 +6,7 @@ import {
   executeTransactionRefundPlan,
   findCounterpartyLegs,
   isTransactionRefundable,
+  RefundActorRole,
   RefundScope,
   RefundUpsertDocFn,
 } from '../lib/transactionRefund';
@@ -19,7 +20,12 @@ interface TransactionRefundControlProps {
   upsertDoc: RefundUpsertDocFn;
   notify: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   actorMark: string;
+  actorRole?: RefundActorRole;
   allowBusinessQuickPayRefund?: boolean;
+  /** Restrict refunds to incoming (+) customer payment transactions only. */
+  businessRefundOnly?: boolean;
+  /** Set true when a Bank Branch Manager / Gov operator is acting (allows ledger reversals on business accounts). */
+  isOperatorOverride?: boolean;
   label?: string;
 }
 
@@ -32,23 +38,45 @@ export function TransactionRefundControl({
   upsertDoc,
   notify,
   actorMark,
+  actorRole,
   allowBusinessQuickPayRefund = false,
-  label = 'Refund',
+  businessRefundOnly = false,
+  isOperatorOverride = false,
+  label,
 }: TransactionRefundControlProps) {
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState<RefundScope>('both');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const resolvedRole: RefundActorRole =
+    actorRole ||
+    (isOperatorOverride
+      ? 'operator'
+      : businessRefundOnly || allowBusinessQuickPayRefund || sourceBank.accountType === 'Business'
+        ? 'business'
+        : 'citizen');
+
   const eligibility = useMemo(
-    () => isTransactionRefundable(tx, merchants, { allowBusinessQuickPayRefund }),
-    [tx, merchants, allowBusinessQuickPayRefund]
+    () =>
+      isTransactionRefundable(tx, merchants, {
+        actorRole: resolvedRole,
+        allowBusinessQuickPayRefund,
+        businessRefundOnly: resolvedRole === 'business',
+        isOperatorOverride: resolvedRole === 'operator',
+        sourceBank,
+        bankAccounts,
+      }),
+    [tx, merchants, resolvedRole, allowBusinessQuickPayRefund, sourceBank, bankAccounts]
   );
 
   const counterpartyLegs = useMemo(
     () => findCounterpartyLegs(tx, sourceBank, bankAccounts),
     [tx, sourceBank, bankAccounts]
   );
+
+  const forceBothSides = Boolean(eligibility.forceBothSides);
+  const buttonLabel = label || eligibility.recommendedLabel || 'Refund';
 
   if (tx.refunded || tx.disputeStatus === 'Refunded') {
     return null;
@@ -72,7 +100,11 @@ export function TransactionRefundControl({
     if (busy) return;
     setBusy(true);
     try {
-      const effectiveScope: RefundScope = counterpartyLegs.length > 0 ? scope : 'single';
+      const effectiveScope: RefundScope = forceBothSides
+        ? 'both'
+        : counterpartyLegs.length > 0
+          ? scope
+          : 'single';
       const plan = buildTransactionRefundPlan({
         tx,
         sourceBank,
@@ -82,13 +114,16 @@ export function TransactionRefundControl({
         merchants,
         reason,
         actorMark,
+        actorRole: resolvedRole,
         allowBusinessQuickPayRefund,
+        businessRefundOnly: resolvedRole === 'business',
+        isOperatorOverride: resolvedRole === 'operator',
       });
       await executeTransactionRefundPlan(plan, upsertDoc, actorMark);
       setOpen(false);
       setReason('');
       notify(
-        `Refund ${plan.refundReceiptId} issued (${plan.scope === 'both' ? 'Both Sides' : 'Single Side'}): ${plan.summaryLines.join(' · ')}`,
+        `${resolvedRole === 'citizen' ? 'Transfer undone' : 'Refund'} ${plan.refundReceiptId} issued (${plan.scope === 'both' ? 'Both Sides' : 'Single Side'}): ${plan.summaryLines.join(' · ')}`,
         'success'
       );
     } catch (err) {
@@ -103,14 +138,20 @@ export function TransactionRefundControl({
       <button
         type="button"
         onClick={() => {
-          setScope(counterpartyLegs.length > 0 ? 'both' : 'single');
+          setScope(forceBothSides || counterpartyLegs.length > 0 ? 'both' : 'single');
           setOpen(true);
         }}
         className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
-        title="Undo this transaction by issuing a Refund receipt (keeps original record)"
+        title={
+          resolvedRole === 'citizen'
+            ? 'Undo this received player transfer and return funds to sender (both sides only)'
+            : forceBothSides
+              ? 'Issue a two-sided Refund receipt (keeps original record)'
+              : 'Undo this transaction by issuing a Refund receipt (keeps original record)'
+        }
       >
         <RotateCcw className="w-3 h-3" />
-        <span>{label}</span>
+        <span>{buttonLabel}</span>
       </button>
     );
   }
@@ -119,7 +160,9 @@ export function TransactionRefundControl({
     <div className="mt-1.5 rounded-lg border border-indigo-200 bg-indigo-50/80 p-2.5 space-y-2 text-[11px] w-full">
       <div className="flex items-center justify-between gap-2">
         <p className="font-semibold text-indigo-950">
-          Issue Refund for {tx.txId || tx.type} (keeps original entry)
+          {resolvedRole === 'citizen'
+            ? `Undo Transfer ${tx.txId || tx.type} (returns to sender)`
+            : `Issue Refund for ${tx.txId || tx.type} (keeps original entry)`}
         </p>
         <button
           type="button"
@@ -130,7 +173,13 @@ export function TransactionRefundControl({
         </button>
       </div>
 
-      {counterpartyLegs.length > 0 && (
+      {forceBothSides ? (
+        <p className="text-[10px] font-medium text-indigo-900">
+          {resolvedRole === 'citizen'
+            ? `Both sides only — deducts from ${sourceBank.docId} and returns funds to the sender.`
+            : `Both sides only — reverses both ${sourceBank.docId} and the customer account (${counterpartyLegs.length + 1} accounts).`}
+        </p>
+      ) : counterpartyLegs.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2">
           <label className="inline-flex items-center gap-1 cursor-pointer text-indigo-900 font-medium">
             <input
@@ -151,13 +200,17 @@ export function TransactionRefundControl({
             <span>Just This Side ({sourceBank.docId})</span>
           </label>
         </div>
-      )}
+      ) : null}
 
       <input
         type="text"
         value={reason}
         onChange={(e) => setReason(e.target.value)}
-        placeholder="Reason (e.g. Sent twice / Wrong amount / Customer refund)..."
+        placeholder={
+          resolvedRole === 'citizen'
+            ? 'Reason (e.g. Sent by mistake / Returning funds)...'
+            : 'Reason (e.g. Sent twice / Wrong amount / Customer refund)...'
+        }
         className="w-full px-2 py-1 text-[11px] bg-white border border-indigo-300 rounded"
       />
 
@@ -168,7 +221,11 @@ export function TransactionRefundControl({
           onClick={() => void handleConfirmRefund()}
           className="px-2.5 py-1 text-[10px] font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 rounded cursor-pointer"
         >
-          {busy ? 'Processing...' : 'Confirm Refund'}
+          {busy
+            ? 'Processing...'
+            : resolvedRole === 'citizen'
+              ? 'Confirm Undo'
+              : 'Confirm Refund'}
         </button>
       </div>
     </div>

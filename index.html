@@ -59,43 +59,58 @@
       })();
       (function () {
         try {
-          var key = 'civic_device_ui_theme_v1';
-          var raw = window.localStorage.getItem(key);
-          var mode = 'auto';
-          if (raw) {
-            try {
-              var parsed = JSON.parse(raw);
-              if (parsed && typeof parsed.mode === 'string') mode = parsed.mode;
-            } catch (e) {
-              mode = raw;
-            }
-          }
-          var valid = {
-            'default': 1, 'apple-liquid-glass': 1, 'samsung-ui': 1, 'pixel-ui': 1,
-            'plain-ui': 1, 'reading-mode': 1, 'windows-10': 1, 'windows-11': 1,
-            'windows-7-vista': 1, 'classic-ios-macos': 1
-          };
-          var theme = 'default';
-          if (mode !== 'auto' && valid[mode]) {
-            theme = mode;
+          // Keep in sync with UI_THEMES_ENABLED in src/lib/uiTheme.ts
+          var UI_THEMES_ENABLED = false;
+          if (!UI_THEMES_ENABLED) {
+            document.documentElement.removeAttribute('data-ui-theme');
           } else {
-            var ua = (navigator.userAgent || '').toLowerCase();
-            var plat = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '').toLowerCase();
-            var touch = navigator.maxTouchPoints || 0;
-            if (/\bnothing\b|\bntg\b|\ba063\b|\ba065\b|\ba142\b|\ba059\b/.test(ua)) theme = 'plain-ui';
-            else if (/samsung|samsungbrowser|\bsm-[a-z0-9]{3,}/.test(ua)) theme = 'samsung-ui';
-            else if ((plat.indexOf('mac') >= 0 && touch > 1) || /iphone|ipad|ipod|macintosh|mac os x/.test(ua) || /mac|ios|iphone|ipad/.test(plat)) theme = 'apple-liquid-glass';
-            else if (/\bpixel\b/.test(ua) || /cros|chrome os|chromeos/.test(ua + ' ' + plat) || /android/.test(ua + ' ' + plat)) theme = 'pixel-ui';
-            else if (/windows nt 6\.0|windows nt 6\.1/.test(ua)) theme = 'windows-7-vista';
-            else if (/windows|win32|win64/.test(ua + ' ' + plat)) theme = 'windows-10';
+            var key = 'civic_device_ui_theme_v1';
+            var raw = window.localStorage.getItem(key);
+            var mode = 'auto';
+            if (raw) {
+              try {
+                var parsed = JSON.parse(raw);
+                if (parsed && typeof parsed.mode === 'string') mode = parsed.mode;
+              } catch (e) {
+                mode = raw;
+              }
+            }
+            var valid = {
+              'default': 1, 'apple-liquid-glass': 1, 'samsung-ui': 1, 'pixel-ui': 1,
+              'plain-ui': 1, 'reading-mode': 1, 'windows-10': 1, 'windows-11': 1,
+              'windows-7-vista': 1, 'classic-ios-macos': 1
+            };
+            var theme = 'default';
+            if (mode !== 'auto' && valid[mode]) {
+              theme = mode;
+            } else {
+              var ua = (navigator.userAgent || '').toLowerCase();
+              var plat = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '').toLowerCase();
+              var touch = navigator.maxTouchPoints || 0;
+              if (/\bnothing\b|\bntg\b|\ba063\b|\ba065\b|\ba142\b|\ba059\b/.test(ua)) theme = 'plain-ui';
+              else if (/samsung|samsungbrowser|\bsm-[a-z0-9]{3,}/.test(ua)) theme = 'samsung-ui';
+              else if ((plat.indexOf('mac') >= 0 && touch > 1) || /iphone|ipad|ipod|macintosh|mac os x/.test(ua) || /mac|ios|iphone|ipad/.test(plat)) theme = 'apple-liquid-glass';
+              else if (/\bpixel\b/.test(ua) || /cros|chrome os|chromeos/.test(ua + ' ' + plat) || /android/.test(ua + ' ' + plat)) theme = 'pixel-ui';
+              else if (/windows nt 6\.0|windows nt 6\.1/.test(ua)) theme = 'windows-7-vista';
+              else if (/windows|win32|win64/.test(ua + ' ' + plat)) theme = 'windows-10';
+            }
+            document.documentElement.setAttribute('data-ui-theme', theme);
           }
-          document.documentElement.setAttribute('data-ui-theme', theme);
+
+          var themeMeta = document.getElementById('theme-color-meta');
+          if (themeMeta && !themeMeta.dataset.baseThemeColor) {
+            themeMeta.dataset.baseThemeColor = themeMeta.getAttribute('content') || '#1d4ed8';
+          }
+
           var cMode = window.localStorage.getItem('civic_device_color_mode_v1') || 'system';
           var isDark = cMode === 'dark' || (cMode !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
           var resolved = isDark ? 'dark' : 'light';
           document.documentElement.setAttribute('data-color-mode', resolved);
           document.documentElement.classList.toggle('dark', isDark);
           document.documentElement.style.colorScheme = resolved;
+          if (themeMeta && isDark) {
+            themeMeta.setAttribute('content', '#0f172a');
+          }
         } catch (e) {}
       })();
     </script>
