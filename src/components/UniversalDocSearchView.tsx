@@ -21,11 +21,14 @@ import { DualCurrencyDisplay, ProvenanceStamp } from './ProvenanceFooter';
 type SearchCategory =
   | 'all'
   | 'citizens'
+  | 'legal_docs'
+  | 'bills'
   | 'passes'
   | 'plots'
   | 'finance'
   | 'staff'
-  | 'network';
+  | 'network'
+  | 'messages';
 
 export type GovTargetTab =
   | 'overview'
@@ -38,6 +41,9 @@ export type GovTargetTab =
   | 'passes'
   | 'queue_staff'
   | 'bank'
+  | 'all_bills'
+  | 'legal_docs'
+  | 'merchants'
   | 'requests_alerts';
 
 type DeleteTarget =
@@ -83,6 +89,7 @@ export function UniversalDocSearchView({
     territories,
     citizens,
     plots,
+    mapFeatures,
     stations,
     railLines,
     highways,
@@ -104,6 +111,9 @@ export function UniversalDocSearchView({
     cardGambles,
     taxBills,
     scanLogs,
+    bills,
+    legalDocs,
+    messages,
     operatorSession,
     isRegistryOwner,
     upsertDoc,
@@ -183,8 +193,8 @@ export function UniversalDocSearchView({
           {
             label: 'Login Security',
             value: c.passwordSet
-              ? 'Private Password Set (Hidden)'
-              : `Setup Code: ${c.setupCode} (${c.setupClaimed ? 'Claimed' : 'Unclaimed'})`,
+              ? `Private Password Set (Hidden)${c.passkeys?.length ? ` · ${c.passkeys.length} Passkey${c.passkeys.length === 1 ? '' : 's'}` : ''}`
+              : `Setup Code: ${c.setupCode} (${c.setupClaimed ? 'Claimed' : 'Unclaimed'})${c.passkeys?.length ? ` · ${c.passkeys.length} Passkey${c.passkeys.length === 1 ? '' : 's'}` : ''}`,
             mono: !c.passwordSet,
           },
           { label: 'Fixed Agent Access Code', value: c.agentAccessCode || 'Not generated', mono: true },
@@ -195,7 +205,7 @@ export function UniversalDocSearchView({
           },
           {
             label: 'Linked Holdings',
-            value: `${plots.filter((p) => p.citizenDocId === c.docId).length} plots · ${passes.filter((p) => p.citizenDocId === c.docId).length} passes · ${citizenBankAccts.length > 0 ? `${citizenBankAccts.length} BK (${citizenBankAccts.map((b) => b.docId).join(', ')})` : 'No BK'}`,
+            value: `${plots.filter((p) => p.citizenDocId === c.docId).length} plots · ${passes.filter((p) => p.citizenDocId === c.docId).length} passes · ${citizenBankAccts.length > 0 ? `${citizenBankAccts.length} BK (${citizenBankAccts.map((b) => b.docId).join(', ')})` : 'No BK'} · ${legalDocs.filter((ld) => ld.creatorId === c.docId || ld.requiredSigners.some((s) => s.citizenDocId === c.docId)).length} legal docs`,
             mono: true,
           },
         ],
@@ -271,7 +281,20 @@ export function UniversalDocSearchView({
         searchTokens: [
           p.docId,
           p.name,
+          p.plotCode || '',
+          p.housingPrefix || '',
           p.areaCode,
+          p.districtName || '',
+          p.streetAddress || '',
+          p.pinCode || '',
+          p.apartmentComplexName || '',
+          p.blockName || '',
+          p.flatNumber || '',
+          p.linkedMapFeatureDocId || '',
+          p.ownershipType || '',
+          p.ownerBusinessDocId || '',
+          p.ownerBusinessName || '',
+          p.ownerGroupLabel || '',
           p.citizenDocId,
           owner?.username || '',
           `${p.minX} ${p.maxX} ${p.minY} ${p.minZ} ${p.maxZ}`,
@@ -282,14 +305,43 @@ export function UniversalDocSearchView({
           .toLowerCase(),
         details: [
           { label: 'Plot Doc ID', value: p.docId, mono: true },
-          { label: 'Plot Name', value: p.name },
-          { label: 'Area Code', value: p.areaCode, mono: true },
+          { label: 'Plot Name', value: `${p.name}${p.plotCode ? ` (${p.plotCode})` : ''}` },
+          { label: 'Area Code', value: `${p.areaCode}${p.pinCode ? ` · PIN ${p.pinCode}` : ''}`, mono: true },
           {
             label: 'Owner Citizen',
             value: owner ? `${owner.username} (${p.citizenDocId})` : p.citizenDocId,
             mono: true,
             jumpDocId: p.citizenDocId,
           },
+          ...(p.ownerBusinessName || p.ownerBusinessDocId || p.ownerGroupLabel || p.ownershipType
+            ? [
+                {
+                  label: 'Ownership Type / Entity',
+                  value: `${p.ownershipType || 'Personal'}${p.ownerBusinessName ? ` · ${p.ownerBusinessName}` : ''}${p.ownerBusinessDocId ? ` (${p.ownerBusinessDocId})` : ''}${p.ownerGroupLabel ? ` · ${p.ownerGroupLabel}` : ''}`,
+                  jumpDocId: p.ownerBusinessDocId || undefined,
+                },
+              ]
+            : []),
+          ...(p.apartmentComplexName || p.blockName || p.flatNumber
+            ? [
+                {
+                  label: 'Complex / Block / Flat',
+                  value: [p.apartmentComplexName, p.blockName, p.flatNumber ? `Flat ${p.flatNumber}` : '']
+                    .filter(Boolean)
+                    .join(' · '),
+                },
+              ]
+            : []),
+          ...(p.linkedMapFeatureDocId
+            ? [
+                {
+                  label: 'Linked Map Feature',
+                  value: `${p.linkedMapFeatureName || p.linkedMapFeatureDocId} (${p.linkedMapFeatureDocId})`,
+                  mono: true,
+                  jumpDocId: p.linkedMapFeatureDocId,
+                },
+              ]
+            : []),
           {
             label: 'Bounding Box',
             value: `X[${p.minX}..${p.maxX}] Y[${p.minY}..${p.maxY}] Z[${p.minZ}..${p.maxZ}]`,
@@ -297,6 +349,88 @@ export function UniversalDocSearchView({
           },
           { label: 'Total Purchased Blocks', value: `${p.blocks.length} blocks (default ${p.defaultRateIon} ION/blk)`, mono: true },
         ],
+      });
+    }
+
+    // 2b. World Map Features (MAP)
+    for (const mf of mapFeatures) {
+      const owner = mf.ownerCitizenDocId
+        ? citizens.find((c) => c.docId === mf.ownerCitizenDocId)
+        : undefined;
+      items.push({
+        key: `map:${mf.id}`,
+        docId: mf.docId,
+        prefix: 'MAP',
+        typeLabel: `Map Place (${mf.kind})`,
+        category: 'plots',
+        title: mf.name,
+        subtitle: `${mf.kind}${mf.areaCode ? ` · ${mf.areaCode}` : ''}${mf.streetAddress ? ` · ${mf.streetAddress}` : mf.districtName ? ` · ${mf.districtName}` : ''}`,
+        status: mf.status || (mf.isClaimed ? 'Claimed' : 'Mapped'),
+        statusTone: mf.status === 'Active' || mf.isClaimed ? 'emerald' : 'slate',
+        madeByMark: mf.madeByMark,
+        approvedByMark: mf.approvedByMark,
+        targetTab: 'plots',
+        deleteTarget: { mode: 'collection', subcollection: 'mapFeatures', id: mf.id },
+        searchTokens: [
+          mf.docId,
+          mf.name,
+          mf.kind,
+          mf.areaCode || '',
+          mf.districtName || '',
+          mf.sectionName || '',
+          mf.roadName || '',
+          mf.streetAddress || '',
+          mf.pinCode || '',
+          mf.plotCode || '',
+          mf.merchantDocId || '',
+          mf.branchCode || '',
+          mf.ownerCitizenDocId || '',
+          mf.ownerBusinessDocId || '',
+          mf.ownerBusinessName || '',
+          mf.ownerGroupLabel || '',
+          owner?.username || '',
+          mf.chainGroup || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Map Feature Doc ID', value: mf.docId, mono: true },
+          { label: 'Name & Kind', value: `${mf.name} (${mf.kind})` },
+          {
+            label: 'Area / District / PIN',
+            value: [mf.areaCode, mf.districtName, mf.pinCode ? `PIN ${mf.pinCode}` : ''].filter(Boolean).join(' · ') || '—',
+            mono: true,
+          },
+          {
+            label: 'Coordinates',
+            value: `X[${mf.minX}..${mf.maxX}] Y[${mf.minY}..${mf.maxY}] Z[${mf.minZ}..${mf.maxZ}]`,
+            mono: true,
+          },
+          ...(mf.ownerCitizenDocId
+            ? [
+                {
+                  label: 'Owner Citizen',
+                  value: owner ? `${owner.username} (${mf.ownerCitizenDocId})` : mf.ownerCitizenDocId,
+                  mono: true,
+                  jumpDocId: mf.ownerCitizenDocId,
+                },
+              ]
+            : []),
+          ...(mf.merchantDocId
+            ? [
+                {
+                  label: 'Linked Merchant',
+                  value: mf.ownerBusinessName ? `${mf.ownerBusinessName} (${mf.merchantDocId})` : mf.merchantDocId,
+                  mono: true,
+                  jumpDocId: mf.merchantDocId,
+                },
+              ]
+            : []),
+          ...(mf.branchCode
+            ? [{ label: 'Linked Branch', value: mf.branchCode, mono: true, jumpDocId: mf.branchCode }]
+            : []),
+        ],
+        notes: mf.notes ? [mf.notes] : undefined,
       });
     }
 
@@ -542,6 +676,16 @@ export function UniversalDocSearchView({
           { label: 'Emerald Balance', value: `${(bk.emeraldBalance ?? 0).toLocaleString()} EMR`, mono: true },
           { label: 'Mat Currency Vault', value: `${formatMat(bk.matVaultIon ?? 0)} (${(bk.matVaultIon ?? 0).toLocaleString()} ION)`, mono: true },
           {
+            label: 'Reward Points',
+            value: `${(bk.rewardPoints ?? 0).toLocaleString()} pts (Earned ${(bk.totalRewardPointsEarned ?? 0).toLocaleString()} · Redeemed ${(bk.totalRewardPointsRedeemed ?? 0).toLocaleString()})`,
+            mono: true,
+          },
+          {
+            label: 'Limits & Interest',
+            value: `UPI Max ${(bk.upiPayLimitEmr ?? 0).toLocaleString()} EMR · Big Alert ${(bk.bigPaymentAlertEmr ?? 0).toLocaleString()} EMR · Int ${(bk.totalInterestEarnedEmr ?? 0).toLocaleString()} EMR`,
+            mono: true,
+          },
+          {
             label: 'UPI Handles',
             value: upiList.length > 0 ? upiList.join(', ') : 'None registered',
             mono: true,
@@ -550,7 +694,7 @@ export function UniversalDocSearchView({
         ],
         notes: (bk.transactions || []).slice(0, 10).map(
           (tx) =>
-            `${tx.txId ? `[${tx.txId}] ` : ''}${tx.timestamp} · ${tx.type}${tx.branchCode ? ` @ ${tx.branchCode}` : ''} · ${tx.amountEmr !== undefined ? `${tx.amountEmr >= 0 ? '+' : ''}${tx.amountEmr} EMR ` : ''}${tx.amountIon !== undefined ? `${tx.amountIon >= 0 ? '+' : ''}${tx.amountIon} ION ` : ''}— ${tx.note}`
+            `${tx.txId ? `[${tx.txId}] ` : ''}${tx.timestamp} · ${tx.type}${tx.branchCode ? ` @ ${tx.branchCode}` : ''}${tx.billDocId ? ` · Bill ${tx.billDocId}` : ''} · ${tx.amountEmr !== undefined ? `${tx.amountEmr >= 0 ? '+' : ''}${tx.amountEmr} EMR ` : ''}${tx.amountIon !== undefined ? `${tx.amountIon >= 0 ? '+' : ''}${tx.amountIon} ION ` : ''}— ${tx.note}`
         ),
       });
 
@@ -629,6 +773,12 @@ export function UniversalDocSearchView({
             tx.branchName || '',
             tx.tellerMark || '',
             tx.counterparty || '',
+            tx.billDocId || '',
+            tx.merchantDocId || '',
+            tx.merchantName || '',
+            tx.cardLast4 || '',
+            tx.paymentMethod || '',
+            tx.refundOfTxId || '',
             tx.note,
           ]
             .join(' ')
@@ -655,6 +805,38 @@ export function UniversalDocSearchView({
               value: `${tx.amountEmr !== undefined ? `${tx.amountEmr >= 0 ? '+' : ''}${tx.amountEmr} EMR` : ''}${tx.amountEmr !== undefined && tx.amountIon !== undefined ? ' · ' : ''}${tx.amountIon !== undefined ? `${tx.amountIon >= 0 ? '+' : ''}${tx.amountIon} ION` : ''}`,
               mono: true,
             },
+            ...(tx.billDocId
+              ? [{ label: 'Linked Bill', value: tx.billDocId, mono: true, jumpDocId: tx.billDocId }]
+              : []),
+            ...(tx.merchantDocId
+              ? [
+                  {
+                    label: 'Merchant',
+                    value: tx.merchantName ? `${tx.merchantName} (${tx.merchantDocId})` : tx.merchantDocId,
+                    mono: true,
+                    jumpDocId: tx.merchantDocId,
+                  },
+                ]
+              : []),
+            ...(tx.cardLast4 || tx.paymentMethod
+              ? [
+                  {
+                    label: 'Method / Card',
+                    value: `${tx.paymentMethod || tx.type}${tx.cardLast4 ? ` · ${tx.cardNetwork || 'Card'} •••• ${tx.cardLast4}` : ''}${tx.cardTaxEmr ? ` (Tax ${tx.cardTaxEmr} EMR)` : ''}`,
+                    mono: true,
+                  },
+                ]
+              : []),
+            ...(tx.refunded || tx.refundOfTxId
+              ? [
+                  {
+                    label: 'Refund Status',
+                    value: tx.refundOfTxId ? `Refund of ${tx.refundOfTxId}` : 'Refunded',
+                    mono: true,
+                    jumpDocId: tx.refundOfTxId || undefined,
+                  },
+                ]
+              : []),
             { label: 'Timestamp & Note', value: `${tx.timestamp} — ${tx.note}` },
           ],
         });
@@ -701,27 +883,60 @@ export function UniversalDocSearchView({
           { label: 'Linked Bank Account', value: cd.bankDocId || '—', mono: true, jumpDocId: cd.bankDocId },
           { label: 'Account Holder', value: owner ? `${owner.username} (${cd.citizenDocId})` : cd.citizenDocId || '—', mono: true, jumpDocId: cd.citizenDocId },
           { label: 'Home Branch', value: cd.branchCode || '—', mono: true, jumpDocId: cd.branchCode },
+          ...(cd.cardTierName || cd.rewardTierName || cd.rewardBoostPct
+            ? [
+                {
+                  label: 'Tier & Rewards',
+                  value: `${cd.cardTierName || 'Standard'} · ${cd.rewardTierName || 'Base'}${cd.rewardBoostPct ? ` (+${cd.rewardBoostPct}% boost)` : ''}${cd.pointsPerEmr !== undefined ? ` · ${cd.pointsPerEmr} pts/EMR` : ''}`,
+                },
+              ]
+            : []),
+          {
+            label: 'Quick Pay / Limits',
+            value: `QuickPay ${cd.quickPayEnabled ? `ON (max ${(cd.quickPayLimitEmr ?? 0).toLocaleString()} EMR)` : 'OFF'} · UPI Max ${(cd.upiPayLimitEmr ?? 0).toLocaleString()} EMR${cd.creditInterestAccruedEmr ? ` · Accrued Int ${cd.creditInterestAccruedEmr} EMR` : ''}`,
+            mono: true,
+          },
         ],
       });
     }
 
-    // 4d. Branch Transfer Requests (BTR) & Withdrawal Verification Requests (OTP — code masked)
+    // 4d. Branch Transfer (BTR), Fraud Dispute (FRD), Agent Access (AAC) & Withdrawal OTP Requests
     for (const rq of bankRequests) {
       const owner = citizens.find((c) => c.docId === rq.citizenDocId);
       const isTransfer = rq.requestType === 'BranchTransfer';
+      const isFraud = rq.requestType === 'FraudDispute';
+      const isAgentAccess = rq.requestType === 'AgentAccess';
+      const reqPrefix = isTransfer
+        ? 'BTR'
+        : isFraud
+        ? 'FRD'
+        : isAgentAccess
+        ? 'AAC'
+        : 'OTP';
+      const reqTypeLabel = isTransfer
+        ? 'Branch Transfer Request'
+        : isFraud
+        ? 'Fraud Dispute'
+        : isAgentAccess
+        ? 'Agent Access Verification'
+        : 'Bank App Withdrawal Code';
       items.push({
         key: `brq:${rq.id}`,
         docId: rq.docId,
-        prefix: isTransfer ? 'BTR' : 'OTP',
-        typeLabel: isTransfer ? 'Branch Transfer Request' : 'Bank App Withdrawal Code',
+        prefix: reqPrefix,
+        typeLabel: reqTypeLabel,
         category: 'finance',
         title: isTransfer
           ? `${rq.bankDocId || ''} (${rq.fromBranchCode || '—'} → ${rq.toBranchCode || '—'})`
+          : isFraud
+          ? `Fraud Dispute · ${rq.disputedTxId || rq.merchantName || rq.bankDocId || ''}`
+          : isAgentAccess
+          ? `Agent Access Request · ${owner ? owner.username : rq.citizenDocId || ''}`
           : `Withdrawal Verification · ${rq.bankDocId || ''}`,
-        subtitle: `${owner ? owner.username : rq.citizenDocId || ''} · Status ${rq.status || 'Pending'}${rq.requestedAmountEmr ? ` · ${rq.requestedAmountEmr} EMR` : ''}`,
+        subtitle: `${owner ? owner.username : rq.citizenDocId || ''} · Status ${rq.status || 'Pending'}${rq.requestedAmountEmr ? ` · ${rq.requestedAmountEmr} EMR` : ''}${rq.disputedAmountEmr ? ` · Disputed ${rq.disputedAmountEmr} EMR` : ''}`,
         status: rq.status || 'Pending',
         statusTone:
-          rq.status === 'Approved' || rq.status === 'Used'
+          rq.status === 'Approved' || rq.status === 'Used' || rq.status === 'Refunded'
             ? 'emerald'
             : rq.status === 'Declined' || rq.status === 'Expired'
             ? 'red'
@@ -740,6 +955,9 @@ export function UniversalDocSearchView({
           rq.fromBranchCode || '',
           rq.toBranchCode || '',
           rq.branchCode || '',
+          rq.disputedTxId || '',
+          rq.merchantDocId || '',
+          rq.merchantName || '',
           rq.status || '',
           rq.reason || '',
         ]
@@ -751,9 +969,14 @@ export function UniversalDocSearchView({
           { label: 'Citizen', value: owner ? `${owner.username} (${rq.citizenDocId})` : rq.citizenDocId || '—', mono: true, jumpDocId: rq.citizenDocId },
           isTransfer
             ? { label: 'Branch Move', value: `${rq.fromBranchCode || '—'} → ${rq.toBranchCode || '—'}`, mono: true }
+            : isFraud
+            ? { label: 'Disputed Tx', value: `${rq.disputedTxId || '—'} (${rq.disputedAmountEmr ?? 0} EMR)`, mono: true, jumpDocId: rq.disputedTxId }
             : { label: 'Verification Code', value: '•••••• (Citizen Bank App Only)', mono: true },
+          ...(rq.merchantDocId
+            ? [{ label: 'Merchant', value: `${rq.merchantName || ''} (${rq.merchantDocId})`, mono: true, jumpDocId: rq.merchantDocId }]
+            : []),
           { label: 'Status', value: rq.status || 'Pending' },
-          { label: 'Notes', value: rq.reason || '—' },
+          { label: 'Notes', value: rq.reason || rq.fraudProof || '—' },
         ],
       });
     }
@@ -1095,14 +1318,16 @@ export function UniversalDocSearchView({
         madeByMark: mr.madeByMark,
         approvedByMark: mr.approvedByMark,
         approvalStatus: mr.approvalStatus,
-        targetTab: 'bank',
+        targetTab: 'merchants',
         deleteTarget: { mode: 'collection', subcollection: 'finance', id: mr.id },
         searchTokens: [
           mr.docId,
           mr.businessName || '',
           mr.businessCategory || '',
+          mr.chainGroup || '',
           mr.businessUpiId || '',
           mr.citizenDocId || '',
+          ...(mr.managerCitizenDocIds || []),
           owner?.username || '',
           mr.bankDocId || '',
           mr.areaCode || '',
@@ -1111,20 +1336,26 @@ export function UniversalDocSearchView({
           .toLowerCase(),
         details: [
           { label: 'Merchant Doc ID', value: mr.docId, mono: true },
-          { label: 'Business Name', value: mr.businessName || '—' },
+          { label: 'Business Name', value: `${mr.businessName || '—'}${mr.chainGroup ? ` (Chain: ${mr.chainGroup})` : ''}` },
           {
             label: 'Owner Citizen CZ',
             value: owner ? `${owner.username} (${mr.citizenDocId})` : mr.citizenDocId || '—',
             mono: true,
             jumpDocId: mr.citizenDocId,
           },
+          ...(mr.managerCitizenDocIds?.length
+            ? [{ label: 'Managers', value: mr.managerCitizenDocIds.join(', '), mono: true }]
+            : []),
           { label: 'Business Bank Account', value: mr.bankDocId || '—', mono: true, jumpDocId: mr.bankDocId },
           { label: 'Business UPI ID', value: mr.businessUpiId || '—', mono: true },
           {
             label: 'Sales & Tax Ledger',
-            value: `${(mr.totalSalesEmr ?? 0).toLocaleString()} EMR sales · ${(mr.totalTaxAccruedEmr ?? 0).toLocaleString()} EMR tax`,
+            value: `${(mr.totalSalesEmr ?? 0).toLocaleString()} EMR sales · ${(mr.totalTaxAccruedEmr ?? 0).toLocaleString()} EMR tax · Card Tax Col ${(mr.cardTaxCollectedEmr ?? 0).toLocaleString()} / Paid ${(mr.cardTaxPaidEmr ?? 0).toLocaleString()} EMR`,
             mono: true,
           },
+          ...(mr.fraudFlagged && mr.fraudReason
+            ? [{ label: 'Fraud Flag Reason', value: mr.fraudReason }]
+            : []),
         ],
       });
     }
@@ -1274,6 +1505,328 @@ export function UniversalDocSearchView({
       });
     }
 
+    // 4f. Card Cashbacks (CB) & Mastercard Gambles (GM)
+    for (const cb of cardCashbacks) {
+      const owner = citizens.find((c) => c.docId === cb.citizenDocId);
+      items.push({
+        key: `cb:${cb.id}`,
+        docId: cb.docId,
+        prefix: 'CB',
+        typeLabel: 'Card Cashback Reward',
+        category: 'finance',
+        title: `${cb.ruleTitle || 'Cashback'} · ${(cb.rewardAmountEmr ?? 0).toLocaleString()} EMR`,
+        subtitle: `${owner ? owner.username : cb.citizenDocId || '—'} · ${cb.cardNetwork || 'Card'} •••• ${cb.cardLast4 || ''} · ${cb.status || 'Pending'}`,
+        status: cb.status || 'Pending',
+        statusTone: cb.status === 'Paid' ? 'emerald' : 'amber',
+        madeByMark: cb.madeByMark,
+        targetTab: 'bank',
+        deleteTarget: { mode: 'collection', subcollection: 'finance', id: cb.id },
+        searchTokens: [
+          cb.docId,
+          cb.txId || '',
+          cb.citizenDocId || '',
+          owner?.username || '',
+          cb.bankDocId || '',
+          cb.merchantDocId || '',
+          cb.merchantName || '',
+          cb.ruleTitle || '',
+          cb.status || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Cashback Doc ID', value: cb.docId, mono: true },
+          { label: 'Source Tx ID', value: cb.txId || '—', mono: true, jumpDocId: cb.txId },
+          { label: 'Citizen', value: owner ? `${owner.username} (${cb.citizenDocId})` : cb.citizenDocId || '—', mono: true, jumpDocId: cb.citizenDocId },
+          { label: 'Bank Account', value: cb.bankDocId || '—', mono: true, jumpDocId: cb.bankDocId },
+          { label: 'Reward Amount', value: `${(cb.rewardAmountEmr ?? 0).toLocaleString()} EMR (Tx ${(cb.txAmountEmr ?? 0).toLocaleString()} EMR)`, mono: true },
+          { label: 'Payout Status', value: `${cb.status || 'Pending'}${cb.paidAt ? ` (${cb.paidAt})` : cb.payoutDueAt ? ` (Due ${cb.payoutDueAt})` : ''}` },
+        ],
+      });
+    }
+
+    for (const gm of cardGambles) {
+      const owner = citizens.find((c) => c.docId === gm.citizenDocId);
+      items.push({
+        key: `gm:${gm.id}`,
+        docId: gm.docId,
+        prefix: 'GM',
+        typeLabel: 'Mastercard Gamble Spin',
+        category: 'finance',
+        title: `${gm.outcome || 'Spin'} · ${(gm.txAmountEmr ?? 0).toLocaleString()} EMR (${gm.oddsPct ?? 0}%)`,
+        subtitle: `${owner ? owner.username : gm.citizenDocId || '—'} · •••• ${gm.cardLast4 || ''}${gm.refundTxId ? ` · Refund ${gm.refundTxId}` : ''}`,
+        status: gm.outcome || 'Spin',
+        statusTone: gm.outcome === 'Won' ? 'emerald' : 'slate',
+        madeByMark: gm.madeByMark,
+        targetTab: 'bank',
+        deleteTarget: { mode: 'collection', subcollection: 'finance', id: gm.id },
+        searchTokens: [
+          gm.docId,
+          gm.txId || '',
+          gm.refundTxId || '',
+          gm.citizenDocId || '',
+          owner?.username || '',
+          gm.bankDocId || '',
+          gm.outcome || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Gamble Doc ID', value: gm.docId, mono: true },
+          { label: 'Source Tx ID', value: gm.txId || '—', mono: true, jumpDocId: gm.txId },
+          { label: 'Citizen', value: owner ? `${owner.username} (${gm.citizenDocId})` : gm.citizenDocId || '—', mono: true, jumpDocId: gm.citizenDocId },
+          { label: 'Outcome & Odds', value: `${gm.outcome || '—'} (${gm.oddsPct ?? 0}% odds)`, mono: true },
+          ...(gm.refundTxId
+            ? [{ label: 'Refund Tx ID', value: gm.refundTxId, mono: true, jumpDocId: gm.refundTxId }]
+            : []),
+        ],
+      });
+    }
+
+    // 4g. Itemized Transaction Bills & Registered Cash Receipts (BL)
+    for (const bl of bills) {
+      items.push({
+        key: `bl:${bl.id}`,
+        docId: bl.docId,
+        prefix: 'BL',
+        typeLabel: bl.isCashRegistered ? 'Registered Cash Bill' : `Transaction Bill (${bl.paymentMode})`,
+        category: 'bills',
+        title: `${bl.sellerName || bl.sellerMerchantDocId || 'Seller'} — ${bl.totalEmr.toLocaleString()} EMR`,
+        subtitle: `Buyer ${bl.buyerUsername} (${bl.buyerCitizenDocId}) · ${bl.items.length} item${bl.items.length === 1 ? '' : 's'} · ${bl.status}`,
+        status: bl.status,
+        statusTone: bl.status === 'Paid' ? 'emerald' : bl.status === 'Refunded' ? 'amber' : 'slate',
+        amountIon: bl.totalIon,
+        madeByMark: bl.madeByMark,
+        targetTab: 'all_bills',
+        deleteTarget: { mode: 'collection', subcollection: 'bills', id: bl.id },
+        searchTokens: [
+          bl.docId,
+          bl.txId || '',
+          bl.paymentMode,
+          bl.isCashRegistered ? 'cash registered' : '',
+          bl.buyerCitizenDocId,
+          bl.buyerUsername,
+          bl.sellerMerchantDocId || '',
+          bl.sellerName || '',
+          bl.sellerCitizenDocId || '',
+          bl.branchCode || '',
+          bl.status,
+          bl.note || '',
+          ...bl.items.map((it) => it.name),
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Bill Doc ID', value: bl.docId, mono: true },
+          { label: 'Payment Mode', value: `${bl.paymentMode}${bl.isCashRegistered ? ' (Registered Cash)' : ''}` },
+          ...(bl.txId ? [{ label: 'Linked Tx ID', value: bl.txId, mono: true, jumpDocId: bl.txId }] : []),
+          { label: 'Buyer Citizen', value: `${bl.buyerUsername} (${bl.buyerCitizenDocId})`, mono: true, jumpDocId: bl.buyerCitizenDocId },
+          {
+            label: 'Seller / Merchant',
+            value: `${bl.sellerName || '—'}${bl.sellerMerchantDocId ? ` (${bl.sellerMerchantDocId})` : bl.sellerCitizenDocId ? ` (${bl.sellerCitizenDocId})` : ''}`,
+            mono: Boolean(bl.sellerMerchantDocId || bl.sellerCitizenDocId),
+            jumpDocId: bl.sellerMerchantDocId || bl.sellerCitizenDocId || undefined,
+          },
+          {
+            label: 'Totals',
+            value: `${bl.totalEmr.toLocaleString()} EMR (Subtotal ${bl.subtotalEmr.toLocaleString()} + Tax ${bl.taxEmr.toLocaleString()}${bl.cardTaxEmr ? ` + Card Tax ${bl.cardTaxEmr.toLocaleString()}` : ''})`,
+            mono: true,
+          },
+          ...(bl.note ? [{ label: 'Note', value: bl.note }] : []),
+        ],
+        notes: bl.items.map(
+          (it) => `${it.qty}× ${it.name} @ ${it.unitPriceEmr.toLocaleString()} EMR = ${it.totalEmr.toLocaleString()} EMR`
+        ),
+      });
+    }
+
+    // 4h. Legal Docs — Physical Sign Books & CZ App E-Signs (LG / LGC)
+    for (const ld of legalDocs) {
+      const signedCount = ld.requiredSigners.filter((s) => s.signed).length;
+      const verifiedLinks = ld.linkedDocs.filter((l) => l.verifiedStatus === 'Verified').length;
+      const validitySummary =
+        ld.validityMode === 'date'
+          ? `Date: ${ld.validityValue || 'Unset'}`
+          : ld.validityMode === 'text'
+          ? `Condition: ${ld.validityValue || 'Unset'}${ld.conditionCompleted ? ' (Completed)' : ''}`
+          : 'None (Manual Stop w/ Timer)';
+      items.push({
+        key: `lg:${ld.id}`,
+        docId: ld.docId || ld.id,
+        prefix: ld.signMode === 'physical' ? 'LG-PHY' : 'LG-ESN',
+        typeLabel: ld.signMode === 'physical' ? 'Legal Doc (Physical Book)' : 'Legal Doc (E-Sign)',
+        category: 'legal_docs',
+        title: ld.title,
+        subtitle: `${ld.legalType.replace('_', ' ')} · ${signedCount}/${ld.requiredSigners.length} signed · ${verifiedLinks}/${ld.linkedDocs.length} links verified · ${ld.status.replace(/_/g, ' ')}`,
+        status: ld.status.replace(/_/g, ' '),
+        statusTone:
+          ld.status === 'Valid'
+            ? 'emerald'
+            : ld.status === 'Declined' || ld.status === 'Revoked' || ld.status === 'Invalid_Incomplete'
+            ? 'red'
+            : 'amber',
+        madeByMark: ld.madeByMark,
+        approvedByMark: ld.approvedByMark,
+        targetTab: 'legal_docs',
+        deleteTarget: { mode: 'collection', subcollection: 'legalDocs', id: ld.id },
+        searchTokens: [
+          ld.docId,
+          ld.signMode,
+          ld.legalType,
+          ld.title,
+          ld.info,
+          ld.fullTerms || '',
+          ld.validityMode || '',
+          ld.validityValue || '',
+          ld.completionApproverCitizenDocId || '',
+          ld.completionApproverUsername || '',
+          ld.status,
+          ld.creatorId,
+          ld.creatorName,
+          ld.creatorLegalDocId || '',
+          ld.creatorDocAprId || '',
+          ld.govBuildingDocId || '',
+          ld.govBuildingName || '',
+          ld.bookRef || '',
+          ...ld.requiredSigners.flatMap((s) => [s.citizenDocId, s.username, s.exactSignWords || '']),
+          ...ld.linkedDocs.flatMap((l) => [l.docId, l.linkSymbol || '', l.targetIdCode || '', l.scopeCitizenDocId || '', l.label, l.ownerLabel]),
+          ...(ld.wildcardRules || []).map((w) => w.expression),
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Legal Doc ID', value: ld.docId || '(Pending ID)', mono: true },
+          { label: 'Mode & Type', value: `${ld.signMode === 'physical' ? 'Physical Sign Book' : 'CZ App E-Sign'} · ${ld.legalType.replace('_', ' ')}` },
+          {
+            label: 'Creator',
+            value: `${ld.creatorName} (${ld.creatorType}: ${ld.creatorId})`,
+            mono: true,
+            jumpDocId: ld.creatorType === 'citizen' || ld.creatorType === 'business' ? ld.creatorId : undefined,
+          },
+          ...(ld.creatorLegalDocId || ld.creatorDocAprId
+            ? [
+                {
+                  label: 'Creator / Apr IDs',
+                  value: `${ld.creatorLegalDocId || '—'} · ${ld.creatorDocAprId || '—'}`,
+                  mono: true,
+                },
+              ]
+            : []),
+          { label: 'Validity Rule', value: validitySummary },
+          ...(ld.validityMode === 'text'
+            ? [
+                {
+                  label: 'Text Stop & Approver',
+                  value: `${ld.textCanBeStopped ? 'Stoppable w/ Timer' : 'Non-Stoppable'} · Approver: ${ld.completionApproverUsername || ld.completionApproverCitizenDocId || 'Unset'}${ld.conditionCompleted ? ' (Marked Complete)' : ''}`,
+                  jumpDocId: ld.completionApproverCitizenDocId || undefined,
+                },
+              ]
+            : []),
+          {
+            label: 'Stop Wait Timer',
+            value: ld.stopRequestedAt
+              ? `Stopping (requested ${ld.stopRequestedAt}, effective ${ld.stopEffectiveAt || '—'})`
+              : `${ld.stopDelayMinutes ?? 0} min wait`,
+            mono: true,
+          },
+          ...(ld.signMode === 'physical'
+            ? [
+                {
+                  label: 'Gov Office / Book Ref',
+                  value: `${ld.govBuildingName || ld.govBuildingDocId || '—'}${ld.bookRef ? ` · Book: ${ld.bookRef}` : ''}`,
+                  jumpDocId: ld.govBuildingDocId || undefined,
+                },
+              ]
+            : []),
+          { label: 'Main Terms', value: ld.info },
+          ...(ld.fullTerms ? [{ label: 'Full Terms', value: ld.fullTerms }] : []),
+        ],
+        notes: [
+          ...ld.requiredSigners.map(
+            (s) =>
+              `SIGNER ${s.username} (${s.citizenDocId}): ${s.signed ? `Signed (${s.signedVia || 'app'})` : 'Pending'}${s.exactSignWords ? ` · Exact: "${s.exactSignWords}"` : ''}${s.czSignCheckStatus ? ` · Check: ${s.czSignCheckStatus}` : ''}${s.disputedBySigner ? ` · DISPUTED: ${s.disputeReason || 'Not My Sign'}` : ''}`
+          ),
+          ...ld.linkedDocs.map(
+            (l) =>
+              `LINK [${l.linkSymbol || '-'}] ${l.docId} (${l.docType}) — ${l.label} · Owner: ${l.ownerLabel} · ${l.verifiedStatus || 'Pending'}`
+          ),
+          ...(ld.wildcardRules || []).map((w) => `RULE [${w.mode}] ${w.expression} — ${w.label}`),
+        ],
+      });
+    }
+
+    // 4i. Messages (MSG) — Text, Site Item Shares & P2P Payment Receipts
+    for (const msg of messages) {
+      const msgTitle =
+        msg.kind === 'tx_receipt' && msg.txInfo
+          ? `P2P Payment: ${msg.txInfo.currency === 'MAT' ? `${(msg.txInfo.amountIon ?? 0).toFixed(1)} ION` : `${(msg.txInfo.amountEmr ?? 0).toLocaleString()} EMR`}`
+          : msg.kind === 'share' && msg.sharedItem
+          ? `Shared ${msg.sharedItem.itemType.replace('_', ' ')}: ${msg.sharedItem.docId}`
+          : `Text: ${msg.senderUsername} → ${msg.recipientUsername}`;
+      items.push({
+        key: `msg:${msg.id}`,
+        docId: msg.id,
+        prefix: 'MSG',
+        typeLabel:
+          msg.kind === 'tx_receipt'
+            ? 'P2P Payment Message'
+            : msg.kind === 'share'
+            ? 'Shared Item Message'
+            : 'Text Message',
+        category: 'messages',
+        title: msgTitle,
+        subtitle: `${msg.senderUsername} (${msg.senderCitizenDocId}) → ${msg.recipientUsername} (${msg.recipientCitizenDocId}) · ${msg.createdAtIso}`,
+        status: msg.readByRecipient ? 'Read' : 'Unread',
+        statusTone: msg.readByRecipient ? 'emerald' : 'amber',
+        deleteTarget: { mode: 'collection', subcollection: 'messages', id: msg.id },
+        searchTokens: [
+          msg.id,
+          msg.threadId,
+          msg.kind,
+          msg.senderCitizenDocId,
+          msg.senderUsername,
+          msg.recipientCitizenDocId,
+          msg.recipientUsername,
+          msg.text || '',
+          msg.sharedItem?.docId || '',
+          msg.sharedItem?.title || '',
+          msg.txInfo?.txId || '',
+          msg.txInfo?.billDocId || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+        details: [
+          { label: 'Message ID', value: msg.id, mono: true },
+          { label: 'Thread ID', value: msg.threadId, mono: true },
+          { label: 'Sender', value: `${msg.senderUsername} (${msg.senderCitizenDocId})`, mono: true, jumpDocId: msg.senderCitizenDocId },
+          { label: 'Recipient', value: `${msg.recipientUsername} (${msg.recipientCitizenDocId})`, mono: true, jumpDocId: msg.recipientCitizenDocId },
+          { label: 'Kind', value: msg.kind },
+          { label: 'Read Status', value: msg.readByRecipient ? `Read${msg.readAt ? ` (${msg.readAt})` : ''}` : 'Unread' },
+          ...(msg.sharedItem
+            ? [
+                {
+                  label: 'Shared Item',
+                  value: `${msg.sharedItem.docId} — ${msg.sharedItem.title}`,
+                  mono: true,
+                  jumpDocId: msg.sharedItem.docId,
+                },
+              ]
+            : []),
+          ...(msg.txInfo
+            ? [
+                {
+                  label: 'Transaction Receipt',
+                  value: `${msg.txInfo.txId} (${msg.txInfo.methodLabel})`,
+                  mono: true,
+                  jumpDocId: msg.txInfo.txId,
+                },
+              ]
+            : []),
+          ...(msg.text ? [{ label: 'Text', value: msg.text }] : []),
+        ],
+      });
+    }
+
     for (const r of roles) {
       items.push({
         key: `role:${r.id}`,
@@ -1417,6 +1970,7 @@ export function UniversalDocSearchView({
   }, [
     citizens,
     plots,
+    mapFeatures,
     passes,
     branches,
     bankAccounts,
@@ -1426,8 +1980,14 @@ export function UniversalDocSearchView({
     merchants,
     quickPayCodes,
     paymentRequests,
+    depositChecks,
+    cardCashbacks,
+    cardGambles,
     taxBills,
     scanLogs,
+    bills,
+    legalDocs,
+    messages,
     buildings,
     workers,
     shops,
@@ -1633,6 +2193,22 @@ export function UniversalDocSearchView({
     if (tab === 'bank') {
       return hasTool('bank') || hasTool('taxes');
     }
+    if (tab === 'all_bills') {
+      return hasTool('bank') || hasTool('taxes') || hasTool('citizens') || hasTool('doc_search');
+    }
+    if (tab === 'legal_docs') {
+      return (
+        hasTool('citizens') ||
+        hasTool('approvals') ||
+        hasTool('plots') ||
+        hasTool('doc_search') ||
+        hasTool('overview') ||
+        hasTool('bank')
+      );
+    }
+    if (tab === 'merchants') {
+      return hasTool('shops') || hasTool('bank');
+    }
     if (tab === 'requests_alerts') {
       return hasTool('bank') || hasTool('approvals');
     }
@@ -1642,22 +2218,25 @@ export function UniversalDocSearchView({
   const categories: { id: SearchCategory; label: string }[] = [
     { id: 'all', label: `All (${allDocs.length})` },
     { id: 'citizens', label: 'CZ / CR' },
+    { id: 'legal_docs', label: 'Legal Docs (LG)' },
+    { id: 'bills', label: 'Bills (BL)' },
     { id: 'passes', label: 'TR / HW / IC / PP / MB' },
-    { id: 'plots', label: 'Plots (PL)' },
-    { id: 'finance', label: 'BK / CD / MR / QP / PN / TX' },
+    { id: 'plots', label: 'Plots & Map (PL/MAP)' },
+    { id: 'finance', label: 'Bank / Cards / TX' },
     { id: 'staff', label: 'GO / WK / SH / APR' },
     { id: 'network', label: 'Network' },
+    { id: 'messages', label: 'Messages' },
   ];
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h2 className="text-xl font-bold text-slate-900">
             Universal Document ID Searcher &amp; Deleter
           </h2>
-          <p className="text-sm text-slate-600 mt-0.5">
-            Admin, Management &amp; City Office lookup across every official document ID (CZ, CR, PL, TR, HW, IC, PP, MB, BK, BR, CD, MR, QP, PN, DP, WD, UP, TX, SC, GO, WK, SH, APR), UPI ID, staff mark, or citizen username.
+          <p className="text-sm text-slate-600 mt-0.5 break-words">
+            Admin, Management &amp; City Office lookup across every official document ID (CZ, CR, PL, MAP, LG, LGC, BL, TR, HW, IC, PP, MB, BK, BR, CD, MR, QP, PN, DP, DCK, WD, UP, CC, CB, GM, FRD, AAC, BTR, OTP, TX, SC, GO, WK, SH, APR, MSG), UPI ID, staff mark, or citizen username.
           </p>
         </div>
         {canUseUniversalDeleter && (
@@ -1808,7 +2387,7 @@ export function UniversalDocSearchView({
             onChange={(e) => setQuery(e.target.value)}
             autoComplete="off"
             spellCheck={false}
-            placeholder="Enter any Doc ID (e.g. CZ-MC03-1002, MR-..., QP-..., DP-MC01-..., UP-..., name@mcbank) or username..."
+            placeholder="Enter any Doc ID (e.g. CZ-..., PL-..., MAP-..., LG-..., BL-..., DP-..., UP-..., name@mcbank) or username..."
             className="w-full pl-10 pr-10 py-3 text-sm font-mono bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
           />
           {query && (
@@ -1967,7 +2546,7 @@ export function UniversalDocSearchView({
                 {selectedDoc.details.map((row) => (
                   <div
                     key={row.label}
-                    className="bg-slate-50 border border-slate-200/80 rounded-lg p-3"
+                    className="bg-slate-50 border border-slate-200/80 rounded-lg p-3 min-w-0"
                   >
                     <p className="text-[11px] text-slate-500">{row.label}</p>
                     {row.jumpDocId ? (
@@ -1977,15 +2556,15 @@ export function UniversalDocSearchView({
                           setCategory('all');
                           setQuery(row.jumpDocId!);
                         }}
-                        className={`mt-1 text-left font-semibold text-blue-700 hover:underline cursor-pointer ${
-                          row.mono ? 'font-mono' : ''
+                        className={`mt-1 text-left font-semibold text-blue-700 hover:underline cursor-pointer break-words ${
+                          row.mono ? 'font-mono break-all' : ''
                         }`}
                       >
                         {row.value} →
                       </button>
                     ) : (
                       <p
-                        className={`mt-1 font-semibold text-slate-900 break-words ${
+                        className={`mt-1 font-semibold text-slate-900 break-words whitespace-pre-wrap ${
                           row.mono ? 'font-mono' : ''
                         }`}
                       >
@@ -2006,7 +2585,7 @@ export function UniversalDocSearchView({
                     {selectedDoc.notes.map((line, i) => (
                       <div
                         key={i}
-                        className="text-xs font-mono text-slate-700 bg-slate-50 border border-slate-200/70 rounded-md px-3 py-2"
+                        className="text-xs font-mono text-slate-700 bg-slate-50 border border-slate-200/70 rounded-md px-3 py-2 break-words"
                       >
                         {line}
                       </div>

@@ -1026,6 +1026,8 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     }
     for (const ld of legalDocs) {
       if (ld.docId) ids.push(ld.docId);
+      if (ld.creatorLegalDocId) ids.push(ld.creatorLegalDocId);
+      if (ld.creatorDocAprId) ids.push(ld.creatorDocAprId);
     }
     registerKnownCivicIds(ids);
   }, [citizens, plots, mapFeatures, passes, staff, approvals, finance, bills, legalDocs]);
