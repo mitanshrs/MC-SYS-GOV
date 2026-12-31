@@ -10,6 +10,7 @@ import {
   Landmark,
   Lock,
   LogOut,
+  MessageSquare,
   MoreHorizontal,
   Receipt,
   Send,
@@ -40,8 +41,10 @@ import { InstallAppsModal, PWAInstallButton } from './InstallAppsHub';
 import { MoneyItemCalculatorPanel } from './MoneyItemCalculatorPanel';
 import { CitizenBillsAndHistoryView } from './CitizenBillsAndHistoryView';
 import { UiThemeButton } from './UiThemeProvider';
+import { MessagesView } from './MessagesView';
+import { getUnreadMessageCountForCitizen } from '../lib/messages';
 
-type BankAppTab = 'banking' | 'pay' | 'bills' | 'alerts' | 'calculator' | 'security';
+type BankAppTab = 'banking' | 'pay' | 'messages' | 'bills' | 'alerts' | 'calculator' | 'security';
 
 export function CivicBankApp() {
   const {
@@ -51,6 +54,7 @@ export function CivicBankApp() {
     bankCards,
     bankRequests,
     bankAlerts,
+    messages,
     operatorSession,
     lockedAppMode,
     switchWorkspace,
@@ -221,6 +225,7 @@ export function CivicBankApp() {
   );
   const alertBadge =
     myPendingOtps.length + myPendingTransfers.length + myUnreadAlerts.length;
+  const unreadMessagesBadge = getUnreadMessageCountForCitizen(messages, activeCitizen.docId);
 
   const handlePinUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -351,7 +356,7 @@ export function CivicBankApp() {
                   }
                   placeholder={'•'.repeat(isOtpMode ? otpDigits : 4)}
                   autoComplete={isOtpMode ? 'one-time-code' : 'off'}
-                  className="w-full px-4 py-3 text-center text-xl font-mono tracking-[0.55em] bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
+                  className="w-full px-4 py-3 text-center text-xl font-mono tracking-[0.25em] sm:tracking-[0.55em] bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
                 />
               </div>
 
@@ -414,6 +419,13 @@ export function CivicBankApp() {
   }[] = [
     { id: 'banking', label: 'Accounts & Cards', mobileLabel: 'Accounts', icon: Landmark },
     { id: 'pay', label: 'Pay & Transfer', mobileLabel: 'Pay', icon: Send },
+    {
+      id: 'messages',
+      label: 'Messages',
+      mobileLabel: 'Chats',
+      icon: MessageSquare,
+      count: unreadMessagesBadge > 0 ? unreadMessagesBadge : undefined,
+    },
     { id: 'bills', label: 'Bills & Dues', mobileLabel: 'Bills', icon: Receipt },
     {
       id: 'alerts',
@@ -433,7 +445,7 @@ export function CivicBankApp() {
         : essentialNavItems.find((n) => n.id === tab)?.label || 'Accounts & Cards';
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row overflow-x-clip max-w-full">
       {/* Desktop / Tablet Sidebar Rail */}
       <aside className="hidden lg:flex flex-col w-60 shrink-0 sticky top-0 h-screen bg-white border-r border-slate-200">
         <div className="px-5 py-4 border-b border-slate-200 bg-emerald-700 text-white">
@@ -590,7 +602,7 @@ export function CivicBankApp() {
         </header>
 
         {/* Scrollable Content with safe bottom padding on mobile */}
-        <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-8 max-w-6xl w-full mx-auto space-y-5">
+        <main className="flex-1 min-w-0 max-w-6xl w-full mx-auto p-4 sm:p-6 pb-24 lg:pb-8 space-y-5 overflow-x-clip">
           {/* Prompt to set Bank PIN / Device Auth if not configured yet */}
           {!lockEnabled && tab !== 'security' && (
             <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -631,6 +643,10 @@ export function CivicBankApp() {
 
           {tab === 'pay' && <BankPayView citizen={activeCitizen} viewScope="pay" />}
 
+          {tab === 'messages' && (
+            <MessagesView citizen={activeCitizen} onOpenPay={() => setTab('pay')} />
+          )}
+
           {tab === 'bills' && (
             <CitizenBillsAndHistoryView
               scopedCitizen={activeCitizen}
@@ -666,7 +682,7 @@ export function CivicBankApp() {
 
       {/* Mobile Bottom Navigation Bar (Essentials + More) */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 pb-safe">
-        <div className="grid grid-cols-5 h-14">
+        <div className="grid grid-cols-6 h-14">
           {essentialNavItems.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -710,11 +726,11 @@ export function CivicBankApp() {
       {/* More Menu Drawer / Modal */}
       {showMoreMenu && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/40 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
           onClick={() => setShowMoreMenu(false)}
         >
           <div
-            className="w-full sm:max-w-sm bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl p-5 pb-safe space-y-4"
+            className="w-full max-h-[88vh] overflow-y-auto sm:max-w-sm bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl p-5 pb-safe space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">

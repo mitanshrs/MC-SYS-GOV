@@ -1750,7 +1750,7 @@ export function CardRewardsAndGamblePanel({
             </div>
 
             <div className="flex flex-wrap items-end gap-2.5">
-              <div className="flex-1 min-w-[180px]">
+              <div className="flex-1 min-w-0 sm:min-w-[180px]">
                 <label className="block text-[11px] font-medium text-slate-700 mb-1">
                   Points to Redeem (in multiples of 100 pts)
                 </label>
@@ -3093,14 +3093,14 @@ export function CardRewardsAndGamblePanel({
 
               {/* Fixed vs Recurring (Fixed) vs Limited-Time Toggle + Mode Toggle */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
-                <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-md p-1">
+                <div className="flex flex-wrap items-center gap-1 bg-white border border-slate-200 rounded-md p-1 min-w-0">
                   <button
                     type="button"
                     onClick={() => {
                       setNewRuleIsFixed(true);
                       setNewRuleIsRecurring(false);
                     }}
-                    className={`flex-1 px-1.5 py-1 text-[10px] sm:text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap ${
+                    className={`flex-1 min-w-[70px] px-2 py-1 text-[10px] sm:text-[11px] font-semibold rounded cursor-pointer ${
                       newRuleIsFixed && !newRuleIsRecurring
                         ? 'bg-slate-900 text-white'
                         : 'text-slate-600 hover:bg-slate-100'
@@ -3115,14 +3115,14 @@ export function CardRewardsAndGamblePanel({
                       setNewRuleIsRecurring(true);
                       setNewRuleFirstPaymentOnly(false);
                     }}
-                    className={`flex-1 px-1.5 py-1 text-[10px] sm:text-[11px] font-semibold rounded cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap ${
+                    className={`flex-1 min-w-[100px] px-2 py-1 text-[10px] sm:text-[11px] font-semibold rounded cursor-pointer inline-flex items-center justify-center gap-1 ${
                       newRuleIsRecurring
                         ? 'bg-violet-700 text-white'
                         : 'text-slate-600 hover:bg-slate-100'
                     }`}
                   >
                     <Repeat className="w-3 h-3 shrink-0" />
-                    Recurring (Fixed)
+                    <span>Recurring (Fixed)</span>
                   </button>
                   <button
                     type="button"
@@ -3130,7 +3130,7 @@ export function CardRewardsAndGamblePanel({
                       setNewRuleIsFixed(false);
                       setNewRuleIsRecurring(false);
                     }}
-                    className={`flex-1 px-1.5 py-1 text-[10px] sm:text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap ${
+                    className={`flex-1 min-w-[85px] px-2 py-1 text-[10px] sm:text-[11px] font-semibold rounded cursor-pointer ${
                       !newRuleIsFixed && !newRuleIsRecurring
                         ? 'bg-amber-600 text-white'
                         : 'text-slate-600 hover:bg-slate-100'
@@ -3139,11 +3139,11 @@ export function CardRewardsAndGamblePanel({
                     Limited-Time
                   </button>
                 </div>
-                <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-md p-1">
+                <div className="flex flex-wrap items-center gap-1 bg-white border border-slate-200 rounded-md p-1 min-w-0">
                   <button
                     type="button"
                     onClick={() => setNewRuleMode('cashback')}
-                    className={`flex-1 py-1 text-[11px] font-semibold rounded cursor-pointer ${
+                    className={`flex-1 min-w-[110px] px-2 py-1 text-[11px] font-semibold rounded cursor-pointer ${
                       newRuleMode === 'cashback'
                         ? 'bg-emerald-700 text-white'
                         : 'text-slate-600 hover:bg-slate-100'
@@ -3154,7 +3154,7 @@ export function CardRewardsAndGamblePanel({
                   <button
                     type="button"
                     onClick={() => setNewRuleMode('claimable_bonus')}
-                    className={`flex-1 py-1 text-[11px] font-semibold rounded cursor-pointer ${
+                    className={`flex-1 min-w-[110px] px-2 py-1 text-[11px] font-semibold rounded cursor-pointer ${
                       newRuleMode === 'claimable_bonus'
                         ? 'bg-amber-600 text-white'
                         : 'text-slate-600 hover:bg-slate-100'
@@ -3760,7 +3760,7 @@ export function CardRewardsAndGamblePanel({
                         className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded"
                       />
                       <div className="flex items-center gap-2">
-                        <label className="text-[10px] text-slate-600 whitespace-nowrap">
+                        <label className="text-[10px] text-slate-600">
                           Points earned per 1 EMR:
                         </label>
                         <input

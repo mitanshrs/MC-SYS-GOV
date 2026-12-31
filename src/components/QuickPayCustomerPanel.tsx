@@ -707,7 +707,7 @@ export function QuickPayCustomerPanel({ citizen }: { citizen: Citizen }) {
                   }`}
                 >
                   <div className="space-y-0.5">
-                    <p className="text-2xl font-bold font-mono tracking-[0.18em] text-slate-950 tabular-nums">
+                    <p className="text-xl sm:text-2xl font-bold font-mono tracking-[0.12em] sm:tracking-[0.18em] text-slate-950 tabular-nums break-all">
                       {formatCodeGroups(q.quickPayCode || '')}
                     </p>
                     <p className="text-[11px] font-mono text-slate-700">
@@ -783,7 +783,7 @@ export function QuickPayCustomerPanel({ citizen }: { citizen: Citizen }) {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-2xl sm:text-3xl font-bold font-mono tracking-[0.22em] tabular-nums">
+              <p className="text-xl sm:text-3xl font-bold font-mono tracking-[0.12em] sm:tracking-[0.22em] tabular-nums break-all">
                 {revealFixed
                   ? formatCodeGroups(fixedCodeRecord.quickPayCode || '')
                   : '•'.repeat((fixedCodeRecord.quickPayCode || '').length)}

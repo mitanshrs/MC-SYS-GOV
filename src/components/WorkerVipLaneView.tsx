@@ -669,7 +669,7 @@ export function WorkerVipLaneView() {
                       setSelectedLaneCode(e.target.value);
                       setSubmittedQuery('');
                     }}
-                    className="flex-1 px-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg disabled:bg-slate-100"
+                    className="flex-1 min-w-0 px-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg disabled:bg-slate-100"
                   >
                     {permittedLanes.map((l) => (
                       <option key={l.code} value={l.code}>
@@ -769,7 +769,7 @@ export function WorkerVipLaneView() {
           </div>
         ) : (
           <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex-1 min-w-[240px]">
+            <div className="flex-1 min-w-0 sm:min-w-[240px]">
               <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1.5">
                 {isStationLocked && <Lock className="w-3.5 h-3.5 text-blue-700" />}
                 <span>{isStationLocked ? 'Locked Assigned Rail Station' : 'Assigned Rail Station'}</span>
@@ -815,7 +815,7 @@ export function WorkerVipLaneView() {
           </div>
         ) : (
           <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex-1 min-w-[240px]">
+            <div className="flex-1 min-w-0 sm:min-w-[240px]">
               <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1.5">
                 {isCityLocked && <Lock className="w-3.5 h-3.5 text-blue-700" />}
                 <span>{isCityLocked ? 'Locked City Entry Border' : 'Assigned City Entry Border'}</span>

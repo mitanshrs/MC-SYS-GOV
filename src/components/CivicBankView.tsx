@@ -99,6 +99,7 @@ import {
   createTransactionBill,
   isBuySellTransaction,
 } from '../lib/billReceipts';
+import { sendPlayerTxMessage } from '../lib/messages';
 import { FindBar } from './FindBar';
 import { PinPromptModal } from './PinPromptModal';
 import { BankSecurityPinsPanel } from './BankSecurityPinsPanel';
@@ -3017,6 +3018,29 @@ export function CivicBankView({
           `${txId}: Received ${formatMat(safeIon)} (≈ ${equivEmr.toLocaleString()} EMR) into ${targetBank.docId} from ${senderHolder}.`
         );
 
+        await sendPlayerTxMessage({
+          upsertDoc,
+          senderCitizenDocId: activeBank.citizenDocId,
+          senderUsername: senderHolder,
+          recipientCitizenDocId: targetBank.citizenDocId,
+          recipientUsername: resolvedUpiRecipient.holderName || targetBank.citizenDocId,
+          isSenderBusinessAccount: activeBank.accountType === 'Business',
+          isRecipientBusiness:
+            Boolean(resolvedUpiRecipient.merchant) ||
+            Boolean(receiverBusinessName) ||
+            targetBank.accountType === 'Business',
+          txId,
+          currency: 'MAT',
+          amountIon: safeIon,
+          amountEmr: equivEmr,
+          methodLabel: 'MAT UPI',
+          fromBankDocId: activeBank.docId,
+          toBankDocId: targetBank.docId,
+          billDocId: createdMatUpiBill?.docId,
+          note: upiMemo.trim() || undefined,
+          timestamp: nowStr(),
+        });
+
         setUpiMemo('');
         setUpiTargetInput('');
         setUpiItems([]);
@@ -3188,6 +3212,28 @@ export function CivicBankView({
         usingRuPayCredit && ruPayCard
           ? bankAccounts.find((b) => b.id === ruPayCard.bankAccountId) || activeBank
           : activeBank;
+
+      await sendPlayerTxMessage({
+        upsertDoc,
+        senderCitizenDocId: activeBank.citizenDocId,
+        senderUsername: senderHolder,
+        recipientCitizenDocId: targetBank.citizenDocId,
+        recipientUsername: resolvedUpiRecipient.holderName || targetBank.citizenDocId,
+        isSenderBusinessAccount: pointsBank.accountType === 'Business',
+        isRecipientBusiness:
+          Boolean(resolvedUpiRecipient.merchant) ||
+          Boolean(receiverBusinessName) ||
+          targetBank.accountType === 'Business',
+        txId,
+        currency: 'EMR',
+        amountEmr: upiAmountEmr,
+        methodLabel: usingRuPayCredit ? 'RuPay Credit UPI' : 'Bank UPI',
+        fromBankDocId: pointsBank.docId,
+        toBankDocId: targetBank.docId,
+        billDocId: createdUpiBill?.docId,
+        note: upiMemo.trim() || undefined,
+        timestamp: nowStr(),
+      });
       const ptsEarned = await awardRewardPointsForSpend({
         upsertDoc,
         bankAccount: pointsBank,
@@ -4107,7 +4153,7 @@ export function CivicBankView({
                                 }))
                               }
                               placeholder="Did teller mis-enter or box miss an item?"
-                              className="flex-1 px-2 py-1 text-xs border border-slate-300 rounded"
+                              className="flex-1 min-w-0 px-2 py-1 text-xs border border-slate-300 rounded"
                             />
                             <button
                               type="button"
@@ -4832,7 +4878,7 @@ export function CivicBankView({
                             value={transferReason}
                             onChange={(e) => setTransferReason(e.target.value)}
                             placeholder="Reason for branch transfer (optional)..."
-                            className="flex-1 min-w-48 px-3 py-1.5 text-xs bg-white border border-amber-300 rounded-lg"
+                            className="flex-1 min-w-0 sm:min-w-48 px-3 py-1.5 text-xs bg-white border border-amber-300 rounded-lg"
                           />
                           <button
                             type="submit"
@@ -5181,7 +5227,7 @@ export function CivicBankView({
                                   step="any"
                                   value={emrAmount}
                                   onChange={(e) => setEmrAmount(Number(e.target.value))}
-                                  className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
+                                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
                                 />
                                 <button
                                   type="button"
@@ -6498,7 +6544,7 @@ export function CivicBankView({
                         />
                       </div>
                       <div className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-200">
-                        <label htmlFor="teller-custom-rate" className="text-[11px] text-slate-700 whitespace-nowrap">
+                        <label htmlFor="teller-custom-rate" className="text-[11px] text-slate-700">
                           Custom EMR/ION:
                         </label>
                         <input

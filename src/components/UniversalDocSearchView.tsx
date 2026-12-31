@@ -2066,7 +2066,7 @@ export function UniversalDocSearchView({
                           autoComplete="off"
                           spellCheck={false}
                           placeholder={`Type ${selectedDoc.docId} manually`}
-                          className="flex-1 min-w-[200px] px-3 py-1.5 text-xs font-mono bg-white border border-red-300 rounded-md"
+                          className="flex-1 min-w-0 sm:min-w-[200px] px-3 py-1.5 text-xs font-mono bg-white border border-red-300 rounded-md"
                         />
                         <button
                           type="button"

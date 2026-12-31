@@ -372,7 +372,7 @@ export function MoneyItemCalculatorPanel({ emrPerIon }: { emrPerIon: number }) {
             ) : (
               <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-end gap-3">
-                  <div className="flex-1 min-w-[200px]">
+                  <div className="flex-1 min-w-0 sm:min-w-[200px]">
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       Enter Amount ({currencyMode === 'EMR' ? 'EMR' : 'Total ION — decimals like 11.7 supported'})
                     </label>

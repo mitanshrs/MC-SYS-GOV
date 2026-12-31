@@ -2123,7 +2123,7 @@ export function PlotMapperView({
                 </div>
 
                 {bands.length > 0 && (
-                  <div className="max-h-36 overflow-y-auto bg-white border border-orange-200 rounded-lg">
+                  <div className="max-h-36 overflow-y-auto overflow-x-auto bg-white border border-orange-200 rounded-lg">
                     <table className="w-full text-left border-collapse text-[11px] font-mono tabular-nums">
                       <thead className="bg-orange-50/80 border-b border-orange-200 text-orange-950 sticky top-0">
                         <tr>
@@ -2543,7 +2543,7 @@ export function PlotMapperView({
                   <select
                     value={sellerOverrideBankId}
                     onChange={(e) => setSellerOverrideBankId(e.target.value)}
-                    className="flex-1 min-w-[200px] px-2 py-1 text-[11px] bg-white border border-emerald-300 rounded-md text-slate-900"
+                    className="flex-1 min-w-0 sm:min-w-[200px] px-2 py-1 text-[11px] bg-white border border-emerald-300 rounded-md text-slate-900"
                   >
                     <option value="">Auto-detect from listing owner/business</option>
                     {bankAccounts
@@ -3365,7 +3365,7 @@ export function PlotMapperView({
                   totalCount={selectedPlot.blocks.length}
                   compact
                 />
-                <div className="max-h-72 overflow-y-auto border border-slate-200 rounded-lg">
+                <div className="max-h-72 overflow-y-auto overflow-x-auto border border-slate-200 rounded-lg">
                   <table className="w-full text-left border-collapse">
                     <thead className="bg-slate-50 sticky top-0 border-b border-slate-200">
                       <tr className="text-[11px] font-medium text-slate-500">

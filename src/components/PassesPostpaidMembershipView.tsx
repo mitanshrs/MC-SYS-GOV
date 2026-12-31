@@ -1111,7 +1111,7 @@ export function PassesPostpaidMembershipView({
                 }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="space-y-1.5 flex-1 min-w-[260px]">
+                  <div className="space-y-1.5 flex-1 min-w-0 sm:min-w-[260px]">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                       <Ticket className="w-4 h-4 text-blue-700" />
                       <span className="font-mono font-semibold text-slate-900">{p.docId}</span>
@@ -1909,7 +1909,7 @@ export function PassesPostpaidMembershipView({
                 }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="space-y-1.5 flex-1 min-w-[260px]">
+                  <div className="space-y-1.5 flex-1 min-w-0 sm:min-w-[260px]">
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="text-xs font-mono font-semibold text-blue-700">
                         {m.docId} · {m.mode === 'train' ? 'Train' : 'Highway'} Membership

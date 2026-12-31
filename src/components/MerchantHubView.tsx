@@ -2524,7 +2524,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                     ? regBusinessName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20) || 'myshop'
                     : 'myshop'
                 }
-                className="flex-1 min-h-[44px] px-3.5 py-2 text-sm font-mono bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-emerald-700"
+                className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2 text-sm font-mono bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-emerald-700"
               />
               <select
                 value={regUpiProvider}
@@ -3236,7 +3236,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                             }
                             placeholder="Customer 4–6 digit Card PIN"
                             autoComplete="off"
-                            className="w-full min-h-[44px] px-3.5 py-2 text-center font-mono tracking-[0.4em] bg-white border border-amber-300 rounded-xl focus:outline-none focus:border-amber-600"
+                            className="w-full min-h-[44px] px-3.5 py-2 text-center font-mono tracking-[0.2em] sm:tracking-[0.4em] bg-white border border-amber-300 rounded-xl focus:outline-none focus:border-amber-600"
                           />
                         ) : (
                           <p className="text-xs text-amber-900">
@@ -3616,7 +3616,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
                           )
                         }
                         placeholder="Optional extra Business UPI handle"
-                        className="flex-1 min-h-[40px] px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                        className="flex-1 min-w-0 min-h-[40px] px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
                       />
                       <select
                         value={extraUpiProvider}
@@ -4031,7 +4031,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
       )}
 
       {linkTx && activeMerchant && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
               <div className="min-w-0">

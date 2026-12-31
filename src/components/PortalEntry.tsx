@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   BellOff,
   Building2,
+  Calendar,
+  CheckCircle2,
   Compass,
   Database,
   Download,
@@ -19,6 +22,7 @@ import {
   Sparkles,
   Trash2,
   UserCheck,
+  XCircle,
   Zap,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
@@ -31,6 +35,14 @@ import {
   isConditionalPasskeySupported,
   isPasskeySupported,
 } from '../lib/deviceAuth';
+import {
+  evaluateLegalDocValidity,
+  findLegalDocByExactId,
+  formatValidityDisplay,
+  getLegalDocStatusBadge,
+  getLegalDocStopStatus,
+  getPhysicalDisputeWindow,
+} from '../lib/legalDocs';
 import { SavedQuickAccount } from '../lib/quickResign';
 import { StaffRecord } from '../types/civic';
 import { InstallAppsModal, PWAInstallButton } from './InstallAppsHub';
@@ -135,6 +147,7 @@ export function PortalEntry() {
     registry,
     citizens,
     staff,
+    legalDocs,
     activeCitizen,
     operatorSession,
     linkedWorkersForActiveCitizen,
@@ -181,6 +194,9 @@ export function PortalEntry() {
   }, [entryTab, lockedAppMode]);
   const [showInstallHub, setShowInstallHub] = useState(false);
   const [showSavedPrefs, setShowSavedPrefs] = useState(false);
+  const [showLegalVerify, setShowLegalVerify] = useState(false);
+  const [verifyDocInput, setVerifyDocInput] = useState('');
+  const [verifyDocSubmitted, setVerifyDocSubmitted] = useState('');
   const [quickBusyId, setQuickBusyId] = useState<string | null>(null);
   const [quickError, setQuickError] = useState('');
 
@@ -394,7 +410,7 @@ export function PortalEntry() {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col">
         <header className="bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between gap-8">
-          <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+          <span className="font-display text-lg font-bold tracking-tight text-slate-900 truncate min-w-0">
             {appMode !== 'hub' ? INSTALLABLE_APPS[appMode].name : 'Federal Civic Registry'}
           </span>
           <span className="text-xs font-mono text-slate-500 hidden sm:inline">
@@ -1168,6 +1184,147 @@ export function PortalEntry() {
               )}
             </div>
           )}
+
+          {/* Verify Legal Doc by Exact Full ID (Public, strict exact match ONLY) */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-900">
+                    Verify Legal Doc by Full ID
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Exact full Doc ID required — no partial search or browsing.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLegalVerify((v) => !v)}
+                className="px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {showLegalVerify ? 'Hide' : 'Verify Doc'}
+              </button>
+            </div>
+
+            {showLegalVerify && (() => {
+              const matched = verifyDocSubmitted
+                ? findLegalDocByExactId(legalDocs, verifyDocSubmitted)
+                : null;
+              const report = matched ? evaluateLegalDocValidity(matched) : null;
+              const badge = report ? getLegalDocStatusBadge(report.computedStatus) : null;
+              const win = matched?.signMode === 'physical' ? getPhysicalDisputeWindow(matched) : null;
+              return (
+                <div className="pt-3 border-t border-slate-100 space-y-3">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      setVerifyDocSubmitted(verifyDocInput.trim());
+                    }}
+                    className="flex flex-col sm:flex-row gap-2"
+                  >
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={verifyDocInput}
+                      onChange={(e) => {
+                        setVerifyDocInput(e.target.value);
+                        if (!e.target.value.trim()) setVerifyDocSubmitted('');
+                      }}
+                      placeholder="Enter exact full Legal Doc ID (e.g., LG-PHY-...)"
+                      className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
+                    />
+                    <button
+                      type="submit"
+                      className="px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Check
+                    </button>
+                  </form>
+
+                  {verifyDocSubmitted && !matched && (
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-start gap-2">
+                      <XCircle className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                      <p className="break-words">
+                        No Legal Doc matched exact full ID <span className="font-mono font-semibold">{verifyDocSubmitted}</span>.
+                      </p>
+                    </div>
+                  )}
+
+                  {matched && report && badge && (
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${badge.className}`}>
+                          {badge.label}
+                        </span>
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700">
+                          {matched.signMode === 'physical' ? 'Physical Sign' : 'E-Sign'}
+                        </span>
+                        {report.hasSignMismatchFlag && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300">
+                            Not Validated · Verification Pending
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-bold text-slate-900 break-words">{matched.title}</p>
+                      <p className="text-[11px] font-mono text-slate-600 break-all">
+                        ID: {matched.docId} · Creator: {matched.creatorName}
+                      </p>
+                      <p className="text-[11px] font-semibold text-slate-700 flex items-center gap-1">
+                        <Calendar className="w-3 h-3 text-indigo-700 shrink-0" />
+                        <span className="break-words">{formatValidityDisplay(matched)}</span>
+                      </p>
+                      {(() => {
+                        const mStop = getLegalDocStopStatus(matched);
+                        if (mStop.state === 'stopping') {
+                          return (
+                            <p className="text-[11px] font-bold text-orange-800 break-words">
+                              {mStop.label}
+                            </p>
+                          );
+                        }
+                        if (mStop.state === 'stopped') {
+                          return (
+                            <p className="text-[11px] font-bold text-slate-700 break-words">
+                              {mStop.label}
+                            </p>
+                          );
+                        }
+                        return (
+                          <p className="text-[11px] text-slate-500 break-words">
+                            {mStop.label}
+                          </p>
+                        );
+                      })()}
+                      {win && (
+                        <p className={`text-[11px] font-medium ${win.isOpen ? 'text-amber-800' : 'text-slate-600'}`}>
+                          {win.label}
+                        </p>
+                      )}
+                      <p className="text-[11px] text-slate-800 whitespace-pre-wrap break-words bg-white border border-slate-200 rounded-lg p-2">
+                        {matched.info}
+                      </p>
+                      {matched.status !== 'Revoked' && report.checks.length > 0 && (
+                        <div className="space-y-1">
+                          {report.checks.map((ck) => (
+                            <div key={ck.key} className="flex items-start gap-1.5 text-[11px]">
+                              {ck.passed ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
+                              ) : (
+                                <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0 mt-0.5" />
+                              )}
+                              <span className="text-slate-800 break-words">{ck.label}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
 
           {/* Dedicated Apps & Launchers Bar */}
           <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">

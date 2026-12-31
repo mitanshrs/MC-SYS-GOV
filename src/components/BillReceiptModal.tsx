@@ -24,11 +24,11 @@ export function BillReceiptModal({ bill, onClose, onNotify }: BillReceiptModalPr
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[90vh]"
+        className="w-full max-w-lg min-w-0 bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[90vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -73,21 +73,21 @@ export function BillReceiptModal({ bill, onClose, onNotify }: BillReceiptModalPr
         <div className="p-5 space-y-4 overflow-y-auto text-xs">
           {/* Parties */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-0.5">
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-0.5 min-w-0">
               <p className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
                 Buyer (Citizen)
               </p>
-              <p className="font-semibold text-slate-900">{bill.buyerUsername}</p>
-              <p className="font-mono text-[11px] text-slate-600">{bill.buyerCitizenDocId}</p>
+              <p className="font-semibold text-slate-900 break-words">{bill.buyerUsername}</p>
+              <p className="font-mono text-[11px] text-slate-600 break-all">{bill.buyerCitizenDocId}</p>
             </div>
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-0.5">
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-0.5 min-w-0">
               <p className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
                 Seller / Counterparty
               </p>
-              <p className="font-semibold text-slate-900">
+              <p className="font-semibold text-slate-900 break-words">
                 {bill.sellerName || bill.sellerMerchantDocId || 'Civic Registry / Bank'}
               </p>
-              <p className="font-mono text-[11px] text-slate-600">
+              <p className="font-mono text-[11px] text-slate-600 break-all">
                 {bill.sellerMerchantDocId || bill.branchCode || bill.paymentMode}
               </p>
             </div>
@@ -103,8 +103,8 @@ export function BillReceiptModal({ bill, onClose, onNotify }: BillReceiptModalPr
           </div>
 
           {/* Line Items */}
-          <div className="border border-slate-200 rounded-xl overflow-hidden">
-            <table className="w-full text-left text-xs">
+          <div className="border border-slate-200 rounded-xl overflow-x-auto max-w-full">
+            <table className="w-full min-w-[340px] text-left text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500">
                 <tr>
                   <th className="py-2 px-3 font-semibold">Item</th>

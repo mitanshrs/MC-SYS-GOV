@@ -1,0 +1,300 @@
+import type {
+  CivicMessage,
+  CivicMessageShare,
+  CivicMessageShareType,
+  CivicMessageTx,
+} from '../types/civic';
+
+export const SHARE_TYPE_META: Record<
+  CivicMessageShareType,
+  { label: string; badgeClass: string; prefix: string }
+> = {
+  legal_doc: {
+    label: 'Legal Doc',
+    badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+    prefix: 'LG',
+  },
+  bill: {
+    label: 'Bill / Receipt',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    prefix: 'BL',
+  },
+  plot: {
+    label: 'Plot Deed',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    prefix: 'PL',
+  },
+  pass: {
+    label: 'Transit Pass',
+    badgeClass: 'bg-sky-50 text-sky-800 border-sky-200',
+    prefix: 'PS',
+  },
+  merchant: {
+    label: 'Business / Shop',
+    badgeClass: 'bg-orange-50 text-orange-800 border-orange-200',
+    prefix: 'MR',
+  },
+  bank_account: {
+    label: 'Bank Account ID',
+    badgeClass: 'bg-teal-50 text-teal-800 border-teal-200',
+    prefix: 'BK',
+  },
+  citizen: {
+    label: 'Citizen ID',
+    badgeClass: 'bg-blue-50 text-blue-800 border-blue-200',
+    prefix: 'CZ',
+  },
+  transaction: {
+    label: 'Transaction',
+    badgeClass: 'bg-slate-100 text-slate-800 border-slate-300',
+    prefix: 'TX',
+  },
+  map_feature: {
+    label: 'Map Place',
+    badgeClass: 'bg-lime-50 text-lime-800 border-lime-200',
+    prefix: 'MAP',
+  },
+  other: {
+    label: 'Reference',
+    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+    prefix: 'ID',
+  },
+};
+
+export function makeMessageThreadId(czDocIdA: string, czDocIdB: string): string {
+  const [a, b] = [czDocIdA.trim().toUpperCase(), czDocIdB.trim().toUpperCase()].sort();
+  return `${a}__${b}`.slice(0, 90);
+}
+
+export function makeMessageDocId(): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `msg_${Date.now()}_${rand}`;
+}
+
+export function getUnreadMessageCountForCitizen(
+  messages: CivicMessage[],
+  citizenDocId?: string | null
+): number {
+  if (!citizenDocId) return 0;
+  const target = citizenDocId.trim().toUpperCase();
+  return messages.reduce((sum, m) => {
+    if (
+      !m.readByRecipient &&
+      (m.recipientCitizenDocId || '').trim().toUpperCase() === target
+    ) {
+      return sum + 1;
+    }
+    return sum;
+  }, 0);
+}
+
+export function getMessagesForCitizen(
+  messages: CivicMessage[],
+  citizenDocId?: string | null
+): CivicMessage[] {
+  if (!citizenDocId) return [];
+  const target = citizenDocId.trim().toUpperCase();
+  return messages.filter(
+    (m) =>
+      (m.senderCitizenDocId || '').trim().toUpperCase() === target ||
+      (m.recipientCitizenDocId || '').trim().toUpperCase() === target
+  );
+}
+
+export function sortMessagesAsc(list: CivicMessage[]): CivicMessage[] {
+  return [...list].sort((a, b) => {
+    const ta = a.createdAtIso || '';
+    const tb = b.createdAtIso || '';
+    if (ta !== tb) return ta.localeCompare(tb);
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function formatMessageTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+export function formatMessageDayOrTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  const diffDays = Math.floor((now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24));
+  if (diffDays === 1) return 'Yesterday';
+  if (diffDays < 7) return d.toLocaleDateString([], { weekday: 'short' });
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+export function containsDisallowedMediaPayload(text: string): boolean {
+  const lower = text.toLowerCase();
+  return lower.includes('data:image/') || lower.includes('data:video/') || lower.includes('data:audio/') || lower.includes('data:application/octet-stream');
+}
+
+export function sanitizeSharedItem(raw: CivicMessageShare): CivicMessageShare {
+  const out: CivicMessageShare = {
+    itemType: raw.itemType,
+    docId: raw.docId.trim().slice(0, 64),
+    title: raw.title.trim().slice(0, 140),
+  };
+  if (raw.subtitle && raw.subtitle.trim()) {
+    out.subtitle = raw.subtitle.trim().slice(0, 180);
+  }
+  if (raw.meta && raw.meta.trim()) {
+    out.meta = raw.meta.trim().slice(0, 120);
+  }
+  return out;
+}
+
+export function sanitizeTxInfo(raw: CivicMessageTx): CivicMessageTx {
+  const out: CivicMessageTx = {
+    txId: raw.txId.trim().slice(0, 64),
+    currency: raw.currency === 'MAT' ? 'MAT' : 'EMR',
+    methodLabel: raw.methodLabel.trim().slice(0, 80),
+    status: raw.status === 'Refunded' ? 'Refunded' : 'Completed',
+  };
+  if (typeof raw.amountEmr === 'number' && Number.isFinite(raw.amountEmr) && raw.amountEmr >= 0) {
+    out.amountEmr = Number(raw.amountEmr.toFixed(2));
+  }
+  if (typeof raw.amountIon === 'number' && Number.isFinite(raw.amountIon) && raw.amountIon >= 0) {
+    out.amountIon = Number(raw.amountIon.toFixed(2));
+  }
+  if (raw.fromBankDocId && raw.fromBankDocId.trim()) {
+    out.fromBankDocId = raw.fromBankDocId.trim().slice(0, 40);
+  }
+  if (raw.toBankDocId && raw.toBankDocId.trim()) {
+    out.toBankDocId = raw.toBankDocId.trim().slice(0, 40);
+  }
+  if (raw.billDocId && raw.billDocId.trim()) {
+    out.billDocId = raw.billDocId.trim().slice(0, 40);
+  }
+  if (raw.note && raw.note.trim()) {
+    out.note = raw.note.trim().slice(0, 180);
+  }
+  return out;
+}
+
+export function sanitizeMessageForFirestore(
+  input: Omit<CivicMessage, 'id' | 'createdAt' | 'updatedAt'>
+): Record<string, unknown> {
+  const senderCz = input.senderCitizenDocId.trim().slice(0, 40);
+  const recipientCz = input.recipientCitizenDocId.trim().slice(0, 40);
+  const participants = [senderCz, recipientCz].sort();
+  const payload: Record<string, unknown> = {
+    threadId: makeMessageThreadId(senderCz, recipientCz),
+    participants,
+    senderCitizenDocId: senderCz,
+    senderUsername: (input.senderUsername || senderCz).trim().slice(0, 80),
+    recipientCitizenDocId: recipientCz,
+    recipientUsername: (input.recipientUsername || recipientCz).trim().slice(0, 80),
+    kind: input.kind,
+    readByRecipient: Boolean(input.readByRecipient),
+    createdAtIso: (input.createdAtIso || new Date().toISOString()).slice(0, 40),
+  };
+  if (input.text && input.text.trim()) {
+    payload.text = input.text.trim().slice(0, 1500);
+  }
+  if (input.sharedItem) {
+    payload.sharedItem = sanitizeSharedItem(input.sharedItem);
+  }
+  if (input.txInfo) {
+    payload.txInfo = sanitizeTxInfo(input.txInfo);
+  }
+  if (input.readAt && input.readAt.trim()) {
+    payload.readAt = input.readAt.trim().slice(0, 40);
+  }
+  return payload;
+}
+
+export interface SendPlayerTxMessageParams {
+  upsertDoc: (
+    subcollection: string,
+    id: string,
+    data: Record<string, unknown>,
+    isCreate?: boolean
+  ) => Promise<void>;
+  senderCitizenDocId?: string | null;
+  senderUsername?: string | null;
+  recipientCitizenDocId?: string | null;
+  recipientUsername?: string | null;
+  /** Skip automatically if either bank account is a Business account. */
+  isSenderBusinessAccount?: boolean;
+  isRecipientBusiness?: boolean;
+  txId: string;
+  currency: 'EMR' | 'MAT';
+  amountEmr?: number;
+  amountIon?: number;
+  methodLabel: string;
+  fromBankDocId?: string;
+  toBankDocId?: string;
+  billDocId?: string;
+  note?: string;
+  timestamp?: string;
+}
+
+/**
+ * Automatically posts a GPay-style transaction receipt bubble into the 1-on-1
+ * message thread when a completed transfer is strictly personal-to-personal
+ * between two distinct citizens. Never throws so a messaging issue cannot break
+ * an already completed payment.
+ */
+export async function sendPlayerTxMessage(
+  params: SendPlayerTxMessageParams
+): Promise<boolean> {
+  const fromCz = (params.senderCitizenDocId || '').trim();
+  const toCz = (params.recipientCitizenDocId || '').trim();
+  if (!fromCz || !toCz) return false;
+  if (fromCz.toUpperCase() === toCz.toUpperCase()) return false;
+  if (params.isSenderBusinessAccount || params.isRecipientBusiness) return false;
+
+  const createdAtIso = params.timestamp || new Date().toISOString();
+  const txInfo = sanitizeTxInfo({
+    txId: params.txId,
+    currency: params.currency,
+    amountEmr: params.amountEmr,
+    amountIon: params.amountIon,
+    methodLabel: params.methodLabel,
+    fromBankDocId: params.fromBankDocId,
+    toBankDocId: params.toBankDocId,
+    billDocId: params.billDocId,
+    status: 'Completed',
+    note: params.note,
+  });
+
+  const amountSummary =
+    txInfo.currency === 'MAT'
+      ? `${(txInfo.amountIon ?? 0).toFixed(1)} ION`
+      : `${(txInfo.amountEmr ?? 0).toLocaleString()} EMR`;
+
+  const payload = sanitizeMessageForFirestore({
+    threadId: makeMessageThreadId(fromCz, toCz),
+    participants: [fromCz, toCz].sort(),
+    senderCitizenDocId: fromCz,
+    senderUsername: params.senderUsername || fromCz,
+    recipientCitizenDocId: toCz,
+    recipientUsername: params.recipientUsername || toCz,
+    kind: 'tx_receipt',
+    text: params.note?.trim()
+      ? params.note.trim().slice(0, 180)
+      : `Paid ${amountSummary} (${txInfo.txId})`,
+    txInfo,
+    readByRecipient: false,
+    createdAtIso,
+  });
+
+  try {
+    await params.upsertDoc('messages', makeMessageDocId(), payload, true);
+    return true;
+  } catch {
+    return false;
+  }
+}

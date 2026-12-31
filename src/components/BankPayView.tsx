@@ -66,6 +66,7 @@ import {
   createTransactionBill,
   isBuySellTransaction,
 } from '../lib/billReceipts';
+import { sendPlayerTxMessage } from '../lib/messages';
 
 type PayMode = 'send' | 'paynum' | 'quickpay' | 'bills' | 'self' | 'exchange';
 
@@ -1054,6 +1055,28 @@ export function BankPayView({
               `Big MAT Payment Received (${amt.toFixed(1)} ION)`,
               `${amt.toFixed(1)} ION (~${eqEmr.toLocaleString()} EMR) received from ${citizen.username}. Receipt ${txId}.`
             );
+            await sendPlayerTxMessage({
+              upsertDoc,
+              senderCitizenDocId: citizen.docId,
+              senderUsername: citizen.username,
+              recipientCitizenDocId: receiverBank.citizenDocId,
+              recipientUsername: receiverOwner?.username || receiverBank.citizenDocId,
+              isSenderBusinessAccount: sourceCheck.bank.accountType === 'Business',
+              isRecipientBusiness:
+                Boolean(receiverMerchant) ||
+                Boolean(receiverBusinessName) ||
+                receiverBank.accountType === 'Business',
+              txId,
+              currency: 'MAT',
+              amountIon: amt,
+              amountEmr: eqEmr,
+              methodLabel: sourceCheck.methodLabel,
+              fromBankDocId: sourceCheck.bank.docId,
+              toBankDocId: receiverBank.docId,
+              billDocId: createdMatBill?.docId,
+              note: memoClean || undefined,
+              timestamp,
+            });
           }
 
           setReceipt({
@@ -1224,6 +1247,27 @@ export function BankPayView({
             `Big Payment Received (${amt.toLocaleString()} EMR)`,
             `${amt.toLocaleString()} EMR received from ${citizen.username}. Receipt ${txId}.`
           );
+          await sendPlayerTxMessage({
+            upsertDoc,
+            senderCitizenDocId: citizen.docId,
+            senderUsername: citizen.username,
+            recipientCitizenDocId: receiverBank.citizenDocId,
+            recipientUsername: receiverOwner?.username || receiverBank.citizenDocId,
+            isSenderBusinessAccount: alertSourceBank?.accountType === 'Business',
+            isRecipientBusiness:
+              Boolean(receiverMerchant) ||
+              Boolean(receiverBusinessName) ||
+              receiverBank.accountType === 'Business',
+            txId,
+            currency: 'EMR',
+            amountEmr: amt,
+            methodLabel: sourceCheck.methodLabel,
+            fromBankDocId: alertSourceBank?.docId,
+            toBankDocId: receiverBank.docId,
+            billDocId: createdSendBill?.docId,
+            note: memoClean || undefined,
+            timestamp,
+          });
         }
 
         setReceipt({
@@ -1543,6 +1587,32 @@ export function BankPayView({
               totalTaxAccruedEmr: Number(
                 ((payeeMerchant.totalTaxAccruedEmr ?? 0) + salesTaxEmr).toFixed(2)
               ),
+            });
+          } else if (
+            payeeBank.citizenDocId &&
+            payeeBank.citizenDocId !== citizen.docId
+          ) {
+            const payeeCz = citizens.find((c) => c.docId === payeeBank.citizenDocId);
+            await sendPlayerTxMessage({
+              upsertDoc,
+              senderCitizenDocId: citizen.docId,
+              senderUsername: citizen.username,
+              recipientCitizenDocId: payeeBank.citizenDocId,
+              recipientUsername: payeeCz?.username || payeeLabel,
+              isSenderBusinessAccount: payNumPointsBank?.accountType === 'Business',
+              isRecipientBusiness:
+                Boolean(targetShop) ||
+                Boolean(matchedPayRequest.merchantName) ||
+                payeeBank.accountType === 'Business',
+              txId,
+              currency: 'EMR',
+              amountEmr: amt,
+              methodLabel: `Payment # ${formatPaymentNumberDisplay(cleanCode)}`,
+              fromBankDocId: payNumPointsBank?.docId,
+              toBankDocId: payeeBank.docId,
+              billDocId: finalPnBillDocId,
+              note: matchedPayRequest.paymentNote || undefined,
+              timestamp,
             });
           }
         }
@@ -3364,7 +3434,7 @@ export function BankPayView({
                                 }))
                               }
                               placeholder={`Full due (${due.toLocaleString()} EMR)`}
-                              className="flex-1 min-h-[42px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-emerald-700"
+                              className="flex-1 min-w-0 min-h-[42px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-emerald-700"
                             />
                             <button
                               type="button"

@@ -1056,7 +1056,7 @@ export function BankRequestsAlertsView({
                             <p className="text-[10px] uppercase tracking-wider text-blue-700 font-semibold">
                               Verification Code
                             </p>
-                            <p className="text-xl font-bold font-mono tracking-[0.2em] text-slate-900 tabular-nums">
+                            <p className="text-lg sm:text-xl font-bold font-mono tracking-[0.12em] sm:tracking-[0.2em] text-slate-900 tabular-nums break-all">
                               {req.verificationCode}
                             </p>
                           </div>
@@ -1164,7 +1164,7 @@ export function BankRequestsAlertsView({
                           <p className="text-[10px] uppercase tracking-wider text-emerald-700 font-semibold">
                             Agent App Code
                           </p>
-                          <p className="text-xl font-bold font-mono tracking-[0.2em] text-slate-900 tabular-nums">
+                          <p className="text-lg sm:text-xl font-bold font-mono tracking-[0.12em] sm:tracking-[0.2em] text-slate-900 tabular-nums break-all">
                             {req.verificationCode}
                           </p>
                         </div>
@@ -1848,7 +1848,7 @@ export function BankRequestsAlertsView({
                           if (!code) return null;
                           return (
                             <div className="pt-1 flex items-center gap-2">
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-300 font-mono text-xs font-bold tracking-[0.2em] text-amber-950">
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-300 font-mono text-xs font-bold tracking-[0.12em] sm:tracking-[0.2em] text-amber-950 break-all">
                                 <KeyRound className="w-3 h-3 text-amber-700" />
                                 {code}
                               </span>

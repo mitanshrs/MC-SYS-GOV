@@ -785,7 +785,7 @@ export function BankSecurityPinsPanel({
               value={passkeyLabel}
               onChange={(e) => setPasskeyLabel(e.target.value)}
               placeholder="Passkey device label (e.g. Pixel 9, Windows Laptop)"
-              className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white"
+              className="flex-1 min-w-0 px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white"
             />
             <button
               type="submit"

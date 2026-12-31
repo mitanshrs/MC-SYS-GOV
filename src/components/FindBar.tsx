@@ -28,7 +28,7 @@ export function FindBar({
     <div
       className={`flex flex-wrap items-center gap-2.5 ${className}`}
     >
-      <div className="relative flex-1 min-w-[200px]">
+      <div className="relative flex-1 min-w-0 sm:min-w-[200px] w-full sm:w-auto">
         <Search
           className={`text-slate-400 pointer-events-none absolute left-3 ${
             compact ? 'w-3.5 h-3.5 top-2.5' : 'w-4 h-4 top-2.5'

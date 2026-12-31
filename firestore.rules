@@ -549,10 +549,13 @@ service cloud.firestore {
           'madeByMark', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'docId', 'signMode', 'legalType', 'title', 'info', 'status',
+          'docId', 'signMode', 'legalType', 'title', 'info', 'fullTerms', 'validityMode', 'validityValue',
+          'textCanBeStopped', 'completionApproverCitizenDocId', 'completionApproverUsername',
+          'conditionCompleted', 'conditionCompletedAt', 'conditionCompletionNote',
+          'stopDelayMinutes', 'stopRequestedAt', 'stopEffectiveAt', 'stopRequestedByMark', 'stopReason', 'status',
           'creatorType', 'creatorId', 'creatorName', 'creatorLegalDocId', 'creatorDocAprId',
-          'enteredByGovWorker', 'govBuildingId', 'govBuildingDocId', 'govBuildingName',
-          'bookRef', 'exactPageLetters', 'requiredSigners', 'linkedDocs',
+          'enteredByGovWorker', 'enteredInSystemAt', 'govBuildingId', 'govBuildingDocId', 'govBuildingName',
+          'bookRef', 'exactPageLetters', 'requiredSigners', 'linkedDocs', 'wildcardRules',
           'madeByMark', 'approvedByMark', 'notes', 'createdAt', 'updatedAt'
         ])
         && data.docId is string && data.docId.size() <= 40
@@ -560,13 +563,28 @@ service cloud.firestore {
         && data.legalType in ['one_side', 'two_side', 'multiple']
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
         && data.info is string && data.info.size() >= 1 && data.info.size() <= 2000
-        && data.status in ['Invalid_Incomplete', 'Pending_Signatures', 'Pending_Verification', 'Valid', 'Declined', 'Revoked']
+        && isValidOptionalString(data, 'fullTerms', 10000)
+        && (!('validityMode' in data) || data.validityMode in ['date', 'text', 'none'])
+        && isValidOptionalString(data, 'validityValue', 200)
+        && isValidOptionalBool(data, 'textCanBeStopped')
+        && isValidOptionalString(data, 'completionApproverCitizenDocId', 40)
+        && isValidOptionalString(data, 'completionApproverUsername', 80)
+        && isValidOptionalBool(data, 'conditionCompleted')
+        && isValidOptionalString(data, 'conditionCompletedAt', 40)
+        && isValidOptionalString(data, 'conditionCompletionNote', 300)
+        && (!('stopDelayMinutes' in data) || data.stopDelayMinutes == null || (data.stopDelayMinutes is number && data.stopDelayMinutes >= 0 && data.stopDelayMinutes <= 525600))
+        && isValidOptionalString(data, 'stopRequestedAt', 40)
+        && isValidOptionalString(data, 'stopEffectiveAt', 40)
+        && isValidOptionalString(data, 'stopRequestedByMark', 80)
+        && isValidOptionalString(data, 'stopReason', 300)
+        && data.status in ['Invalid_Incomplete', 'Pending_Signatures', 'Pending_Verification', 'Valid', 'Stopping', 'Declined', 'Revoked']
         && data.creatorType in ['citizen', 'business', 'government']
         && data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 60
         && data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 120
         && isValidOptionalString(data, 'creatorLegalDocId', 60)
         && isValidOptionalString(data, 'creatorDocAprId', 60)
         && isValidOptionalBool(data, 'enteredByGovWorker')
+        && isValidOptionalString(data, 'enteredInSystemAt', 40)
         && isValidOptionalString(data, 'govBuildingId', 128)
         && isValidOptionalString(data, 'govBuildingDocId', 40)
         && isValidOptionalString(data, 'govBuildingName', 120)
@@ -574,9 +592,66 @@ service cloud.firestore {
         && isValidOptionalString(data, 'exactPageLetters', 4000)
         && data.requiredSigners is list && data.requiredSigners.size() <= 30
         && data.linkedDocs is list && data.linkedDocs.size() <= 40
+        && (!('wildcardRules' in data) || (data.wildcardRules is list && data.wildcardRules.size() <= 20))
         && data.madeByMark is string && data.madeByMark.size() >= 1 && data.madeByMark.size() <= 80
         && isValidOptionalString(data, 'approvedByMark', 80)
         && isValidOptionalString(data, 'notes', 400)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessageSharedItem(item) {
+      return item is map
+        && item.keys().hasOnly(['itemType', 'docId', 'title', 'subtitle', 'meta'])
+        && item.itemType in ['legal_doc', 'bill', 'plot', 'pass', 'merchant', 'bank_account', 'citizen', 'transaction', 'map_feature', 'other']
+        && item.docId is string && item.docId.size() >= 1 && item.docId.size() <= 64
+        && item.title is string && item.title.size() >= 1 && item.title.size() <= 140
+        && isValidOptionalString(item, 'subtitle', 180)
+        && isValidOptionalString(item, 'meta', 120);
+    }
+
+    function isValidMessageTxInfo(tx) {
+      return tx is map
+        && tx.keys().hasOnly(['txId', 'currency', 'amountEmr', 'amountIon', 'methodLabel', 'fromBankDocId', 'toBankDocId', 'billDocId', 'status', 'note'])
+        && tx.txId is string && tx.txId.size() >= 1 && tx.txId.size() <= 64
+        && tx.currency in ['EMR', 'MAT']
+        && isValidOptionalNonNegNumber(tx, 'amountEmr')
+        && isValidOptionalNonNegNumber(tx, 'amountIon')
+        && tx.methodLabel is string && tx.methodLabel.size() >= 1 && tx.methodLabel.size() <= 80
+        && isValidOptionalString(tx, 'fromBankDocId', 40)
+        && isValidOptionalString(tx, 'toBankDocId', 40)
+        && isValidOptionalString(tx, 'billDocId', 40)
+        && tx.status in ['Completed', 'Refunded']
+        && isValidOptionalString(tx, 'note', 180);
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasOnly([
+          'threadId', 'participants', 'senderCitizenDocId', 'senderUsername',
+          'recipientCitizenDocId', 'recipientUsername', 'kind', 'text',
+          'sharedItem', 'txInfo', 'readByRecipient', 'readAt', 'createdAtIso',
+          'createdAt', 'updatedAt'
+        ])
+        && data.threadId is string && data.threadId.size() >= 3 && data.threadId.size() <= 90
+        && data.participants is list && data.participants.size() == 2
+        && data.senderCitizenDocId is string && data.senderCitizenDocId.size() >= 1 && data.senderCitizenDocId.size() <= 40
+        && data.senderUsername is string && data.senderUsername.size() >= 1 && data.senderUsername.size() <= 80
+        && data.recipientCitizenDocId is string && data.recipientCitizenDocId.size() >= 1 && data.recipientCitizenDocId.size() <= 40
+        && data.recipientUsername is string && data.recipientUsername.size() >= 1 && data.recipientUsername.size() <= 80
+        && data.senderCitizenDocId != data.recipientCitizenDocId
+        && data.kind in ['text', 'share', 'tx_receipt']
+        && isValidOptionalString(data, 'text', 1500)
+        && (!('text' in data) || !data.text.matches('.*data:(image|video|audio|application/octet-stream)/.*'))
+        && (!('sharedItem' in data) || isValidMessageSharedItem(data.sharedItem))
+        && (!('txInfo' in data) || isValidMessageTxInfo(data.txInfo))
+        && (
+          (data.kind == 'text' && 'text' in data && data.text.size() >= 1)
+          || (data.kind == 'share' && 'sharedItem' in data)
+          || (data.kind == 'tx_receipt' && 'txInfo' in data)
+        )
+        && data.readByRecipient is bool
+        && isValidOptionalString(data, 'readAt', 40)
+        && data.createdAtIso is string && data.createdAtIso.size() >= 1 && data.createdAtIso.size() <= 40
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1551,16 +1626,49 @@ service cloud.firestore {
           && incoming().signMode == existing().signMode
           && incoming().creatorType == existing().creatorType
           && incoming().madeByMark == existing().madeByMark
+          && (existing().docId == '' || incoming().docId == existing().docId)
+          && incoming().creatorId == existing().creatorId
+          && (!('creatorLegalDocId' in existing()) || existing().creatorLegalDocId == '' || incoming().get('creatorLegalDocId', '') == existing().creatorLegalDocId)
+          && (!('creatorDocAprId' in existing()) || existing().creatorDocAprId == '' || incoming().get('creatorDocAprId', '') == existing().creatorDocAprId)
+          && (!('enteredInSystemAt' in existing()) || existing().enteredInSystemAt == '' || incoming().get('enteredInSystemAt', '') == existing().enteredInSystemAt)
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'docId', 'legalType', 'title', 'info', 'status',
+            'docId', 'legalType', 'title', 'info', 'fullTerms', 'validityMode', 'validityValue',
+            'textCanBeStopped', 'completionApproverCitizenDocId', 'completionApproverUsername',
+            'conditionCompleted', 'conditionCompletedAt', 'conditionCompletionNote',
+            'stopDelayMinutes', 'stopRequestedAt', 'stopEffectiveAt', 'stopRequestedByMark', 'stopReason', 'status',
             'creatorId', 'creatorName', 'creatorLegalDocId', 'creatorDocAprId',
-            'enteredByGovWorker', 'govBuildingId', 'govBuildingDocId', 'govBuildingName',
-            'bookRef', 'exactPageLetters', 'requiredSigners', 'linkedDocs',
+            'enteredByGovWorker', 'enteredInSystemAt', 'govBuildingId', 'govBuildingDocId', 'govBuildingName',
+            'bookRef', 'exactPageLetters', 'requiredSigners', 'linkedDocs', 'wildcardRules',
             'approvedByMark', 'notes', 'createdAt', 'updatedAt'
           ]);
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(legalDocId) && (isAdmin() || isRegistryMember(registryId));
+      }
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(messageId) && (isAdmin() || isRegistryMember(registryId));
+        allow list: if isSignedIn() && (isAdmin() || isRegistryMember(registryId));
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(messageId)
+          && (isAdmin() || isRegistryMember(registryId))
+          && isValidMessage(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(messageId)
+          && (isAdmin() || isRegistryMember(registryId))
+          && isValidMessage(incoming())
+          && incoming().threadId == existing().threadId
+          && incoming().participants == existing().participants
+          && incoming().senderCitizenDocId == existing().senderCitizenDocId
+          && incoming().recipientCitizenDocId == existing().recipientCitizenDocId
+          && incoming().kind == existing().kind
+          && incoming().createdAtIso == existing().createdAtIso
+          && isValidImmutableCreatedAt()
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'readByRecipient', 'readAt', 'createdAt', 'updatedAt'
+          ]);
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(messageId) && (isAdmin() || isRegistryMember(registryId));
       }
     }
 

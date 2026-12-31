@@ -223,8 +223,8 @@ export function PinPromptModal({
   const lockSec = String(otpLock.secondsRemaining % 60).padStart(2, '0');
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-      <div className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl p-6 shadow-xl space-y-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto">
+      <div className="w-full max-w-sm max-h-[92vh] overflow-y-auto bg-white border border-slate-200 rounded-2xl p-6 shadow-xl space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-2.5">
             <div
@@ -346,7 +346,7 @@ export function PinPromptModal({
               }
               placeholder={'•'.repeat(isOtpMode ? otpDigits : 4)}
               autoComplete="one-time-code"
-              className="w-full px-3.5 py-2.5 text-center text-lg font-mono tracking-[0.5em] bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
+              className="w-full px-3.5 py-2.5 text-center text-lg font-mono tracking-[0.25em] sm:tracking-[0.5em] bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
             />
           </div>
 

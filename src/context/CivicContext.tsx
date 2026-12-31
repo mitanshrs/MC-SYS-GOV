@@ -34,6 +34,7 @@ import {
   CardTierDef,
   CardTierFixedReward,
   Citizen,
+  CivicMessage,
   CivicRole,
   DiscountConfig,
   FinanceRecord,
@@ -414,6 +415,7 @@ export interface CivicContextValue {
   finance: FinanceRecord[];
   bills: TransactionBill[];
   legalDocs: LegalDocRecord[];
+  messages: CivicMessage[];
   galleryTerrain: GalleryTerrainItem[];
 
   // Derived helpers
@@ -486,6 +488,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const [mapFeatures, setMapFeatures] = useState<MapFeature[]>([]);
   const [bills, setBills] = useState<TransactionBill[]>([]);
   const [legalDocs, setLegalDocs] = useState<LegalDocRecord[]>([]);
+  const [messages, setMessages] = useState<CivicMessage[]>([]);
   const [stations, setStations] = useState<Station[]>([]);
   const [railLines, setRailLines] = useState<RailLine[]>([]);
   const [highways, setHighways] = useState<Highway[]>([]);
@@ -943,6 +946,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     bindCol<FinanceRecord>('finance', setRawFinance, 600);
     bindCol<TransactionBill>('bills', setBills, 400);
     bindCol<LegalDocRecord>('legalDocs', setLegalDocs, 300);
+    bindCol<CivicMessage>('messages', setMessages, 250);
 
     // Dedicated bounded listener for deposit_check records so high-volume alerts/scans never clip chest deposits
     const depositChecksPath = `registries/${REGISTRY_ID}/finance`;
@@ -3422,6 +3426,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         finance,
         bills,
         legalDocs,
+        messages,
         galleryTerrain,
         buildings,
         workers,

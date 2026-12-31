@@ -1857,7 +1857,7 @@ export function AgentSettlementView({
                           }
                           placeholder="Customer 4–6 digit Card PIN"
                           autoComplete="off"
-                          className="w-full min-h-[44px] px-3.5 py-2 text-center font-mono tracking-[0.4em] bg-white border border-amber-300 rounded-xl"
+                          className="w-full min-h-[44px] px-3.5 py-2 text-center font-mono tracking-[0.2em] sm:tracking-[0.4em] bg-white border border-amber-300 rounded-xl"
                         />
                       ) : (
                         <p className="text-xs text-amber-900">

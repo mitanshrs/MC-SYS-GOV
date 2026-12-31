@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Ban,
   Bell,
+  BookOpenCheck,
   Building2,
   Calculator,
   Compass,
@@ -14,6 +15,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  MessageSquare,
   Plus,
   Receipt,
   Route,
@@ -56,7 +58,10 @@ import { UnifiedAtlasAndPlotsView } from './UnifiedAtlasAndPlotsView';
 import { MoneyItemCalculatorPanel } from './MoneyItemCalculatorPanel';
 import { CitizenBillsAndHistoryView } from './CitizenBillsAndHistoryView';
 import { LegalDocsView } from './LegalDocsView';
+import { PhysicalBookRulesPanel } from './PhysicalBookRulesPanel';
 import { getCitizenPendingLegalDocCount } from '../lib/legalDocs';
+import { MessagesView } from './MessagesView';
+import { getUnreadMessageCountForCitizen } from '../lib/messages';
 
 type CitizenTab =
   | 'dossier'
@@ -66,6 +71,8 @@ type CitizenTab =
   | 'bank'
   | 'bills'
   | 'legal_docs'
+  | 'physical_book_rules'
+  | 'messages'
   | 'calculator'
   | 'merchant'
   | 'requests_alerts';
@@ -84,6 +91,7 @@ export function CitizenPortal() {
     taxBills,
     merchants,
     legalDocs,
+    messages,
     upsertDoc,
     removeDoc,
     setCitizenPrivatePassword,
@@ -336,6 +344,7 @@ export function CitizenPortal() {
   const requestsAlertsBadge =
     myPendingOtps.length + myPendingTransfers.length + myUnreadAlerts.length;
   const legalDocsBadge = getCitizenPendingLegalDocCount(legalDocs, activeCitizen, merchants);
+  const unreadMessagesBadge = getUnreadMessageCountForCitizen(messages, activeCitizen.docId);
 
   const navItems: {
     id: CitizenTab;
@@ -354,6 +363,13 @@ export function CitizenPortal() {
       label: 'Legal Docs',
       icon: Scale,
       count: legalDocsBadge > 0 ? legalDocsBadge : undefined,
+    },
+    { id: 'physical_book_rules', label: 'Physical Book Rules', icon: BookOpenCheck },
+    {
+      id: 'messages',
+      label: 'Messages',
+      icon: MessageSquare,
+      count: unreadMessagesBadge > 0 ? unreadMessagesBadge : undefined,
     },
     { id: 'calculator', label: 'Money ↔ Items Calc', icon: Calculator },
     { id: 'merchant', label: 'Merchant & Business POS', icon: Store },
@@ -462,7 +478,7 @@ export function CitizenPortal() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-screen bg-slate-50 flex overflow-x-clip max-w-full">
       <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
         {SidebarContent}
       </aside>
@@ -506,7 +522,7 @@ export function CitizenPortal() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-8 max-w-6xl w-full mx-auto space-y-6">
+        <main className="flex-1 min-w-0 max-w-6xl w-full mx-auto p-4 sm:p-6 pb-24 lg:pb-8 space-y-6 overflow-x-clip">
           {/* Live Bank App Verification Code Banner when a teller requests a high-value withdrawal */}
           {myPendingOtps.length > 0 && tab !== 'requests_alerts' && (
             <div className="bg-blue-50 border border-blue-300 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -798,7 +814,7 @@ export function CitizenPortal() {
                         value={passkeyLabel}
                         onChange={(e) => setPasskeyLabel(e.target.value)}
                         placeholder="Passkey device name (e.g. My Phone, Windows PC)"
-                        className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                       />
                       <button
                         type="submit"
@@ -879,7 +895,7 @@ export function CitizenPortal() {
                             </p>
                           </div>
                           <div className="flex items-center gap-2">
-                            <span className="font-mono text-base font-bold tracking-[0.2em] text-amber-950 bg-white border border-amber-300 rounded px-2.5 py-1">
+                            <span className="font-mono text-sm sm:text-base font-bold tracking-[0.12em] sm:tracking-[0.2em] text-amber-950 bg-white border border-amber-300 rounded px-2.5 py-1 break-all">
                               {req.verificationCode}
                             </span>
                             <button
@@ -1189,6 +1205,10 @@ export function CitizenPortal() {
           {tab === 'legal_docs' && (
             <LegalDocsView portalMode="cz_app" scopedCitizen={activeCitizen} />
           )}
+          {tab === 'physical_book_rules' && (
+            <PhysicalBookRulesPanel onOpenLegalDocs={() => setTab('legal_docs')} />
+          )}
+          {tab === 'messages' && <MessagesView citizen={activeCitizen} />}
           {tab === 'calculator' && <MoneyItemCalculatorPanel emrPerIon={emrPerIon} />}
           {tab === 'merchant' && (
             <MerchantHubView scopedCitizenDocId={activeCitizen.docId} />

@@ -25,6 +25,33 @@
   html, body {
     overscroll-behavior-y: none;
     -webkit-tap-highlight-color: transparent;
+    overflow-x: clip;
+    max-width: 100%;
+  }
+
+  #root {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  main, header, section, article, aside, form {
+    min-width: 0;
+  }
+
+  input, select, textarea {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  p, h1, h2, h3, h4, h5, h6, li, dt, dd, blockquote, figcaption, td, th, label {
+    overflow-wrap: anywhere;
+  }
+
+  pre, code {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    white-space: pre-wrap;
   }
 }
 

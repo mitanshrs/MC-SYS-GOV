@@ -1,22 +1,28 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
   BookOpenCheck,
   Building2,
+  Calendar,
+  CheckCheck,
   CheckCircle2,
   Clock,
   Copy,
   Edit3,
   FileSignature,
   FileText,
+  Flag,
   Link2,
   Lock,
   Plus,
+  RotateCcw,
   Scale,
   Search,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
+  StopCircle,
   Trash2,
   UserCheck,
   X,
@@ -29,23 +35,43 @@ import {
   LegalDocCreatorType,
   LegalDocLinkedDoc,
   LegalDocLinkedType,
+  LegalDocLinkSymbol,
   LegalDocOwnerType,
   LegalDocPartyType,
   LegalDocRecord,
   LegalDocSignMode,
   LegalDocSigner,
   LegalDocStatus,
+  LegalDocValidityMode,
+  LegalDocWildcardRule,
 } from '../types/civic';
 import { generateDocId } from '../lib/currency';
 import {
+  buildSingleLinkedDocEntry,
   canSignerESignHere,
+  canUndoPhysicalApprovalHere,
   canVerifyLinkedDocHere,
+  compareCzSignPreCheck,
+  DEFAULT_STOP_DELAY_MINUTES,
   evaluateLegalDocValidity,
+  findLegalDocByExactId,
+  findOwningCitizenDocIdForDoc,
+  formatStopDelayLabel,
+  formatValidityDisplay,
+  getESignUndoWindow,
   getLegalDocStatusBadge,
+  getLegalDocStopStatus,
+  getLiveFutureMatchesForDoc,
+  getPhysicalApprovalUndoWindow,
+  getPhysicalDisputeWindow,
   LEGAL_DOC_PARTY_META,
   LegalDocPortalMode,
+  LINK_ID_TYPE_CODES,
+  LINK_SYMBOL_META,
+  MAX_STOP_DELAY_MINUTES,
   resolveLinkedDocMetadata,
   sanitizeLegalDocForFirestore,
+  STOP_DELAY_PRESETS,
 } from '../lib/legalDocs';
 
 interface LegalDocsViewProps {
@@ -55,20 +81,7 @@ interface LegalDocsViewProps {
   compact?: boolean;
 }
 
-type SubTab = 'all' | 'action' | 'create';
-
-const LINKED_TYPE_OPTIONS: { value: LegalDocLinkedType; label: string }[] = [
-  { value: 'CZ', label: 'Citizen ID (CZ)' },
-  { value: 'Plot', label: 'Property / Plot' },
-  { value: 'Business', label: 'Business / Merchant' },
-  { value: 'Transaction', label: 'Bank Transaction' },
-  { value: 'Bill', label: 'Bill / Receipt' },
-  { value: 'BankAccount', label: 'Bank Account' },
-  { value: 'Card', label: 'Bank Card' },
-  { value: 'Pass', label: 'Transit Pass' },
-  { value: 'Gov', label: 'Government Office / Approval' },
-  { value: 'Other', label: 'Other Document' },
-];
+type SubTab = 'all' | 'action' | 'create' | 'verify';
 
 function formatDateTime(iso?: string): string {
   if (!iso) return '';
@@ -131,23 +144,35 @@ export function LegalDocsView({
   const [formLegalType, setFormLegalType] = useState<LegalDocPartyType>('two_side');
   const [formTitle, setFormTitle] = useState('');
   const [formInfo, setFormInfo] = useState('');
+  const [formFullTerms, setFormFullTerms] = useState('');
+  const [formValidityMode, setFormValidityMode] = useState<LegalDocValidityMode>('none');
+  const [formValidityValue, setFormValidityValue] = useState('');
+  const [formTextCanBeStopped, setFormTextCanBeStopped] = useState<boolean>(true);
+  const [formCompletionApproverCzId, setFormCompletionApproverCzId] = useState('');
+  const [formStopDelayMinutes, setFormStopDelayMinutes] = useState<number>(DEFAULT_STOP_DELAY_MINUTES);
   const [formBookRef, setFormBookRef] = useState('');
   const [formExactLetters, setFormExactLetters] = useState('');
   const [formGovBuildingId, setFormGovBuildingId] = useState('');
   const [formCreatorId, setFormCreatorId] = useState('');
   const [formCreatorLegalDocId, setFormCreatorLegalDocId] = useState('');
   const [formCreatorDocAprId, setFormCreatorDocAprId] = useState('');
+  const [formEnteredInSystemAt, setFormEnteredInSystemAt] = useState('');
   const [formNotes, setFormNotes] = useState('');
   const [formSigners, setFormSigners] = useState<LegalDocSigner[]>([]);
   const [formLinkedDocs, setFormLinkedDocs] = useState<LegalDocLinkedDoc[]>([]);
+  const [formWildcardRules, setFormWildcardRules] = useState<LegalDocWildcardRule[]>([]);
 
   // Signer picker state
   const [pickSignerCzId, setPickSignerCzId] = useState('');
   const [pickSignerRole, setPickSignerRole] = useState('');
+  const [pickSignerExactWords, setPickSignerExactWords] = useState('');
   const [autoLinkSignerCz, setAutoLinkSignerCz] = useState(true);
+  const [expandedFullTermsIds, setExpandedFullTermsIds] = useState<Record<string, boolean>>({});
 
-  // Linked doc picker state
-  const [pickLinkType, setPickLinkType] = useState<LegalDocLinkedType>('CZ');
+  // Single-entry Linked Doc builder state: Symbol -> ID Type -> CZ ID (auto-fills from Doc ID) -> Doc ID
+  const [pickLinkSymbol, setPickLinkSymbol] = useState<LegalDocLinkSymbol>('-');
+  const [pickLinkType, setPickLinkType] = useState<LegalDocLinkedType>('BankAccount');
+  const [pickLinkCzId, setPickLinkCzId] = useState('');
   const [pickLinkId, setPickLinkId] = useState('');
   const [pickLinkLabel, setPickLinkLabel] = useState('');
   const [pickLinkOwnerType, setPickLinkOwnerType] = useState<LegalDocOwnerType>('citizen');
@@ -157,10 +182,42 @@ export function LegalDocsView({
   const [signingDocKey, setSigningDocKey] = useState<string | null>(null);
   const [signatureInput, setSignatureInput] = useState('');
   const [confirmRevokeKey, setConfirmRevokeKey] = useState<string | null>(null);
+  const [stopReasonInput, setStopReasonInput] = useState('');
+  const [confirmCompleteKey, setConfirmCompleteKey] = useState<string | null>(null);
+  const [completeNoteInput, setCompleteNoteInput] = useState('');
+
+  // Local countdown clock tick (zero Firestore traffic — UI countdown only)
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 15000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // CZ App Sign Pre-Checker & 3-day Dispute state
+  const [preCheckInputs, setPreCheckInputs] = useState<Record<string, string>>({});
+  const [disputeTargetKey, setDisputeTargetKey] = useState<string | null>(null);
+  const [disputeReason, setDisputeReason] = useState('');
+
+  // Verify by exact full ID state (strict exact match only)
+  const [verifyInput, setVerifyInput] = useState('');
+  const [verifySubmittedId, setVerifySubmittedId] = useState('');
 
   // Decline note state keyed by `${docKey}:${linkedDocId}`
   const [declineKey, setDeclineKey] = useState<string | null>(null);
   const [declineNote, setDeclineNote] = useState('');
+
+  const registryData = useMemo(
+    () => ({
+      citizens,
+      plots,
+      merchants,
+      bankAccounts,
+      bankCards,
+      passes,
+      bills,
+    }),
+    [citizens, plots, merchants, bankAccounts, bankCards, passes, bills]
+  );
 
   const citizenOwnedMerchantIds = useMemo(() => {
     if (!scopedCitizen) return new Set<string>();
@@ -196,6 +253,7 @@ export function LegalDocsView({
         ? legalDocs.filter(
             (d) =>
               (d.creatorType === 'citizen' && d.creatorId === scopedCitizen.docId) ||
+              d.completionApproverCitizenDocId === scopedCitizen.docId ||
               (d.requiredSigners || []).some((s) => s.citizenDocId === scopedCitizen.docId) ||
               (d.linkedDocs || []).some(
                 (ld) =>
@@ -213,7 +271,7 @@ export function LegalDocsView({
   }, [legalDocs, portalMode, scopedCitizen, scopedMerchant, citizenOwnedMerchantIds]);
 
   const docNeedsAction = (doc: LegalDocRecord): boolean => {
-    if (doc.status === 'Revoked') return false;
+    if (doc.status === 'Revoked' || getLegalDocStopStatus(doc, nowMs).state === 'stopped') return false;
     if (portalMode === 'cz_app' && scopedCitizen) {
       const canSign = Boolean(
         canSignerESignHere({ doc, portalMode: 'cz_app', activeCitizen: scopedCitizen })
@@ -227,7 +285,11 @@ export function LegalDocsView({
           isGovOperator: false,
         })
       );
-      return canSign || canVerify;
+      const canComplete =
+        doc.validityMode === 'text' &&
+        !doc.conditionCompleted &&
+        doc.completionApproverCitizenDocId === scopedCitizen.docId;
+      return canSign || canVerify || canComplete;
     }
     if (portalMode === 'business' && scopedMerchant) {
       return (doc.linkedDocs || []).some((ld) =>
@@ -267,11 +329,13 @@ export function LegalDocsView({
       if (subTab === 'action' && !docNeedsAction(doc)) return false;
       if (statusFilter === 'physical' && doc.signMode !== 'physical') return false;
       if (statusFilter === 'e_sign' && doc.signMode !== 'e_sign') return false;
-      if (
+      if (statusFilter === 'Stopping') {
+        if (getLegalDocStopStatus(doc, nowMs).state !== 'stopping') return false;
+      } else if (
         statusFilter !== 'all' &&
         statusFilter !== 'physical' &&
         statusFilter !== 'e_sign' &&
-        doc.status !== statusFilter
+        evaluateLegalDocValidity(doc, nowMs).computedStatus !== statusFilter
       ) {
         return false;
       }
@@ -280,13 +344,14 @@ export function LegalDocsView({
         doc.docId,
         doc.title,
         doc.info,
+        doc.fullTerms,
         doc.creatorId,
         doc.creatorName,
         doc.creatorLegalDocId,
         doc.creatorDocAprId,
         doc.bookRef,
         doc.exactPageLetters,
-        ...(doc.requiredSigners || []).map((s) => `${s.username} ${s.citizenDocId}`),
+        ...(doc.requiredSigners || []).map((s) => `${s.username} ${s.citizenDocId} ${s.exactSignWords || ''}`),
         ...(doc.linkedDocs || []).map((l) => `${l.docId} ${l.label} ${l.ownerLabel}`),
       ]
         .filter(Boolean)
@@ -294,53 +359,134 @@ export function LegalDocsView({
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [relevantDocs, subTab, statusFilter, searchQuery, portalMode, scopedCitizen, scopedMerchant, merchants, isGovOperator]);
+  }, [relevantDocs, subTab, statusFilter, searchQuery, portalMode, scopedCitizen, scopedMerchant, merchants, isGovOperator, nowMs]);
 
-  // Suggestions for linked doc picker
+  // Suggestions for Doc ID picker — filtered by BOTH ID Type and optional CZ ID!
   const linkedDocSuggestions = useMemo(() => {
+    const czFilter = pickLinkCzId.trim().toLowerCase();
+    const matchCz = (id?: string) => !czFilter || (id || '').toLowerCase() === czFilter;
+
     if (pickLinkType === 'CZ') {
-      return citizens.slice(0, 60).map((c) => ({ id: c.docId, label: `${c.username} (${c.docId})` }));
+      return citizens
+        .filter((c) => matchCz(c.docId))
+        .slice(0, 60)
+        .map((c) => ({ id: c.docId, label: `${c.username} (${c.docId})`, czId: c.docId }));
     }
     if (pickLinkType === 'Plot') {
-      return plots.slice(0, 60).map((p) => ({ id: p.docId, label: `${p.name} (${p.docId})` }));
+      return plots
+        .filter((p) => {
+          if (matchCz(p.citizenDocId)) return true;
+          if (p.ownerBusinessDocId) {
+            const mr = merchants.find((m) => m.docId === p.ownerBusinessDocId);
+            return matchCz(mr?.citizenDocId);
+          }
+          return false;
+        })
+        .slice(0, 60)
+        .map((p) => ({
+          id: p.docId,
+          label: `${p.name} (${p.docId})`,
+          czId: p.citizenDocId || '',
+        }));
     }
     if (pickLinkType === 'Business') {
-      return merchants.slice(0, 60).map((m) => ({ id: m.docId, label: `${m.businessName || m.docId} (${m.docId})` }));
+      return merchants
+        .filter((m) => matchCz(m.citizenDocId) || (czFilter && (m.managerCitizenDocIds || []).some((id) => id.toLowerCase() === czFilter)))
+        .slice(0, 60)
+        .map((m) => ({
+          id: m.docId,
+          label: `${m.businessName || m.docId} (${m.docId})`,
+          czId: m.citizenDocId || '',
+        }));
     }
     if (pickLinkType === 'BankAccount') {
-      return bankAccounts.slice(0, 60).map((b) => ({ id: b.docId, label: `${b.accountLabel || b.accountType || 'Bank'} (${b.docId})` }));
+      return bankAccounts
+        .filter((b) => matchCz(b.citizenDocId))
+        .slice(0, 60)
+        .map((b) => ({
+          id: b.docId,
+          label: `${b.accountLabel || b.accountType || 'Bank'} (${b.docId})`,
+          czId: b.citizenDocId || '',
+        }));
     }
     if (pickLinkType === 'Card') {
-      return bankCards.slice(0, 60).map((c) => ({ id: c.docId, label: `Card •••• ${c.cardLast4 || c.docId} (${c.docId})` }));
+      return bankCards
+        .filter((c) => matchCz(c.citizenDocId))
+        .slice(0, 60)
+        .map((c) => ({
+          id: c.docId,
+          label: `Card •••• ${c.cardLast4 || c.docId} (${c.docId})`,
+          czId: c.citizenDocId || '',
+        }));
     }
     if (pickLinkType === 'Pass') {
-      return passes.slice(0, 60).map((p) => ({ id: p.docId, label: `${p.citizenUsername} (${p.docId})` }));
+      return passes
+        .filter((p) => matchCz(p.citizenDocId))
+        .slice(0, 60)
+        .map((p) => ({
+          id: p.docId,
+          label: `${p.citizenUsername} (${p.docId})`,
+          czId: p.citizenDocId || '',
+        }));
     }
     if (pickLinkType === 'Bill') {
-      return bills.slice(0, 60).map((b) => ({ id: b.docId, label: `${b.buyerUsername} · ${b.totalEmr} EMR (${b.docId})` }));
+      return bills
+        .filter((b) => matchCz(b.buyerCitizenDocId) || matchCz(b.sellerCitizenDocId))
+        .slice(0, 60)
+        .map((b) => ({
+          id: b.docId,
+          label: `${b.buyerUsername} · ${b.totalEmr} EMR (${b.docId})`,
+          czId: b.buyerCitizenDocId || '',
+        }));
     }
     if (pickLinkType === 'Transaction') {
-      const out: { id: string; label: string }[] = [];
+      const out: { id: string; label: string; czId: string }[] = [];
       for (const bk of bankAccounts) {
+        if (!matchCz(bk.citizenDocId)) continue;
         for (const tx of bk.transactions || []) {
           if (tx.txId && out.length < 60) {
-            out.push({ id: tx.txId, label: `${tx.txId} (${tx.type})` });
+            out.push({
+              id: tx.txId,
+              label: `${tx.txId} (${tx.type} · ${bk.docId})`,
+              czId: bk.citizenDocId || '',
+            });
           }
         }
       }
       return out;
     }
     return [];
-  }, [pickLinkType, citizens, plots, merchants, bankAccounts, bankCards, passes, bills]);
+  }, [pickLinkType, pickLinkCzId, citizens, plots, merchants, bankAccounts, bankCards, passes, bills]);
+
+  const ensureAutoPhysicalIds = () => {
+    setFormDocId((prev) => prev.trim() || generateDocId('LG', 'PHY'));
+    setFormCreatorLegalDocId((prev) => prev.trim() || generateDocId('LGC', 'CRT'));
+    setFormCreatorDocAprId((prev) => prev.trim() || generateDocId('APR', 'LGD'));
+    setFormEnteredInSystemAt((prev) => prev || new Date().toISOString());
+    setFormCreatorId((prev) =>
+      prev.trim() ||
+      (portalMode === 'cz_app' && scopedCitizen
+        ? scopedCitizen.docId
+        : portalMode === 'business' && scopedMerchant
+        ? scopedMerchant.docId
+        : operatorSession?.officialMark || 'GOV-OFFICE')
+    );
+  };
 
   const resetForm = (nextMode?: LegalDocSignMode) => {
     setEditingDoc(null);
     const mode = nextMode || (portalMode === 'gov_office' ? 'physical' : 'e_sign');
     setFormSignMode(mode);
-    setFormDocId('');
+    setFormDocId(mode === 'physical' ? generateDocId('LG', 'PHY') : '');
     setFormLegalType('two_side');
     setFormTitle('');
     setFormInfo('');
+    setFormFullTerms('');
+    setFormValidityMode('none');
+    setFormValidityValue('');
+    setFormTextCanBeStopped(true);
+    setFormCompletionApproverCzId('');
+    setFormStopDelayMinutes(DEFAULT_STOP_DELAY_MINUTES);
     setFormBookRef('');
     setFormExactLetters('');
     setFormGovBuildingId(defaultGovBuilding?.id || '');
@@ -351,8 +497,9 @@ export function LegalDocsView({
         ? scopedMerchant.docId
         : operatorSession?.officialMark || 'GOV-OFFICE'
     );
-    setFormCreatorLegalDocId('');
-    setFormCreatorDocAprId('');
+    setFormCreatorLegalDocId(mode === 'physical' ? generateDocId('LGC', 'CRT') : '');
+    setFormCreatorDocAprId(mode === 'physical' ? generateDocId('APR', 'LGD') : '');
+    setFormEnteredInSystemAt(mode === 'physical' ? new Date().toISOString() : '');
     setFormNotes('');
     setFormSigners(
       portalMode === 'cz_app' && scopedCitizen && mode === 'e_sign'
@@ -367,8 +514,13 @@ export function LegalDocsView({
         : []
     );
     setFormLinkedDocs([]);
+    setFormWildcardRules([]);
     setPickSignerCzId('');
     setPickSignerRole('');
+    setPickSignerExactWords('');
+    setPickLinkSymbol('-');
+    setPickLinkType('BankAccount');
+    setPickLinkCzId(scopedCitizen?.docId || '');
     setPickLinkId('');
     setPickLinkLabel('');
   };
@@ -381,19 +533,37 @@ export function LegalDocsView({
   const openEditPhysicalDoc = (doc: LegalDocRecord) => {
     setEditingDoc(doc);
     setFormSignMode(doc.signMode);
-    setFormDocId(doc.docId || '');
+    setFormDocId(doc.docId?.trim() || generateDocId('LG', 'PHY'));
     setFormLegalType(doc.legalType);
     setFormTitle(doc.title);
     setFormInfo(doc.info);
+    setFormFullTerms(doc.fullTerms || '');
+    setFormValidityMode(doc.validityMode || 'none');
+    setFormValidityValue(doc.validityValue || '');
+    setFormTextCanBeStopped(Boolean(doc.textCanBeStopped));
+    setFormCompletionApproverCzId(doc.completionApproverCitizenDocId || '');
+    setFormStopDelayMinutes(
+      typeof doc.stopDelayMinutes === 'number'
+        ? doc.stopDelayMinutes
+        : DEFAULT_STOP_DELAY_MINUTES
+    );
     setFormBookRef(doc.bookRef || '');
     setFormExactLetters(doc.exactPageLetters || '');
     setFormGovBuildingId(doc.govBuildingId || defaultGovBuilding?.id || '');
-    setFormCreatorId(doc.creatorId || '');
-    setFormCreatorLegalDocId(doc.creatorLegalDocId || '');
-    setFormCreatorDocAprId(doc.creatorDocAprId || '');
+    setFormCreatorId(doc.creatorId?.trim() || operatorSession?.officialMark || 'GOV-OFFICE');
+    setFormCreatorLegalDocId(doc.creatorLegalDocId?.trim() || generateDocId('LGC', 'CRT'));
+    setFormCreatorDocAprId(doc.creatorDocAprId?.trim() || generateDocId('APR', 'LGD'));
+    setFormEnteredInSystemAt(doc.enteredInSystemAt || new Date().toISOString());
     setFormNotes(doc.notes || '');
     setFormSigners(doc.requiredSigners || []);
     setFormLinkedDocs(doc.linkedDocs || []);
+    setFormWildcardRules(doc.wildcardRules || []);
+    setPickLinkSymbol('-');
+    setPickLinkType('BankAccount');
+    setPickLinkCzId(scopedCitizen?.docId || '');
+    setPickLinkId('');
+    setPickLinkLabel('');
+    setPickSignerExactWords('');
     setSubTab('create');
   };
 
@@ -417,13 +587,18 @@ export function LegalDocsView({
       );
       return;
     }
+    const cleanedExact = pickSignerExactWords.trim();
     const signer: LegalDocSigner = {
       citizenDocId: cz.docId,
       username: cz.username,
       roleLabel: pickSignerRole.trim() || undefined,
-      signed: false,
+      signed: formSignMode === 'physical' ? Boolean(cleanedExact) : false,
+      ...(formSignMode === 'physical' && cleanedExact
+        ? { signedVia: 'physical_book', exactSignWords: cleanedExact.slice(0, 2000) }
+        : {}),
     };
     setFormSigners((prev) => [...prev, signer]);
+    setPickSignerExactWords('');
 
     if (autoLinkSignerCz) {
       const alreadyLinked = formLinkedDocs.some(
@@ -458,43 +633,47 @@ export function LegalDocsView({
   };
 
   const handleAddLinkedDoc = () => {
+    const symMeta = LINK_SYMBOL_META[pickLinkSymbol];
+    const typeInfo =
+      LINK_ID_TYPE_CODES.find((t) => t.docType === pickLinkType) || LINK_ID_TYPE_CODES[0];
     const rawId = pickLinkId.trim();
-    if (!rawId) {
-      notify('Enter or select a document ID to link.', 'info');
+    const rawCz = pickLinkCzId.trim();
+
+    if (symMeta.requiresDocId && !rawId) {
+      notify(
+        `Enter or pick a ${typeInfo.code} Doc ID (not needed only for *# and *-#).`,
+        'info'
+      );
       return;
     }
+
+    const entry = buildSingleLinkedDocEntry({
+      id: makeLocalId('ld'),
+      symbol: pickLinkSymbol,
+      docType: pickLinkType,
+      idCode: typeInfo.code,
+      scopeCitizenDocId: rawCz || undefined,
+      docId: rawId || undefined,
+      customLabel: pickLinkLabel.trim() || undefined,
+      customOwnerType: pickLinkType === 'Other' ? pickLinkOwnerType : undefined,
+      data: registryData,
+    });
+
     const exists = formLinkedDocs.some(
-      (l) => l.docType === pickLinkType && l.docId.toLowerCase() === rawId.toLowerCase()
+      (l) =>
+        l.docType === entry.docType &&
+        (l.linkSymbol || '-') === (entry.linkSymbol || '-') &&
+        l.docId.toLowerCase() === entry.docId.toLowerCase()
     );
     if (exists) {
-      notify(`${pickLinkType} ${rawId} is already linked.`, 'info');
+      notify(`Entry "${entry.docId}" is already added.`, 'info');
       return;
     }
-    const meta = resolveLinkedDocMetadata({
-      docType: pickLinkType,
-      docId: rawId,
-      citizens,
-      plots,
-      merchants,
-      bankAccounts,
-      bankCards,
-      passes,
-      bills,
-      customLabel: pickLinkLabel.trim() || undefined,
-      customOwnerType: pickLinkOwnerType,
-      customOwnerCitizenDocId: pickLinkOwnerCzId.trim() || undefined,
-    });
-    setFormLinkedDocs((prev) => [
-      ...prev,
-      {
-        id: makeLocalId('ld'),
-        ...meta,
-        verified: false,
-        verifiedStatus: 'Pending',
-      },
-    ]);
+
+    setFormLinkedDocs((prev) => [...prev, entry].slice(0, 40));
     setPickLinkId('');
     setPickLinkLabel('');
+    notify(`Added 1 linked entry: ${entry.docId}`, 'success');
   };
 
   const handleRemoveLinkedDoc = (localId: string) => {
@@ -512,6 +691,19 @@ export function LegalDocsView({
     }
     if (!cleanInfo) {
       notify('Enter the agreement info text.', 'info');
+      return;
+    }
+    if (formValidityMode !== 'none' && !formValidityValue.trim()) {
+      notify(
+        formValidityMode === 'date'
+          ? 'Pick a Validity Date (or choose None / No expiry).'
+          : 'Enter the Validity condition text (or choose None / No expiry).',
+        'info'
+      );
+      return;
+    }
+    if (formValidityMode === 'text' && !formCompletionApproverCzId.trim()) {
+      notify('Select the Citizen (CZ) who must mark this text condition completed to stop access.', 'info');
       return;
     }
 
@@ -545,6 +737,7 @@ export function LegalDocsView({
       : 'government';
 
     const creatorId = (
+      editingDoc?.creatorId?.trim() ||
       formCreatorId.trim() ||
       (portalMode === 'cz_app' && scopedCitizen
         ? scopedCitizen.docId
@@ -574,10 +767,32 @@ export function LegalDocsView({
         ? buildings.find((b) => b.id === formGovBuildingId) || defaultGovBuilding
         : null;
 
+    // Auto-generated, non-changeable IDs once entered into the system
     const finalDocId =
       formSignMode === 'e_sign'
         ? editingDoc?.docId || generateDocId('LG', 'ESN')
-        : formDocId.trim();
+        : editingDoc?.docId?.trim() || formDocId.trim() || generateDocId('LG', 'PHY');
+
+    const finalCreatorLegalDocId =
+      formSignMode === 'physical'
+        ? editingDoc?.creatorLegalDocId?.trim() ||
+          formCreatorLegalDocId.trim() ||
+          generateDocId('LGC', 'CRT')
+        : editingDoc?.creatorLegalDocId?.trim() || formCreatorLegalDocId.trim() || undefined;
+
+    const finalCreatorDocAprId =
+      formSignMode === 'physical'
+        ? editingDoc?.creatorDocAprId?.trim() ||
+          formCreatorDocAprId.trim() ||
+          generateDocId('APR', 'LGD')
+        : editingDoc?.creatorDocAprId?.trim() || formCreatorDocAprId.trim() || undefined;
+
+    const finalEnteredInSystemAt =
+      formSignMode === 'physical'
+        ? editingDoc?.enteredInSystemAt?.trim() ||
+          formEnteredInSystemAt.trim() ||
+          new Date().toISOString()
+        : editingDoc?.enteredInSystemAt;
 
     const docKey = editingDoc
       ? editingDoc.id
@@ -592,16 +807,39 @@ export function LegalDocsView({
       legalType: formLegalType,
       title: cleanTitle,
       info: cleanInfo,
+      fullTerms: formFullTerms.trim() || undefined,
+      validityMode: formValidityMode,
+      validityValue: formValidityMode === 'none' ? undefined : formValidityValue.trim() || undefined,
+      textCanBeStopped: formValidityMode === 'text' ? formTextCanBeStopped : undefined,
+      completionApproverCitizenDocId:
+        formValidityMode === 'text' ? formCompletionApproverCzId.trim() || undefined : undefined,
+      completionApproverUsername:
+        formValidityMode === 'text'
+          ? citizens.find((c) => c.docId === formCompletionApproverCzId.trim())?.username ||
+            editingDoc?.completionApproverUsername
+          : undefined,
+      conditionCompleted: editingDoc?.conditionCompleted,
+      conditionCompletedAt: editingDoc?.conditionCompletedAt,
+      conditionCompletionNote: editingDoc?.conditionCompletionNote,
+      stopDelayMinutes:
+        formValidityMode === 'none' || (formValidityMode === 'text' && formTextCanBeStopped)
+          ? Math.max(0, Math.min(MAX_STOP_DELAY_MINUTES, Math.round(formStopDelayMinutes)))
+          : undefined,
+      stopRequestedAt: editingDoc?.stopRequestedAt,
+      stopEffectiveAt: editingDoc?.stopEffectiveAt,
+      stopRequestedByMark: editingDoc?.stopRequestedByMark,
+      stopReason: editingDoc?.stopReason,
       status: editingDoc?.status === 'Revoked' ? 'Revoked' : 'Invalid_Incomplete',
       creatorType,
       creatorId,
       creatorName,
-      creatorLegalDocId: formCreatorLegalDocId.trim() || undefined,
-      creatorDocAprId: formCreatorDocAprId.trim() || undefined,
+      creatorLegalDocId: finalCreatorLegalDocId,
+      creatorDocAprId: finalCreatorDocAprId,
       enteredByGovWorker:
         formSignMode === 'physical'
           ? Boolean(editingDoc?.enteredByGovWorker || isGovOperator)
           : undefined,
+      enteredInSystemAt: finalEnteredInSystemAt,
       govBuildingId: formSignMode === 'physical' ? chosenBuilding?.id || editingDoc?.govBuildingId : undefined,
       govBuildingDocId:
         formSignMode === 'physical'
@@ -616,13 +854,17 @@ export function LegalDocsView({
         formSignMode === 'physical' ? formExactLetters.trim() || undefined : undefined,
       requiredSigners: formSigners,
       linkedDocs: formLinkedDocs,
+      wildcardRules: formWildcardRules.length > 0 ? formWildcardRules : undefined,
       madeByMark,
       approvedByMark: editingDoc?.approvedByMark,
       notes: formNotes.trim() || undefined,
     };
 
     const report = evaluateLegalDocValidity(draftRecord);
-    draftRecord.status = report.computedStatus;
+    draftRecord.status =
+      getLegalDocStopStatus(draftRecord).state === 'stopping'
+        ? 'Stopping'
+        : report.computedStatus;
 
     setBusy(true);
     try {
@@ -786,13 +1028,179 @@ export function LegalDocsView({
     }
   };
 
-  const handleRevokeDoc = async (doc: LegalDocRecord) => {
+  const handleVerifyAllLinkedDocs = async (doc: LegalDocRecord) => {
+    const verifiableIds = new Set(
+      (doc.linkedDocs || [])
+        .filter((ld) =>
+          canVerifyLinkedDocHere({
+            linkedDoc: ld,
+            portalMode,
+            activeCitizen: scopedCitizen,
+            scopedMerchant,
+            merchants,
+            isGovOperator,
+          })
+        )
+        .map((ld) => ld.id)
+    );
+    if (verifiableIds.size === 0) {
+      notify('No pending linked docs left for you to verify on this document.', 'info');
+      return;
+    }
+    const mark =
+      portalMode === 'gov_office'
+        ? operatorSession?.officialMark || 'GOV-OFFICE'
+        : portalMode === 'business' && scopedMerchant
+        ? `BIZ:${scopedMerchant.docId}`
+        : scopedCitizen
+        ? `CZ:${scopedCitizen.docId}`
+        : 'OWNER';
+    const nowIso = new Date().toISOString();
+    const updatedLinked: LegalDocLinkedDoc[] = (doc.linkedDocs || []).map((ld) =>
+      verifiableIds.has(ld.id)
+        ? {
+            ...ld,
+            verified: true,
+            verifiedStatus: 'Verified',
+            verifiedByMark: mark,
+            verifiedAt: nowIso,
+          }
+        : ld
+    );
+    const nextDoc: LegalDocRecord = {
+      ...doc,
+      linkedDocs: updatedLinked,
+      ...(portalMode === 'gov_office' ? { approvedByMark: mark } : {}),
+    };
+    const report = evaluateLegalDocValidity(nextDoc);
+    nextDoc.status = report.computedStatus;
+
     setBusy(true);
     try {
-      const nextDoc: LegalDocRecord = {
-        ...doc,
-        status: 'Revoked',
-      };
+      await upsertDoc('legalDocs', doc.id, sanitizeLegalDocForFirestore(nextDoc), false);
+      notify(
+        report.isFullyValid
+          ? `Verified all ${verifiableIds.size} linked doc${verifiableIds.size === 1 ? '' : 's'}! Legal Doc is now FULLY VALID.`
+          : `Verified all ${verifiableIds.size} of your linked doc${verifiableIds.size === 1 ? '' : 's'} (${report.verifiedDocsCount}/${report.totalLinkedDocs} verified).`,
+        'success'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Bulk verification failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUndoESign = async (doc: LegalDocRecord, signer: LegalDocSigner) => {
+    if (portalMode !== 'cz_app' || !scopedCitizen || signer.citizenDocId !== scopedCitizen.docId) {
+      notify('Only the signing citizen inside the CZ App can undo their E-Sign.', 'error');
+      return;
+    }
+    const win = getESignUndoWindow(signer);
+    if (!win.canUndo) {
+      notify('E-Sign can only be undone within 1 hour of signing.', 'info');
+      return;
+    }
+    const updatedSigners: LegalDocSigner[] = (doc.requiredSigners || []).map((s) =>
+      s.citizenDocId === signer.citizenDocId
+        ? {
+            citizenDocId: s.citizenDocId,
+            username: s.username,
+            ...(s.roleLabel ? { roleLabel: s.roleLabel } : {}),
+            signed: false,
+          }
+        : s
+    );
+    const nextDoc: LegalDocRecord = { ...doc, requiredSigners: updatedSigners };
+    const report = evaluateLegalDocValidity(nextDoc);
+    nextDoc.status = report.computedStatus;
+
+    setBusy(true);
+    try {
+      await upsertDoc('legalDocs', doc.id, sanitizeLegalDocForFirestore(nextDoc), false);
+      notify('Your E-Signature has been undone (document returned to Pending E-Sign).', 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not undo E-Sign.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUndoPhysicalApproval = async (
+    doc: LegalDocRecord,
+    linkedDoc: LegalDocLinkedDoc
+  ) => {
+    const allowed = canUndoPhysicalApprovalHere({
+      doc,
+      linkedDoc,
+      portalMode,
+      activeCitizen: scopedCitizen,
+      scopedMerchant,
+      merchants,
+      isGovOperator,
+    });
+    if (!allowed) {
+      notify('Physical sign approval can only be undone by the owner within 2 hours of approving.', 'info');
+      return;
+    }
+    const updatedLinked: LegalDocLinkedDoc[] = (doc.linkedDocs || []).map((ld) =>
+      ld.id === linkedDoc.id
+        ? {
+            ...ld,
+            verified: false,
+            verifiedStatus: 'Pending',
+            verifiedByMark: undefined,
+            verifiedAt: undefined,
+            verifyNote: undefined,
+          }
+        : ld
+    );
+    const nextDoc: LegalDocRecord = { ...doc, linkedDocs: updatedLinked };
+    const report = evaluateLegalDocValidity(nextDoc);
+    nextDoc.status = report.computedStatus;
+
+    setBusy(true);
+    try {
+      await upsertDoc('legalDocs', doc.id, sanitizeLegalDocForFirestore(nextDoc), false);
+      notify(`Approval undone for ${linkedDoc.docId} (verification reset to Pending; access is not revoked).`, 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not undo approval.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRequestStop = async (doc: LegalDocRecord) => {
+    const now = Date.now();
+    const stopCheck = getLegalDocStopStatus(doc, now);
+    if (!stopCheck.canStopManually) {
+      notify(stopCheck.cannotStopReason || 'This document cannot be stopped manually.', 'info');
+      return;
+    }
+    const delayMins = stopCheck.delayMinutes;
+    const requestedAt = new Date(now).toISOString();
+    const effectiveAt = new Date(now + delayMins * 60000).toISOString();
+    const mark =
+      portalMode === 'gov_office'
+        ? operatorSession?.officialMark || 'GOV-OFFICE'
+        : portalMode === 'business' && scopedMerchant
+        ? `BIZ:${scopedMerchant.docId}`
+        : scopedCitizen
+        ? `CZ:${scopedCitizen.docId}`
+        : 'OWNER';
+
+    const nextDoc: LegalDocRecord = {
+      ...doc,
+      stopDelayMinutes: delayMins,
+      stopRequestedAt: requestedAt,
+      stopEffectiveAt: effectiveAt,
+      stopRequestedByMark: mark,
+      ...(stopReasonInput.trim() ? { stopReason: stopReasonInput.trim().slice(0, 300) } : {}),
+      status: delayMins === 0 ? 'Revoked' : 'Stopping',
+    };
+
+    setBusy(true);
+    try {
       await upsertDoc(
         'legalDocs',
         doc.id,
@@ -800,9 +1208,179 @@ export function LegalDocsView({
         false
       );
       setConfirmRevokeKey(null);
-      notify(`Legal Doc ${doc.docId || doc.title} has been revoked.`, 'info');
+      setStopReasonInput('');
+      setNowMs(Date.now());
+      notify(
+        delayMins === 0
+          ? `Legal Doc ${doc.docId || doc.title} has been stopped and is now INVALID.`
+          : `Stop timer started (${formatStopDelayLabel(delayMins)}). Doc becomes INVALID at ${formatDateTime(effectiveAt)}.`,
+        'info'
+      );
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Could not revoke Legal Doc.', 'error');
+      notify(err instanceof Error ? err.message : 'Could not start stop timer.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMarkConditionCompleted = async (doc: LegalDocRecord) => {
+    if (
+      portalMode !== 'cz_app' ||
+      !scopedCitizen ||
+      doc.completionApproverCitizenDocId !== scopedCitizen.docId
+    ) {
+      notify('Only the selected Citizen (CZ) inside the CZ App can mark this condition completed.', 'error');
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const nextDoc: LegalDocRecord = {
+      ...doc,
+      conditionCompleted: true,
+      conditionCompletedAt: nowIso,
+      ...(completeNoteInput.trim()
+        ? { conditionCompletionNote: completeNoteInput.trim().slice(0, 300) }
+        : {}),
+      status: 'Revoked',
+    };
+
+    setBusy(true);
+    try {
+      await upsertDoc('legalDocs', doc.id, sanitizeLegalDocForFirestore(nextDoc), false);
+      setConfirmCompleteKey(null);
+      setCompleteNoteInput('');
+      setNowMs(Date.now());
+      notify(`Condition marked completed by ${scopedCitizen.username}. Access stopped (INVALID).`, 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not mark condition completed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCancelStop = async (doc: LegalDocRecord) => {
+    const info = getLegalDocStopStatus(doc, Date.now());
+    if (info.state !== 'stopping') {
+      notify('This document can no longer be resumed — its stop timer has already finished.', 'info');
+      return;
+    }
+    const clearedDoc: LegalDocRecord = {
+      ...doc,
+      stopRequestedAt: undefined,
+      stopEffectiveAt: undefined,
+      stopRequestedByMark: undefined,
+      stopReason: undefined,
+      status: 'Invalid_Incomplete',
+    };
+    const report = evaluateLegalDocValidity(clearedDoc, Date.now());
+    clearedDoc.status = report.computedStatus;
+
+    setBusy(true);
+    try {
+      await upsertDoc(
+        'legalDocs',
+        doc.id,
+        sanitizeLegalDocForFirestore(clearedDoc),
+        false
+      );
+      setNowMs(Date.now());
+      notify(`Stop timer canceled for ${doc.docId || doc.title}. Document remains active.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not cancel stop timer.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFinalizeStoppedDoc = async (doc: LegalDocRecord) => {
+    const nextDoc: LegalDocRecord = { ...doc, status: 'Revoked' };
+    setBusy(true);
+    try {
+      await upsertDoc('legalDocs', doc.id, sanitizeLegalDocForFirestore(nextDoc), false);
+      setNowMs(Date.now());
+      notify(`Legal Doc ${doc.docId || doc.title} finalized as INVALID · Stopped.`, 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not finalize stopped status.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCzPreCheckSign = async (doc: LegalDocRecord, signer: LegalDocSigner) => {
+    if (portalMode !== 'cz_app' || !scopedCitizen || signer.citizenDocId !== scopedCitizen.docId) {
+      notify('Only the matching citizen inside the CZ App can run the sign pre-checker.', 'error');
+      return;
+    }
+    const key = `${doc.id}:${signer.citizenDocId}`;
+    const entered = (preCheckInputs[key] || '').trim();
+    if (!entered) {
+      notify('Enter the words you wrote in the physical book to check.', 'info');
+      return;
+    }
+    const result = compareCzSignPreCheck(entered, signer.exactSignWords || '');
+    const nowIso = new Date().toISOString();
+    const updatedSigners: LegalDocSigner[] = (doc.requiredSigners || []).map((s) =>
+      s.citizenDocId === signer.citizenDocId
+        ? {
+            ...s,
+            czSignCheckStatus: result,
+            czSignCheckedAt: nowIso,
+            czSignCheckedText: entered.slice(0, 2000),
+          }
+        : s
+    );
+    const nextDoc: LegalDocRecord = { ...doc, requiredSigners: updatedSigners };
+    const report = evaluateLegalDocValidity(nextDoc);
+    nextDoc.status = report.computedStatus;
+
+    setBusy(true);
+    try {
+      await upsertDoc('legalDocs', doc.id, sanitizeLegalDocForFirestore(nextDoc), false);
+      notify(
+        result === 'Matched'
+          ? 'Sign check matched the words recorded from the physical book.'
+          : 'Mismatch flagged — book marked Not Validated / Verification Pending for review.',
+        result === 'Matched' ? 'success' : 'info'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to save sign check.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDisputePhysicalSign = async (doc: LegalDocRecord, signer: LegalDocSigner) => {
+    if (portalMode !== 'cz_app' || !scopedCitizen || signer.citizenDocId !== scopedCitizen.docId) {
+      notify('Only the listed citizen inside the CZ App can dispute their physical sign.', 'error');
+      return;
+    }
+    const win = getPhysicalDisputeWindow(doc);
+    if (!win.isOpen) {
+      notify('The 3-day dispute window for this physical document has closed.', 'info');
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const updatedSigners: LegalDocSigner[] = (doc.requiredSigners || []).map((s) =>
+      s.citizenDocId === signer.citizenDocId
+        ? {
+            ...s,
+            disputedBySigner: true,
+            disputedAt: nowIso,
+            ...(disputeReason.trim() ? { disputeReason: disputeReason.trim().slice(0, 400) } : {}),
+          }
+        : s
+    );
+    const nextDoc: LegalDocRecord = { ...doc, requiredSigners: updatedSigners };
+    const report = evaluateLegalDocValidity(nextDoc);
+    nextDoc.status = report.computedStatus;
+
+    setBusy(true);
+    try {
+      await upsertDoc('legalDocs', doc.id, sanitizeLegalDocForFirestore(nextDoc), false);
+      setDisputeTargetKey(null);
+      setDisputeReason('');
+      notify('Dispute recorded ("Not My Sign"). This document is no longer Valid.', 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not submit dispute.', 'error');
     } finally {
       setBusy(false);
     }
@@ -910,6 +1488,18 @@ export function LegalDocsView({
         >
           {editingDoc ? 'Edit Physical Doc' : 'Create Doc'}
         </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('verify')}
+          className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer flex items-center gap-1.5 ${
+            subTab === 'verify'
+              ? 'bg-emerald-700 text-white border-emerald-700'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <ShieldCheck className="w-3.5 h-3.5" />
+          <span>Verify by Full ID</span>
+        </button>
       </div>
 
       {/* Rules banner */}
@@ -982,7 +1572,10 @@ export function LegalDocsView({
               {portalMode === 'gov_office' ? (
                 <button
                   type="button"
-                  onClick={() => setFormSignMode('physical')}
+                  onClick={() => {
+                    setFormSignMode('physical');
+                    ensureAutoPhysicalIds();
+                  }}
                   className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
                     formSignMode === 'physical'
                       ? 'bg-amber-50 border-amber-400 text-amber-950'
@@ -1046,19 +1639,220 @@ export function LegalDocsView({
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-slate-700">
-              Agreement Info / Terms *
-            </label>
-            <textarea
-              required
-              rows={3}
-              maxLength={2000}
-              value={formInfo}
-              onChange={(e) => setFormInfo(e.target.value)}
-              placeholder='e.g., "I agree to give access to Plot PL-012 till 2027-06-30 under the agreed terms."'
-              className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Main Terms / Summary *
+                </label>
+                <span className="text-[10px] text-slate-500">
+                  {formInfo.length}/2000 · Summary or full text if short
+                </span>
+              </div>
+              <textarea
+                required
+                rows={3}
+                maxLength={2000}
+                value={formInfo}
+                onChange={(e) => setFormInfo(e.target.value)}
+                placeholder='Summarised terms (or full text if short), e.g., "I agree to give access to Plot PL-012 till 2027-06-30."'
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Full Terms <span className="font-normal text-slate-500">(Optional)</span>
+                </label>
+                <span className="text-[10px] text-slate-500">
+                  {formFullTerms.length}/10000 · Leave empty if short text above is already complete
+                </span>
+              </div>
+              <textarea
+                rows={4}
+                maxLength={10000}
+                value={formFullTerms}
+                onChange={(e) => setFormFullTerms(e.target.value)}
+                placeholder="Paste or write the complete detailed terms and conditions if longer than the main summary above..."
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            {/* Required Validity Date / Condition / None */}
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                  <span>Validity Date / Condition *</span>
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { mode: 'date', label: 'Exact Date' },
+                      { mode: 'text', label: 'Text Condition' },
+                      { mode: 'none', label: 'None (No Expiry)' },
+                    ] as { mode: LegalDocValidityMode; label: string }[]
+                  ).map((opt) => (
+                    <button
+                      key={opt.mode}
+                      type="button"
+                      onClick={() => {
+                        setFormValidityMode(opt.mode);
+                        if (opt.mode === 'none') setFormValidityValue('');
+                      }}
+                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer ${
+                        formValidityMode === opt.mode
+                          ? 'bg-indigo-700 text-white border-indigo-700'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {formValidityMode === 'date' && (
+                <input
+                  type="date"
+                  required
+                  value={formValidityValue}
+                  onChange={(e) => setFormValidityValue(e.target.value)}
+                  className="w-full sm:w-auto min-w-[200px] min-h-[38px] px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl"
+                />
+              )}
+              {formValidityMode === 'text' && (
+                <div className="space-y-3">
+                  <input
+                    type="text"
+                    required
+                    maxLength={200}
+                    value={formValidityValue}
+                    onChange={(e) => setFormValidityValue(e.target.value)}
+                    placeholder='e.g., "till shop construction is completed"'
+                    className="w-full min-h-[38px] px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl"
+                  />
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-bold text-slate-800">
+                      Selected CZ Who Must Mark Condition Completed (Required) *
+                    </label>
+                    <select
+                      required
+                      value={formCompletionApproverCzId}
+                      onChange={(e) => setFormCompletionApproverCzId(e.target.value)}
+                      className="w-full min-h-[38px] px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl"
+                    >
+                      <option value="">Select Citizen (CZ) who confirms completion...</option>
+                      {citizens.map((c) => (
+                        <option key={c.id} value={c.docId}>
+                          {c.username} · {c.docId}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[10px] text-slate-500">
+                      Only this CZ inside their <strong>CZ App</strong> can mark the condition completed to stop access.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-bold text-slate-700">Manual Stop Setting:</span>
+                    <button
+                      type="button"
+                      onClick={() => setFormTextCanBeStopped(true)}
+                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer ${
+                        formTextCanBeStopped
+                          ? 'bg-orange-700 text-white border-orange-700'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      Stoppable with Timer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormTextCanBeStopped(false)}
+                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer ${
+                        !formTextCanBeStopped
+                          ? 'bg-slate-800 text-white border-slate-800'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      Non-Stoppable (Completion Only)
+                    </button>
+                  </div>
+                </div>
+              )}
+              {formValidityMode === 'none' && (
+                <p className="text-[11px] text-slate-500">
+                  Marked as <strong>No expiry (None)</strong>. This doc can be stopped using the wait timer below.
+                </p>
+              )}
+            </div>
+
+            {/* Stop Wait Time — only for 'none' or stoppable 'text' docs */}
+            {formValidityMode === 'date' ? (
+              <div className="p-3.5 rounded-xl bg-slate-100 border border-slate-300 text-xs text-slate-700 flex items-start gap-2">
+                <Lock className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
+                <p className="break-words">
+                  <strong>Exact-Date Docs Cannot Be Stopped Early:</strong> This document remains active until its chosen end date and has no manual Stop button.
+                </p>
+              </div>
+            ) : formValidityMode === 'text' && !formTextCanBeStopped ? (
+              <div className="p-3.5 rounded-xl bg-slate-100 border border-slate-300 text-xs text-slate-700 flex items-start gap-2">
+                <Lock className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
+                <p className="break-words">
+                  <strong>Non-Stoppable Text Condition:</strong> Access can only be stopped when the selected CZ marks this condition completed inside their CZ App.
+                </p>
+              </div>
+            ) : (
+              <div className="p-3.5 rounded-xl bg-orange-50/50 border border-orange-200 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-orange-950 flex items-center gap-1.5">
+                    <StopCircle className="w-3.5 h-3.5 text-orange-700 shrink-0" />
+                    <span>Stop Wait Time (Required before becoming INVALID) *</span>
+                  </label>
+                  <span className="text-[11px] font-semibold text-orange-900">
+                    Current: {formatStopDelayLabel(formStopDelayMinutes)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {STOP_DELAY_PRESETS.map((preset) => (
+                    <button
+                      key={preset.minutes}
+                      type="button"
+                      onClick={() => setFormStopDelayMinutes(preset.minutes)}
+                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer ${
+                        formStopDelayMinutes === preset.minutes
+                          ? 'bg-orange-700 text-white border-orange-700'
+                          : 'bg-white text-slate-700 border-orange-200 hover:bg-orange-50'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <label className="text-[11px] font-medium text-slate-700" htmlFor="stop-delay-custom-min">
+                    Custom (minutes):
+                  </label>
+                  <input
+                    id="stop-delay-custom-min"
+                    type="number"
+                    min={0}
+                    max={MAX_STOP_DELAY_MINUTES}
+                    value={formStopDelayMinutes}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      setFormStopDelayMinutes(
+                        Number.isFinite(n) ? Math.max(0, Math.min(MAX_STOP_DELAY_MINUTES, Math.round(n))) : 0
+                      );
+                    }}
+                    className="w-28 min-h-[34px] px-2.5 py-1 text-xs font-mono bg-white border border-orange-300 rounded-lg"
+                  />
+                  <span className="text-[11px] text-slate-600">
+                    To make this doc invalid later, click <strong>Stop</strong> and wait this duration.
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Physical Book Requirements (Gov Office Only) */}
@@ -1077,22 +1871,37 @@ export function LegalDocsView({
                 </div>
               </div>
 
+              {/* Auto-Generated Locked Digital IDs Notice */}
+              <div className="bg-white border border-amber-300 rounded-xl p-3 flex items-start gap-2 text-[11px] text-amber-950">
+                <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <p className="break-words">
+                  <strong>Write these auto-generated IDs into the Physical Book:</strong> Doc ID, Creator ID, Creator Legal Doc ID, and Doc APR ID are auto-generated and{' '}
+                  <strong>permanently locked (non-changeable)</strong> once entered in the system.
+                </p>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                <div className="space-y-1">
-                  <label className="block text-[11px] font-semibold text-slate-700">
-                    1. Completed Doc ID (optional while drafting)
+                <div className="space-y-1 min-w-0">
+                  <label className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-700">
+                    <span className="truncate">1. Doc ID (Auto · Locked)</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(formDocId, 'Doc ID')}
+                      className="text-indigo-700 hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Copy</span>
+                    </button>
                   </label>
                   <input
                     type="text"
-                    maxLength={40}
+                    readOnly
                     value={formDocId}
-                    onChange={(e) => setFormDocId(e.target.value)}
-                    placeholder="e.g., LG-PHY-0042"
-                    className="w-full min-h-[38px] px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-xl"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-xs font-mono bg-slate-100 text-slate-800 border border-slate-300 rounded-xl cursor-not-allowed"
                   />
                 </div>
 
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-[11px] font-semibold text-slate-700">
                     2. Gov Office Building (GO)
                   </label>
@@ -1110,7 +1919,7 @@ export function LegalDocsView({
                   </select>
                 </div>
 
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-[11px] font-semibold text-slate-700">
                     Physical Book &amp; Page Ref
                   </label>
@@ -1124,59 +1933,83 @@ export function LegalDocsView({
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="block text-[11px] font-semibold text-slate-700">
-                    5a. Creator ID
+                <div className="space-y-1 min-w-0">
+                  <label className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-700">
+                    <span className="truncate">5a. Creator ID (Locked)</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(formCreatorId, 'Creator ID')}
+                      className="text-indigo-700 hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Copy</span>
+                    </button>
                   </label>
                   <input
                     type="text"
-                    maxLength={60}
+                    readOnly
                     value={formCreatorId}
-                    onChange={(e) => setFormCreatorId(e.target.value)}
-                    placeholder="e.g., CZ-001 or GO-MC01"
-                    className="w-full min-h-[38px] px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-xl"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-xs font-mono bg-slate-100 text-slate-800 border border-slate-300 rounded-xl cursor-not-allowed"
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="block text-[11px] font-semibold text-slate-700">
-                    5b. Creator Legal Doc ID
+                <div className="space-y-1 min-w-0">
+                  <label className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-700">
+                    <span className="truncate">5b. Creator Legal Doc ID (Auto · Locked)</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(formCreatorLegalDocId, 'Creator Legal Doc ID')}
+                      className="text-indigo-700 hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Copy</span>
+                    </button>
                   </label>
                   <input
                     type="text"
-                    maxLength={60}
+                    readOnly
                     value={formCreatorLegalDocId}
-                    onChange={(e) => setFormCreatorLegalDocId(e.target.value)}
-                    placeholder="e.g., LG-CREATOR-01"
-                    className="w-full min-h-[38px] px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-xl"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-xs font-mono bg-slate-100 text-slate-800 border border-slate-300 rounded-xl cursor-not-allowed"
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="block text-[11px] font-semibold text-slate-700">
-                    5c. Creator Doc APR ID
+                <div className="space-y-1 min-w-0">
+                  <label className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-700">
+                    <span className="truncate">5c. Creator Doc APR ID (Auto · Locked)</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(formCreatorDocAprId, 'Creator Doc APR ID')}
+                      className="text-indigo-700 hover:underline inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Copy</span>
+                    </button>
                   </label>
                   <input
                     type="text"
-                    maxLength={60}
+                    readOnly
                     value={formCreatorDocAprId}
-                    onChange={(e) => setFormCreatorDocAprId(e.target.value)}
-                    placeholder="e.g., APR-2026-009"
-                    className="w-full min-h-[38px] px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-xl"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-xs font-mono bg-slate-100 text-slate-800 border border-slate-300 rounded-xl cursor-not-allowed"
                   />
                 </div>
               </div>
 
+              {formEnteredInSystemAt && (
+                <p className="text-[11px] text-slate-600 font-mono break-all">
+                  System Entry Stamp (Immutable · starts 3-day dispute window): {formatDateTime(formEnteredInSystemAt)} ({formEnteredInSystemAt})
+                </p>
+              )}
+
               <div className="space-y-1">
                 <label className="block text-[11px] font-semibold text-slate-700">
-                  3. Exact Letters from the Signing Page (Verbatim)
+                  Whole-Page Header / Extra Text from Physical Book <span className="font-normal text-slate-500">(Optional — enter each person&apos;s exact sign words in Required Signers below)</span>
                 </label>
                 <textarea
-                  rows={4}
+                  rows={3}
                   maxLength={4000}
                   value={formExactLetters}
                   onChange={(e) => setFormExactLetters(e.target.value)}
-                  placeholder="Type the exact letters written on the physical signing book page word-for-word..."
+                  placeholder="Optional: any shared heading or body text written on the physical book page..."
                   className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500"
                 />
               </div>
@@ -1239,34 +2072,95 @@ export function LegalDocsView({
               </div>
             </div>
 
+            {formSignMode === 'physical' && (
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-amber-900">
+                  3. Exact words in this person&apos;s sign (from physical book)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={2000}
+                  value={pickSignerExactWords}
+                  onChange={(e) => setPickSignerExactWords(e.target.value)}
+                  placeholder="Exact word-for-word text written inside this person's sign section in the physical book (can also be filled in below after adding)..."
+                  className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-amber-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+              </div>
+            )}
+
             {formSigners.length > 0 && (
-              <div className="flex flex-wrap gap-2">
+              <div className="space-y-2">
                 {formSigners.map((s) => (
                   <div
                     key={s.citizenDocId}
-                    className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
+                    className="p-3 rounded-xl bg-white border border-slate-200 text-xs space-y-2"
                   >
-                    <UserCheck className="w-3.5 h-3.5 text-indigo-700" />
-                    <span className="font-semibold text-slate-900">{s.username}</span>
-                    <span className="font-mono text-[11px] text-slate-500">{s.citizenDocId}</span>
-                    {s.roleLabel && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
-                        {s.roleLabel}
-                      </span>
-                    )}
-                    {!s.signed && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setFormSigners((prev) =>
-                            prev.filter((item) => item.citizenDocId !== s.citizenDocId)
-                          )
-                        }
-                        className="text-slate-400 hover:text-red-600 cursor-pointer"
-                        aria-label={`Remove signer ${s.username}`}
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <UserCheck className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                        <span className="font-semibold text-slate-900 break-words">{s.username}</span>
+                        <span className="font-mono text-[11px] text-slate-500 break-all">{s.citizenDocId}</span>
+                        {s.roleLabel && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                            {s.roleLabel}
+                          </span>
+                        )}
+                        {formSignMode === 'physical' && (
+                          <span
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                              s.exactSignWords?.trim()
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-red-50 text-red-700 border-red-200'
+                            }`}
+                          >
+                            {s.exactSignWords?.trim() ? 'Book words recorded' : 'Missing book sign words'}
+                          </span>
+                        )}
+                      </div>
+                      {!s.signed || formSignMode === 'physical' ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormSigners((prev) =>
+                              prev.filter((item) => item.citizenDocId !== s.citizenDocId)
+                            )
+                          }
+                          className="text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                          aria-label={`Remove signer ${s.username}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      ) : null}
+                    </div>
+
+                    {formSignMode === 'physical' && (
+                      <div className="space-y-1">
+                        <label className="block text-[10px] font-semibold uppercase tracking-wide text-amber-800">
+                          Exact words written in physical book for {s.username}&apos;s sign
+                        </label>
+                        <textarea
+                          rows={2}
+                          maxLength={2000}
+                          value={s.exactSignWords || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setFormSigners((prev) =>
+                              prev.map((item) =>
+                                item.citizenDocId === s.citizenDocId
+                                  ? {
+                                      ...item,
+                                      exactSignWords: val,
+                                      signed: val.trim().length > 0,
+                                      signedVia: 'physical_book',
+                                    }
+                                  : item
+                              )
+                            );
+                          }}
+                          placeholder={`Enter the exact words from ${s.username}'s sign section in the physical book...`}
+                          className="w-full px-3 py-1.5 text-xs font-mono bg-amber-50/40 border border-amber-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                        />
+                      </div>
                     )}
                   </div>
                 ))}
@@ -1274,42 +2168,114 @@ export function LegalDocsView({
             )}
           </div>
 
-          {/* Linked Docs Builder */}
+          {/* Linked Docs Builder (Single Entry: Symbol + ID Type + CZ ID + Doc ID) */}
           <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
             <div>
               <h4 className="text-xs font-bold text-slate-900">
                 Linked Documents ({formLinkedDocs.length})
               </h4>
-              <p className="text-[11px] text-slate-500">
-                Link every related doc (signer CZ IDs, plots, businesses, transactions, bills, etc.).
-                Every linked doc owner must verify it before the Legal Doc becomes Fully Valid.
+              <p className="text-[11px] text-slate-500 break-words">
+                Pick Symbol → ID Type → CZ ID (auto-fills from Doc ID) → Doc ID (optional for <code className="font-mono bg-white px-1 rounded">*#</code> &amp; <code className="font-mono bg-white px-1 rounded">*-#</code>). Saved as <strong>one single entry</strong> in Linked IDs.
               </p>
             </div>
 
+            {/* Step 1: Symbol selector */}
+            <div className="space-y-1.5">
+              <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                1. Link Symbol
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {(['-', '*', '*#', '*-#', '*&_'] as LegalDocLinkSymbol[]).map((sym) => {
+                  const meta = LINK_SYMBOL_META[sym];
+                  const active = pickLinkSymbol === sym;
+                  return (
+                    <button
+                      key={sym}
+                      type="button"
+                      onClick={() => setPickLinkSymbol(sym)}
+                      className={`min-h-[34px] px-2.5 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-indigo-700 text-white border-indigo-700'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      {meta.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-indigo-900 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1.5 break-words">
+                <strong className="font-mono">{pickLinkSymbol}</strong>: {LINK_SYMBOL_META[pickLinkSymbol].hint}
+              </p>
+            </div>
+
+            {/* Steps 2-4: ID Type, CZ ID (auto-fill), Doc ID (filtered) */}
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-              <div className="sm:col-span-3">
+              <div className="sm:col-span-3 space-y-1 min-w-0">
+                <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                  2. ID Type
+                </label>
                 <select
                   value={pickLinkType}
                   onChange={(e) => {
                     setPickLinkType(e.target.value as LegalDocLinkedType);
                     setPickLinkId('');
                   }}
-                  className="w-full min-h-[38px] px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl"
+                  className="w-full min-h-[38px] px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-xl"
                 >
-                  {LINKED_TYPE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
+                  {LINK_ID_TYPE_CODES.map((opt) => (
+                    <option key={opt.code} value={opt.docType}>
                       {opt.label}
                     </option>
                   ))}
                 </select>
               </div>
-              <div className="sm:col-span-4">
+
+              <div className="sm:col-span-4 space-y-1 min-w-0">
+                <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                  3. CZ ID <span className="font-normal normal-case text-slate-400">(auto-fills from Doc ID)</span>
+                </label>
+                <select
+                  value={pickLinkCzId}
+                  onChange={(e) => {
+                    setPickLinkCzId(e.target.value);
+                    setPickLinkId('');
+                  }}
+                  className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-xl"
+                >
+                  <option value="">Any Citizen (All CZ)</option>
+                  {citizens.map((c) => (
+                    <option key={c.id} value={c.docId}>
+                      {c.docId} · {c.username}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-5 space-y-1 min-w-0">
+                <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                  4. Doc ID{' '}
+                  {!LINK_SYMBOL_META[pickLinkSymbol].requiresDocId && (
+                    <span className="font-normal normal-case text-indigo-700">(optional for {pickLinkSymbol})</span>
+                  )}
+                </label>
                 <input
                   list="legal-doc-link-suggestions"
                   type="text"
                   value={pickLinkId}
-                  onChange={(e) => setPickLinkId(e.target.value)}
-                  placeholder="Enter or pick Doc ID..."
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setPickLinkId(nextId);
+                    const foundCz = findOwningCitizenDocIdForDoc(pickLinkType, nextId, registryData);
+                    if (foundCz) {
+                      setPickLinkCzId(foundCz);
+                    }
+                  }}
+                  placeholder={
+                    LINK_SYMBOL_META[pickLinkSymbol].requiresDocId
+                      ? `Pick/type ${LINK_ID_TYPE_CODES.find((t) => t.docType === pickLinkType)?.code || 'ID'} (${linkedDocSuggestions.length} matches)...`
+                      : `Not needed for ${pickLinkSymbol} (leave blank)`
+                  }
                   className="w-full min-h-[38px] px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-xl"
                 />
                 <datalist id="legal-doc-link-suggestions">
@@ -1320,22 +2286,25 @@ export function LegalDocsView({
                   ))}
                 </datalist>
               </div>
-              <div className="sm:col-span-3">
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <div className="sm:col-span-9">
                 <input
                   type="text"
                   value={pickLinkLabel}
                   onChange={(e) => setPickLinkLabel(e.target.value)}
-                  placeholder="Custom label (optional)"
+                  placeholder="Optional custom label for this linked entry..."
                   className="w-full min-h-[38px] px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl"
                 />
               </div>
-              <div className="sm:col-span-2">
+              <div className="sm:col-span-3">
                 <button
                   type="button"
                   onClick={handleAddLinkedDoc}
-                  className="w-full min-h-[38px] px-3 py-1.5 text-xs font-semibold bg-indigo-700 text-white hover:bg-indigo-800 rounded-xl cursor-pointer"
+                  className="w-full min-h-[38px] px-3 py-1.5 text-xs font-semibold bg-indigo-700 text-white hover:bg-indigo-800 rounded-xl cursor-pointer whitespace-nowrap"
                 >
-                  + Link
+                  + Add Link Entry
                 </button>
               </div>
             </div>
@@ -1370,35 +2339,42 @@ export function LegalDocsView({
 
             {formLinkedDocs.length > 0 && (
               <div className="space-y-1.5">
-                {formLinkedDocs.map((ld) => (
-                  <div
-                    key={ld.id}
-                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs"
-                  >
-                    <div className="min-w-0 flex items-center gap-2">
-                      <Link2 className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                      <div className="min-w-0">
-                        <p className="font-semibold text-slate-900 truncate">
-                          <span className="font-mono text-[11px] px-1.5 py-0.5 mr-1.5 rounded bg-slate-100 text-slate-700">
-                            {ld.docType}
-                          </span>
-                          {ld.label}
-                        </p>
-                        <p className="text-[11px] text-slate-500 truncate">
-                          ID: <span className="font-mono">{ld.docId}</span> · Owner ({ld.ownerType}): {ld.ownerLabel}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveLinkedDoc(ld.id)}
-                      className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
-                      aria-label={`Remove linked doc ${ld.docId}`}
+                {formLinkedDocs.map((ld) => {
+                  const sym: LegalDocLinkSymbol = ld.linkSymbol || (ld.noAccessOnlyConnected ? '*' : '-');
+                  const symMeta = LINK_SYMBOL_META[sym];
+                  return (
+                    <div
+                      key={ld.id}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
+                      <div className="min-w-0 flex items-center gap-2">
+                        <Link2 className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 flex flex-wrap items-center gap-1.5 break-words">
+                            <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border ${symMeta.badgeClass}`}>
+                              {symMeta.shortLabel}
+                            </span>
+                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                              {ld.targetIdCode || ld.docType}
+                            </span>
+                            <span>{ld.label}</span>
+                          </p>
+                          <p className="text-[11px] text-slate-500 break-all">
+                            Entry ID: <span className="font-mono">{ld.docId}</span> · Owner ({ld.ownerType}): {ld.ownerLabel}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveLinkedDoc(ld.id)}
+                        className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                        aria-label={`Remove linked doc ${ld.docId}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1445,8 +2421,159 @@ export function LegalDocsView({
         </form>
       )}
 
+      {/* Verify by Exact Full ID Sub-Tab (Strict Exact Match ONLY) */}
+      {subTab === 'verify' && (() => {
+        const matchedDoc = verifySubmittedId
+          ? findLegalDocByExactId(legalDocs, verifySubmittedId)
+          : null;
+        const matchedReport = matchedDoc ? evaluateLegalDocValidity(matchedDoc, nowMs) : null;
+        const matchedBadge = matchedReport ? getLegalDocStatusBadge(matchedReport.computedStatus) : null;
+        const matchedWindow = matchedDoc?.signMode === 'physical' ? getPhysicalDisputeWindow(matchedDoc) : null;
+        return (
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>Verify Legal Doc by Exact Full ID</span>
+              </h3>
+              <p className="text-xs text-slate-500 break-words">
+                Enter the complete, exact Legal Doc ID (for example <code className="font-mono bg-slate-100 px-1 rounded">LG-PHY-...</code> or <code className="font-mono bg-slate-100 px-1 rounded">LG-ESN-...</code>). Partial searches and browsing are disabled to keep documents private.
+              </p>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setVerifySubmittedId(verifyInput.trim());
+              }}
+              className="flex flex-col sm:flex-row gap-2"
+            >
+              <input
+                type="text"
+                autoComplete="off"
+                value={verifyInput}
+                onChange={(e) => {
+                  setVerifyInput(e.target.value);
+                  if (!e.target.value.trim()) setVerifySubmittedId('');
+                }}
+                placeholder="Paste exact full Legal Doc ID..."
+                className="flex-1 min-w-0 min-h-[42px] px-3.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+              <button
+                type="submit"
+                className="min-h-[42px] px-5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Check Validity
+              </button>
+            </form>
+
+            {verifySubmittedId && !matchedDoc && (
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-start gap-2.5">
+                <XCircle className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                <p className="break-words">
+                  No Legal Doc found matching the exact full ID <span className="font-mono font-semibold">{verifySubmittedId}</span>. Double-check every character.
+                </p>
+              </div>
+            )}
+
+            {matchedDoc && matchedReport && matchedBadge && (
+              <div className="border border-slate-200 rounded-2xl p-4 space-y-3 bg-slate-50/60">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${matchedBadge.className}`}>
+                    {matchedBadge.label}
+                  </span>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700">
+                    {matchedDoc.signMode === 'physical' ? 'Physical Sign Book' : 'E-Sign (CZ App)'}
+                  </span>
+                  {matchedReport.hasSignMismatchFlag && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300">
+                      Not Validated · Verification Pending
+                    </span>
+                  )}
+                  {matchedReport.hasDisputedSigner && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-red-100 text-red-900 border border-red-300">
+                      Disputed ("Not My Sign")
+                    </span>
+                  )}
+                </div>
+
+                <div className="space-y-0.5">
+                  <p className="text-sm font-bold text-slate-900 break-words">{matchedDoc.title}</p>
+                  <p className="text-[11px] font-mono text-slate-600 break-all">
+                    Doc ID: {matchedDoc.docId} · Creator: {matchedDoc.creatorName} ({matchedDoc.creatorId})
+                  </p>
+                  {matchedDoc.signMode === 'physical' && (
+                    <p className="text-[11px] font-mono text-slate-500 break-all">
+                      Legal Ref: {matchedDoc.creatorLegalDocId || '—'} · APR: {matchedDoc.creatorDocAprId || '—'}
+                    </p>
+                  )}
+                  <p className="text-[11px] font-semibold text-slate-700 flex items-center gap-1">
+                    <Calendar className="w-3 h-3 text-indigo-700 shrink-0" />
+                    <span>{formatValidityDisplay(matchedDoc)}</span>
+                  </p>
+                  {(() => {
+                    const mStop = getLegalDocStopStatus(matchedDoc, nowMs);
+                    if (mStop.state === 'stopping') {
+                      return (
+                        <p className="text-[11px] font-bold text-orange-800 flex items-center gap-1">
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span>{mStop.label} (at {formatDateTime(mStop.effectiveAt)})</span>
+                        </p>
+                      );
+                    }
+                    if (mStop.state === 'stopped') {
+                      return (
+                        <p className="text-[11px] font-bold text-slate-700">{mStop.label}</p>
+                      );
+                    }
+                    return (
+                      <p className="text-[11px] text-slate-500">{mStop.label}</p>
+                    );
+                  })()}
+                  {matchedWindow && (
+                    <p className={`text-[11px] font-semibold ${matchedWindow.isOpen ? 'text-amber-800' : 'text-slate-600'}`}>
+                      {matchedWindow.label}
+                    </p>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-1">
+                  <p className="text-[10px] font-bold uppercase text-slate-500">Main Terms / Summary</p>
+                  <p className="text-xs text-slate-900 whitespace-pre-wrap break-words">{matchedDoc.info}</p>
+                </div>
+
+                {matchedDoc.status !== 'Revoked' && matchedReport.checks.length > 0 && (
+                  <div className="space-y-1.5">
+                    {matchedReport.checks.map((ck) => (
+                      <div
+                        key={ck.key}
+                        className={`flex items-start gap-2 p-2 rounded-lg border text-xs ${
+                          ck.passed
+                            ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                            : 'bg-red-50/60 border-red-200 text-red-950'
+                        }`}
+                      >
+                        {ck.passed ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0 mt-0.5" />
+                        )}
+                        <div className="min-w-0">
+                          <p className="font-semibold break-words">{ck.label}</p>
+                          <p className="text-[11px] opacity-85 break-words">{ck.detail}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Search & Filter List */}
-      {subTab !== 'create' && (
+      {subTab !== 'create' && subTab !== 'verify' && (
         <div className="space-y-3">
           <div className="flex flex-col sm:flex-row gap-2">
             <div className="relative flex-1">
@@ -1468,11 +2595,12 @@ export function LegalDocsView({
               <option value="physical">Physical Sign Only</option>
               <option value="e_sign">E-Sign Only</option>
               <option value="Valid">Fully Valid</option>
+              <option value="Stopping">Stopping (Timer Running)</option>
               <option value="Pending_Signatures">Pending E-Sign</option>
               <option value="Pending_Verification">Awaiting Verifications</option>
               <option value="Invalid_Incomplete">Invalid · Incomplete</option>
               <option value="Declined">Declined</option>
-              <option value="Revoked">Revoked</option>
+              <option value="Revoked">Invalid · Stopped</option>
             </select>
           </div>
 
@@ -1493,8 +2621,9 @@ export function LegalDocsView({
           ) : (
             <div className="space-y-3">
               {filteredDocs.map((doc) => {
-                const report = evaluateLegalDocValidity(doc);
+                const report = evaluateLegalDocValidity(doc, nowMs);
                 const badge = getLegalDocStatusBadge(report.computedStatus);
+                const stopInfo = getLegalDocStopStatus(doc, nowMs);
                 const isExpanded = expandedDocId === doc.id;
                 const signerForMe = canSignerESignHere({
                   doc,
@@ -1554,17 +2683,27 @@ export function LegalDocsView({
                           <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200">
                             {LEGAL_DOC_PARTY_META[doc.legalType].shortLabel}
                           </span>
-                          {(signerForMe || verifiableCount > 0) && (
+                          {stopInfo.state === 'stopping' && (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-orange-100 text-orange-950 border border-orange-300 inline-flex items-center gap-1">
+                              <Clock className="w-3 h-3" />
+                              <span>{stopInfo.label}</span>
+                            </span>
+                          )}
+                          {(signerForMe || verifiableCount > 0) && stopInfo.state !== 'stopped' && (
                             <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500 text-white">
                               Action Required
                             </span>
                           )}
                         </div>
-                        <p className="text-sm font-bold text-slate-900 truncate">
+                        <p className="text-sm font-bold text-slate-900 break-words">
                           {doc.title}
                         </p>
                         <p className="text-[11px] font-mono text-slate-500 truncate">
                           {doc.docId ? doc.docId : 'No Doc ID yet (INVALID)'} · Creator: {doc.creatorName} ({doc.creatorId})
+                        </p>
+                        <p className="text-[11px] text-slate-600 flex items-center gap-1">
+                          <Calendar className="w-3 h-3 text-indigo-700 shrink-0" />
+                          <span className="break-words">{formatValidityDisplay(doc)}</span>
                         </p>
                       </div>
 
@@ -1599,7 +2738,7 @@ export function LegalDocsView({
                           )}
                           {portalMode === 'gov_office' &&
                             doc.signMode === 'physical' &&
-                            doc.status !== 'Revoked' && (
+                            stopInfo.state !== 'stopped' && (
                               <button
                                 type="button"
                                 onClick={() => openEditPhysicalDoc(doc)}
@@ -1609,87 +2748,297 @@ export function LegalDocsView({
                                 <span>Edit Book Entry</span>
                               </button>
                             )}
-                          {canRevoke(doc) && (
+                          {canRevoke(doc) && stopInfo.state === 'none' && stopInfo.canStopManually && (
                             confirmRevokeKey === doc.id ? (
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => void handleRevokeDoc(doc)}
-                                  className="min-h-[34px] px-3 py-1 text-xs font-semibold bg-red-700 text-white rounded-lg cursor-pointer"
-                                >
-                                  Confirm Revoke
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmRevokeKey(null)}
-                                  className="min-h-[34px] px-2.5 py-1 text-xs text-slate-600 cursor-pointer"
-                                >
-                                  Cancel
-                                </button>
+                              <div className="w-full sm:w-auto flex flex-col sm:flex-row sm:items-center gap-2 p-2.5 rounded-xl bg-orange-50 border border-orange-300">
+                                <div className="text-[11px] text-orange-950 space-y-0.5 min-w-0">
+                                  <p className="font-bold">
+                                    Stop Timer: {formatStopDelayLabel(stopInfo.delayMinutes)}
+                                  </p>
+                                  <p className="opacity-85">
+                                    {stopInfo.delayMinutes === 0
+                                      ? 'Becomes INVALID immediately.'
+                                      : `Stays active until wait finishes, then becomes INVALID.`}
+                                  </p>
+                                </div>
+                                <input
+                                  type="text"
+                                  maxLength={300}
+                                  value={stopReasonInput}
+                                  onChange={(e) => setStopReasonInput(e.target.value)}
+                                  placeholder="Optional reason..."
+                                  className="min-h-[34px] px-2.5 py-1 text-xs bg-white border border-orange-300 rounded-lg min-w-0 sm:w-44"
+                                />
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleRequestStop(doc)}
+                                    className="min-h-[34px] px-3 py-1 text-xs font-semibold bg-orange-700 hover:bg-orange-800 text-white rounded-lg cursor-pointer whitespace-nowrap"
+                                  >
+                                    Confirm Stop
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConfirmRevokeKey(null);
+                                      setStopReasonInput('');
+                                    }}
+                                    className="min-h-[34px] px-2.5 py-1 text-xs text-slate-600 cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
                               </div>
                             ) : (
                               <button
                                 type="button"
-                                onClick={() => setConfirmRevokeKey(doc.id)}
-                                className="min-h-[34px] px-3 py-1 text-xs font-semibold bg-white border border-red-200 text-red-700 rounded-lg flex items-center gap-1.5 cursor-pointer hover:bg-red-50"
+                                onClick={() => {
+                                  setConfirmRevokeKey(doc.id);
+                                  setStopReasonInput('');
+                                }}
+                                className="min-h-[34px] px-3 py-1 text-xs font-semibold bg-white border border-orange-300 text-orange-800 rounded-lg flex items-center gap-1.5 cursor-pointer hover:bg-orange-50"
                               >
-                                <Ban className="w-3.5 h-3.5" />
-                                <span>Revoke</span>
+                                <StopCircle className="w-3.5 h-3.5" />
+                                <span>Stop ({formatStopDelayLabel(stopInfo.delayMinutes)})</span>
                               </button>
                             )
                           )}
+                          {stopInfo.state === 'none' && !stopInfo.canStopManually && (
+                            <span className="min-h-[34px] px-3 py-1 text-[11px] font-semibold bg-slate-100 border border-slate-300 text-slate-700 rounded-lg inline-flex items-center gap-1.5">
+                              <Lock className="w-3.5 h-3.5 shrink-0" />
+                              <span className="break-words">{stopInfo.cannotStopReason}</span>
+                            </span>
+                          )}
+                          {doc.validityMode === 'text' &&
+                            !doc.conditionCompleted &&
+                            stopInfo.state !== 'stopped' &&
+                            portalMode === 'cz_app' &&
+                            scopedCitizen &&
+                            doc.completionApproverCitizenDocId === scopedCitizen.docId && (
+                              confirmCompleteKey === doc.id ? (
+                                <div className="w-full sm:w-auto flex flex-col sm:flex-row sm:items-center gap-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-300">
+                                  <input
+                                    type="text"
+                                    maxLength={300}
+                                    value={completeNoteInput}
+                                    onChange={(e) => setCompleteNoteInput(e.target.value)}
+                                    placeholder="Optional completion note..."
+                                    className="min-h-[34px] px-2.5 py-1 text-xs bg-white border border-emerald-300 rounded-lg min-w-0 sm:w-48"
+                                  />
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleMarkConditionCompleted(doc)}
+                                      className="min-h-[34px] px-3 py-1 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg cursor-pointer whitespace-nowrap"
+                                    >
+                                      Confirm Completed (Stop Access)
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setConfirmCompleteKey(null);
+                                        setCompleteNoteInput('');
+                                      }}
+                                      className="min-h-[34px] px-2 py-1 text-xs text-slate-600 cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmCompleteKey(doc.id);
+                                    setCompleteNoteInput('');
+                                  }}
+                                  className="min-h-[34px] px-3 py-1 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>Mark Condition Completed (Stop Access)</span>
+                                </button>
+                              )
+                            )}
+                          {canRevoke(doc) && stopInfo.state === 'stopping' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleCancelStop(doc)}
+                              className="min-h-[34px] px-3 py-1 text-xs font-semibold bg-white border border-emerald-300 text-emerald-800 rounded-lg flex items-center gap-1.5 cursor-pointer hover:bg-emerald-50"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Cancel Stop Timer</span>
+                            </button>
+                          )}
+                          {canRevoke(doc) && stopInfo.state === 'stopped' && doc.status !== 'Revoked' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleFinalizeStoppedDoc(doc)}
+                              className="min-h-[34px] px-3 py-1 text-xs font-semibold bg-slate-800 text-white rounded-lg flex items-center gap-1.5 cursor-pointer hover:bg-slate-900"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                              <span>Finalize Invalid Status</span>
+                            </button>
+                          )}
                         </div>
 
-                        {/* Info Box */}
-                        <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-1.5">
-                          <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                            Agreement Info
-                          </p>
-                          <p className="text-xs text-slate-900 whitespace-pre-wrap leading-relaxed">
-                            {doc.info}
-                          </p>
-                        </div>
+                        {doc.validityMode === 'text' && !doc.conditionCompleted && doc.completionApproverCitizenDocId && (
+                          <div className="p-2.5 rounded-xl bg-indigo-50/60 border border-indigo-200 text-[11px] text-indigo-950 flex flex-wrap items-center gap-1.5">
+                            <UserCheck className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                            <span>
+                              Condition Completion Approver:{' '}
+                              <strong>{doc.completionApproverUsername || doc.completionApproverCitizenDocId}</strong>{' '}
+                              <span className="font-mono text-indigo-800">({doc.completionApproverCitizenDocId})</span> — must mark completed in CZ App to stop access.
+                            </span>
+                          </div>
+                        )}
 
-                        {/* Physical Sign Book Metadata & Verbatim Letters */}
-                        {doc.signMode === 'physical' && (
-                          <div className="bg-white border border-amber-200 rounded-xl p-3.5 space-y-3">
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-                              <div>
-                                <p className="text-[10px] font-bold uppercase text-slate-500">Gov Office Building</p>
-                                <p className="font-semibold text-slate-900">
-                                  {doc.govBuildingDocId || doc.govBuildingName || 'Missing'}
-                                </p>
-                              </div>
-                              <div>
-                                <p className="text-[10px] font-bold uppercase text-slate-500">Book / Page Ref</p>
-                                <p className="font-semibold text-slate-900">{doc.bookRef || '—'}</p>
-                              </div>
-                              <div>
-                                <p className="text-[10px] font-bold uppercase text-slate-500">Creator Legal Doc ID</p>
-                                <p className="font-mono text-slate-900">{doc.creatorLegalDocId || 'Missing'}</p>
-                              </div>
-                              <div>
-                                <p className="text-[10px] font-bold uppercase text-slate-500">Creator Doc APR ID</p>
-                                <p className="font-mono text-slate-900">{doc.creatorDocAprId || 'Missing'}</p>
-                              </div>
-                            </div>
-
-                            <div className="space-y-1">
-                              <p className="text-[10px] font-bold uppercase text-amber-800">
-                                Exact Letters from Physical Signing Page
+                        {/* Active Stop Countdown or Completed Stop Banner */}
+                        {stopInfo.state === 'stopping' && (
+                          <div className="p-3 rounded-xl bg-orange-50 border border-orange-300 text-xs text-orange-950 flex items-start gap-2.5">
+                            <Clock className="w-4 h-4 text-orange-700 shrink-0 mt-0.5" />
+                            <div className="space-y-0.5 min-w-0">
+                              <p className="font-bold break-words">
+                                {stopInfo.label} — becomes INVALID at {formatDateTime(stopInfo.effectiveAt)}
                               </p>
-                              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs font-mono text-slate-900 whitespace-pre-wrap">
-                                {doc.exactPageLetters?.trim()
-                                  ? doc.exactPageLetters
-                                  : 'MISSING — Must be entered verbatim by a Gov Worker before this document can become valid.'}
-                              </div>
+                              <p className="text-[11px] opacity-90 break-words">
+                                Requested by {doc.stopRequestedByMark || 'Authorized Party'}
+                                {doc.stopReason ? ` · Reason: "${doc.stopReason}"` : ''}
+                              </p>
+                            </div>
+                          </div>
+                        )}
+                        {stopInfo.state === 'stopped' && (
+                          <div className="p-3 rounded-xl bg-slate-100 border border-slate-300 text-xs text-slate-800 flex items-start gap-2.5">
+                            <Ban className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
+                            <div className="space-y-0.5 min-w-0">
+                              <p className="font-bold break-words">{stopInfo.label}</p>
+                              {doc.conditionCompleted && doc.conditionCompletedAt && (
+                                <p className="text-[11px] text-slate-600 break-words">
+                                  Completed {formatDateTime(doc.conditionCompletedAt)}
+                                  {doc.conditionCompletionNote ? ` · Note: "${doc.conditionCompletionNote}"` : ''}
+                                </p>
+                              )}
+                              {!doc.conditionCompleted && doc.stopEffectiveAt && (
+                                <p className="text-[11px] text-slate-600 break-words">
+                                  Effective {formatDateTime(doc.stopEffectiveAt)}
+                                  {doc.stopRequestedByMark ? ` · Requested by ${doc.stopRequestedByMark}` : ''}
+                                  {doc.stopReason ? ` · Reason: "${doc.stopReason}"` : ''}
+                                </p>
+                              )}
                             </div>
                           </div>
                         )}
 
+                        {/* Info Box */}
+                        {/* Main Terms / Summary + Optional Full Terms */}
+                        <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-3">
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                              {doc.fullTerms?.trim() ? 'Main Terms (Summary)' : 'Main Terms / Agreement Info'}
+                            </p>
+                            <p className="text-xs text-slate-900 whitespace-pre-wrap break-words leading-relaxed">
+                              {doc.info}
+                            </p>
+                          </div>
+
+                          {doc.fullTerms?.trim() && (
+                            <div className="pt-2.5 border-t border-slate-200 space-y-1.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className="text-[11px] font-bold uppercase tracking-wide text-indigo-700">
+                                  Full Terms
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedFullTermsIds((prev) => ({
+                                      ...prev,
+                                      [doc.id]: !prev[doc.id],
+                                    }))
+                                  }
+                                  className="text-[11px] font-semibold text-indigo-700 hover:underline cursor-pointer"
+                                >
+                                  {expandedFullTermsIds[doc.id] ? 'Hide Full Terms' : 'Read Full Terms'}
+                                </button>
+                              </div>
+                              {expandedFullTermsIds[doc.id] ? (
+                                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-900 whitespace-pre-wrap break-words leading-relaxed max-h-96 overflow-y-auto">
+                                  {doc.fullTerms}
+                                </div>
+                              ) : (
+                                <p className="text-[11px] text-slate-500">
+                                  Full terms attached ({doc.fullTerms.trim().length.toLocaleString()} characters). Click &ldquo;Read Full Terms&rdquo; to expand.
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Physical Sign Book Metadata & Optional Page Text */}
+                        {doc.signMode === 'physical' && (() => {
+                          const disputeWin = getPhysicalDisputeWindow(doc);
+                          return (
+                          <div className="bg-white border border-amber-200 rounded-xl p-3.5 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-amber-100 text-[11px]">
+                              <span className="inline-flex items-center gap-1 font-semibold text-amber-950">
+                                <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                                <span>Digital IDs locked &amp; non-changeable</span>
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-md border font-semibold ${
+                                  disputeWin.isOpen
+                                    ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                                }`}
+                              >
+                                {disputeWin.label}
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                              <div className="min-w-0">
+                                <p className="text-[10px] font-bold uppercase text-slate-500">Gov Office Building</p>
+                                <p className="font-semibold text-slate-900 break-words">
+                                  {doc.govBuildingDocId || doc.govBuildingName || 'Missing'}
+                                </p>
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-[10px] font-bold uppercase text-slate-500">Book / Page Ref</p>
+                                <p className="font-semibold text-slate-900 break-words">{doc.bookRef || '—'}</p>
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-[10px] font-bold uppercase text-slate-500">Creator Legal Doc ID</p>
+                                <p className="font-mono text-slate-900 break-all">{doc.creatorLegalDocId || 'Missing'}</p>
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-[10px] font-bold uppercase text-slate-500">Creator Doc APR ID</p>
+                                <p className="font-mono text-slate-900 break-all">{doc.creatorDocAprId || 'Missing'}</p>
+                              </div>
+                            </div>
+
+                            {(doc.exactPageLetters?.trim() || (doc.requiredSigners || []).length === 0) && (
+                              <div className="space-y-1">
+                                <p className="text-[10px] font-bold uppercase text-amber-800">
+                                  {doc.exactPageLetters?.trim()
+                                    ? 'Whole-Page Physical Book Text'
+                                    : 'Exact Letters from Physical Signing Page'}
+                                </p>
+                                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs font-mono text-slate-900 whitespace-pre-wrap break-words">
+                                  {doc.exactPageLetters?.trim()
+                                    ? doc.exactPageLetters
+                                    : 'MISSING — Add each signer below with the exact words from their sign section in the physical book (or enter page text).'}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                          );
+                        })()}
+
                         {/* Validity Checklist */}
-                        {doc.status !== 'Revoked' && (
+                        {stopInfo.state !== 'stopped' && (
                           <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2">
                             <div className="flex items-center justify-between gap-2">
                               <p className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
@@ -1761,10 +3110,10 @@ export function LegalDocsView({
                                     key={s.citizenDocId}
                                     className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                                   >
-                                    <div className="min-w-0">
+                                    <div className="min-w-0 flex-1 space-y-1.5">
                                       <p className="text-xs font-bold text-slate-900 flex flex-wrap items-center gap-1.5">
                                         <span>{s.username}</span>
-                                        <span className="font-mono font-normal text-slate-500">
+                                        <span className="font-mono font-normal text-slate-500 break-all">
                                           {s.citizenDocId}
                                         </span>
                                         {s.roleLabel && (
@@ -1773,20 +3122,175 @@ export function LegalDocsView({
                                           </span>
                                         )}
                                       </p>
-                                      {s.signed ? (
-                                        <p className="text-[11px] text-emerald-700 font-medium mt-0.5">
-                                          Signed "{s.signatureText || s.username}" via{' '}
-                                          {s.signedVia === 'physical_book' ? 'Physical Book' : 'CZ App'}
-                                          {s.signedAt ? ` · ${formatDateTime(s.signedAt)}` : ''}
-                                        </p>
+                                      {doc.signMode === 'physical' ? (
+                                        <div className="space-y-2">
+                                          {s.exactSignWords?.trim() ? (
+                                            <div className="space-y-1">
+                                              <p className="text-[10px] font-bold uppercase tracking-wide text-amber-800">
+                                                Exact Physical Book Words (This Person&apos;s Sign)
+                                              </p>
+                                              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs font-mono text-slate-900 whitespace-pre-wrap break-words">
+                                                {s.exactSignWords}
+                                              </div>
+                                            </div>
+                                          ) : (
+                                            <p className="text-[11px] text-red-700 font-semibold">
+                                              MISSING — Exact physical book sign words not entered yet for {s.username}.
+                                            </p>
+                                          )}
+
+                                          {/* Status Badges for Sign Pre-Check & 3-Day Dispute */}
+                                          <div className="flex flex-wrap gap-1.5">
+                                            {s.czSignCheckStatus === 'Matched' && (
+                                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                                <CheckCircle2 className="w-3 h-3" />
+                                                <span>CZ Pre-Check Matched</span>
+                                              </span>
+                                            )}
+                                            {s.czSignCheckStatus === 'Mismatch_Flagged' && (
+                                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-950 border border-amber-300">
+                                                <AlertTriangle className="w-3 h-3" />
+                                                <span>Not Validated · Verification Pending (Sign mismatch flagged)</span>
+                                              </span>
+                                            )}
+                                            {s.disputedBySigner && (
+                                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-red-100 text-red-900 border border-red-300">
+                                                <Flag className="w-3 h-3" />
+                                                <span>
+                                                  Disputed · &ldquo;Not My Sign&rdquo;
+                                                  {s.disputeReason ? ` (${s.disputeReason})` : ''}
+                                                </span>
+                                              </span>
+                                            )}
+                                          </div>
+
+                                          {/* CZ App Only: Sign Pre-Checker & 3-Day Dispute Control */}
+                                          {portalMode === 'cz_app' &&
+                                            scopedCitizen &&
+                                            s.citizenDocId === scopedCitizen.docId &&
+                                            stopInfo.state !== 'stopped' && (() => {
+                                              const checkKey = `${doc.id}:${s.citizenDocId}`;
+                                              const win = getPhysicalDisputeWindow(doc);
+                                              const isDisputingThis = disputeTargetKey === checkKey;
+                                              return (
+                                                <div className="pt-2 border-t border-slate-200 space-y-2">
+                                                  {s.exactSignWords?.trim() && (
+                                                    <div className="space-y-1.5">
+                                                      <p className="text-[10px] font-bold uppercase text-indigo-800">
+                                                        CZ App Sign Pre-Checker
+                                                      </p>
+                                                      <div className="flex flex-col sm:flex-row gap-1.5">
+                                                        <input
+                                                          type="text"
+                                                          value={preCheckInputs[checkKey] || ''}
+                                                          onChange={(e) =>
+                                                            setPreCheckInputs((prev) => ({
+                                                              ...prev,
+                                                              [checkKey]: e.target.value,
+                                                            }))
+                                                          }
+                                                          placeholder="Enter the exact words you signed in the book..."
+                                                          className="flex-1 min-w-0 min-h-[34px] px-2.5 py-1 text-xs font-mono bg-white border border-indigo-200 rounded-lg"
+                                                        />
+                                                        <button
+                                                          type="button"
+                                                          disabled={busy}
+                                                          onClick={() => void handleCzPreCheckSign(doc, s)}
+                                                          className="min-h-[34px] px-3 py-1 text-xs font-semibold bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+                                                        >
+                                                          Check Sign
+                                                        </button>
+                                                      </div>
+                                                      <p className="text-[10px] text-slate-500">
+                                                        If it does not match, the book is flagged as <strong>Not Validated / Verification Pending</strong> for review.
+                                                      </p>
+                                                    </div>
+                                                  )}
+
+                                                  {win.isOpen && !s.disputedBySigner && (
+                                                    isDisputingThis ? (
+                                                      <div className="flex flex-col sm:flex-row gap-1.5 pt-1">
+                                                        <input
+                                                          type="text"
+                                                          value={disputeReason}
+                                                          onChange={(e) => setDisputeReason(e.target.value)}
+                                                          placeholder="Optional note (e.g., I never visited this office)"
+                                                          className="flex-1 min-w-0 min-h-[34px] px-2.5 py-1 text-xs bg-white border border-red-300 rounded-lg"
+                                                        />
+                                                        <button
+                                                          type="button"
+                                                          disabled={busy}
+                                                          onClick={() => void handleDisputePhysicalSign(doc, s)}
+                                                          className="min-h-[34px] px-3 py-1 text-xs font-semibold bg-red-700 hover:bg-red-800 text-white rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+                                                        >
+                                                          Confirm &ldquo;Not My Sign&rdquo;
+                                                        </button>
+                                                        <button
+                                                          type="button"
+                                                          onClick={() => {
+                                                            setDisputeTargetKey(null);
+                                                            setDisputeReason('');
+                                                          }}
+                                                          className="text-xs text-slate-600 px-2 py-1 cursor-pointer shrink-0"
+                                                        >
+                                                          Cancel
+                                                        </button>
+                                                      </div>
+                                                    ) : (
+                                                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                                        <span className="text-[10px] text-amber-800 font-medium">{win.label}</span>
+                                                        <button
+                                                          type="button"
+                                                          onClick={() => {
+                                                            setDisputeTargetKey(checkKey);
+                                                            setDisputeReason('');
+                                                          }}
+                                                          className="min-h-[32px] px-2.5 py-1 text-[11px] font-semibold bg-white border border-red-300 text-red-700 hover:bg-red-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                                                        >
+                                                          <Flag className="w-3 h-3" />
+                                                          <span>Not My Sign (Dispute)</span>
+                                                        </button>
+                                                      </div>
+                                                    )
+                                                  )}
+                                                </div>
+                                              );
+                                            })()}
+                                        </div>
+                                      ) : s.signed ? (
+                                        <div className="space-y-1">
+                                          <p className="text-[11px] text-emerald-700 font-medium mt-0.5">
+                                            Signed &ldquo;{s.signatureText || s.username}&rdquo; via{' '}
+                                            {s.signedVia === 'physical_book' ? 'Physical Book' : 'CZ App'}
+                                            {s.signedAt ? ` · ${formatDateTime(s.signedAt)}` : ''}
+                                          </p>
+                                          {portalMode === 'cz_app' &&
+                                            scopedCitizen &&
+                                            s.citizenDocId === scopedCitizen.docId &&
+                                            stopInfo.state !== 'stopped' && (() => {
+                                              const undoWin = getESignUndoWindow(s);
+                                              if (!undoWin.canUndo) {
+                                                return undoWin.label ? (
+                                                  <p className="text-[10px] text-slate-500">{undoWin.label}</p>
+                                                ) : null;
+                                              }
+                                              return (
+                                                <button
+                                                  type="button"
+                                                  disabled={busy}
+                                                  onClick={() => void handleUndoESign(doc, s)}
+                                                  className="min-h-[30px] px-2.5 py-1 text-[11px] font-semibold bg-white border border-amber-300 text-amber-900 hover:bg-amber-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                                                >
+                                                  <RotateCcw className="w-3 h-3" />
+                                                  <span>{undoWin.label}</span>
+                                                </button>
+                                              );
+                                            })()}
+                                        </div>
                                       ) : (
                                         <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1">
                                           <Clock className="w-3 h-3" />
-                                          <span>
-                                            {doc.signMode === 'e_sign'
-                                              ? 'Awaiting signature in CZ App'
-                                              : 'Physical book signature recorded'}
-                                          </span>
+                                          <span>Awaiting signature in CZ App</span>
                                         </p>
                                       )}
                                     </div>
@@ -1868,6 +3372,21 @@ export function LegalDocsView({
                                   ? 'Verified'
                                   : ld.verifiedStatus || 'Pending';
 
+                                const sym: LegalDocLinkSymbol = ld.linkSymbol || (ld.noAccessOnlyConnected ? '*' : '-');
+                                const symMeta = LINK_SYMBOL_META[sym];
+                                const canUndoApproval = canUndoPhysicalApprovalHere({
+                                  doc,
+                                  linkedDoc: ld,
+                                  portalMode,
+                                  activeCitizen: scopedCitizen,
+                                  scopedMerchant,
+                                  merchants,
+                                  isGovOperator,
+                                });
+                                const approvalUndoWin = canUndoApproval
+                                  ? getPhysicalApprovalUndoWindow(ld)
+                                  : null;
+
                                 return (
                                   <div
                                     key={ld.id}
@@ -1876,13 +3395,16 @@ export function LegalDocsView({
                                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                                       <div className="min-w-0">
                                         <p className="text-xs font-bold text-slate-900 flex flex-wrap items-center gap-1.5">
-                                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white border border-slate-300">
-                                            {ld.docType}
+                                          <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border ${symMeta.badgeClass}`}>
+                                            {symMeta.shortLabel}
                                           </span>
-                                          <span>{ld.label}</span>
+                                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white border border-slate-300">
+                                            {ld.targetIdCode || ld.docType}
+                                          </span>
+                                          <span className="break-words">{ld.label}</span>
                                         </p>
-                                        <p className="text-[11px] text-slate-600 mt-0.5">
-                                          ID: <span className="font-mono">{ld.docId}</span> · Owner ({ld.ownerType}):{' '}
+                                        <p className="text-[11px] text-slate-600 mt-0.5 break-all">
+                                          Entry ID: <span className="font-mono">{ld.docId}</span> · Owner ({ld.ownerType}):{' '}
                                           {ld.ownerLabel}
                                           {ld.ownerType === 'government' && (
                                             <span className="ml-1.5 inline-flex items-center gap-0.5 text-indigo-700 font-semibold">
@@ -1891,14 +3413,32 @@ export function LegalDocsView({
                                             </span>
                                           )}
                                         </p>
-                                        {vStatus === 'Verified' && (
-                                          <p className="text-[11px] text-emerald-700 font-semibold mt-0.5 flex items-center gap-1">
-                                            <CheckCircle2 className="w-3.5 h-3.5" />
-                                            <span>
-                                              Verified by {ld.verifiedByMark || 'Owner'}
-                                              {ld.verifiedAt ? ` · ${formatDateTime(ld.verifiedAt)}` : ''}
-                                            </span>
+                                        {ld.noAccessOnlyConnected && (
+                                          <p className="text-[10px] font-semibold text-purple-800 mt-0.5">
+                                            Connected only — no access granted (*)
                                           </p>
+                                        )}
+                                        {vStatus === 'Verified' && (
+                                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                                            <p className="text-[11px] text-emerald-700 font-semibold flex items-center gap-1">
+                                              <CheckCircle2 className="w-3.5 h-3.5" />
+                                              <span>
+                                                Verified by {ld.verifiedByMark || 'Owner'}
+                                                {ld.verifiedAt ? ` · ${formatDateTime(ld.verifiedAt)}` : ''}
+                                              </span>
+                                            </p>
+                                            {canUndoApproval && approvalUndoWin && (
+                                              <button
+                                                type="button"
+                                                disabled={busy}
+                                                onClick={() => void handleUndoPhysicalApproval(doc, ld)}
+                                                className="min-h-[28px] px-2 py-0.5 text-[10px] font-semibold bg-white border border-amber-300 text-amber-900 hover:bg-amber-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                                              >
+                                                <RotateCcw className="w-3 h-3" />
+                                                <span>{approvalUndoWin.label}</span>
+                                              </button>
+                                            )}
+                                          </div>
                                         )}
                                         {vStatus === 'Declined' && (
                                           <p className="text-[11px] text-red-700 font-semibold mt-0.5 flex items-center gap-1">
@@ -1911,7 +3451,7 @@ export function LegalDocsView({
                                         )}
                                       </div>
 
-                                      {canVerify && doc.status !== 'Revoked' && !isDeclining && (
+                                      {canVerify && stopInfo.state !== 'stopped' && !isDeclining && (
                                         <div className="flex items-center gap-1.5 shrink-0">
                                           <button
                                             type="button"
@@ -1945,7 +3485,7 @@ export function LegalDocsView({
                                           value={declineNote}
                                           onChange={(e) => setDeclineNote(e.target.value)}
                                           placeholder="Reason for declining (optional)..."
-                                          className="flex-1 min-w-[180px] min-h-[34px] px-2.5 py-1 text-xs bg-white border border-red-300 rounded-lg"
+                                          className="flex-1 min-w-0 sm:min-w-[180px] w-full sm:w-auto min-h-[34px] px-2.5 py-1 text-xs bg-white border border-red-300 rounded-lg"
                                         />
                                         <button
                                           type="button"
@@ -1971,10 +3511,69 @@ export function LegalDocsView({
                               })}
                             </div>
                           )}
+
+                          {/* Verify All My Linked Docs button at the end of the doc */}
+                          {stopInfo.state !== 'stopped' && verifiableCount > 0 && (
+                            <div className="pt-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-[11px] text-slate-600">
+                                {verifiableCount} pending linked doc{verifiableCount === 1 ? '' : 's'} can be verified by you here.
+                              </p>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleVerifyAllLinkedDocs(doc)}
+                                className="min-h-[36px] px-4 py-1.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              >
+                                <CheckCheck className="w-4 h-4" />
+                                <span>Verify All ({verifiableCount})</span>
+                              </button>
+                            </div>
+                          )}
+                          {/* Persisted Wildcard Auto-Link Rules & Live Future Matches (*-#) */}
+                          {(doc.wildcardRules || []).length > 0 && (() => {
+                            const liveFutureMatches = getLiveFutureMatchesForDoc(doc, registryData);
+                            return (
+                              <div className="pt-2.5 border-t border-slate-200 space-y-2">
+                                <p className="text-[10px] font-bold uppercase text-indigo-800 flex items-center gap-1">
+                                  <Sparkles className="w-3 h-3" />
+                                  <span>Auto-Link Wildcard Rules ({doc.wildcardRules!.length})</span>
+                                </p>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {doc.wildcardRules!.map((wr) => (
+                                    <span
+                                      key={wr.id}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-[10px] text-indigo-950 max-w-full"
+                                    >
+                                      <span className="font-mono font-bold text-indigo-700 shrink-0">{wr.mode}</span>
+                                      <span className="truncate">{wr.expression}</span>
+                                    </span>
+                                  ))}
+                                </div>
+                                {liveFutureMatches.length > 0 && (
+                                  <div className="p-2.5 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-1.5">
+                                    <p className="text-[10px] font-bold text-indigo-900">
+                                      Live Auto-Linked Future Matches ({liveFutureMatches.length})
+                                    </p>
+                                    <div className="space-y-1 max-h-40 overflow-y-auto">
+                                      {liveFutureMatches.map((m) => (
+                                        <p key={`${m.docType}:${m.docId}`} className="text-[11px] text-indigo-950 break-words">
+                                          <span className="font-mono text-[10px] px-1 py-0.5 mr-1 rounded bg-white border border-indigo-200">
+                                            {m.docType}
+                                          </span>
+                                          <span className="font-semibold">{m.label}</span>{' '}
+                                          <span className="font-mono text-[10px] text-indigo-700">({m.docId})</span>
+                                        </p>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
 
                         {doc.notes && (
-                          <p className="text-[11px] text-slate-600">
+                          <p className="text-[11px] text-slate-600 break-words">
                             <strong className="text-slate-800">Notes:</strong> {doc.notes}
                           </p>
                         )}

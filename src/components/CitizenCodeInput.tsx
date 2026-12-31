@@ -355,7 +355,7 @@ export function CitizenCodeInput({
                 }}
                 placeholder="6-digit App Code"
                 autoComplete="off"
-                className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-sm tracking-[0.2em] text-slate-900 placeholder:tracking-normal placeholder:font-sans placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-sm tracking-[0.14em] sm:tracking-[0.2em] text-slate-900 placeholder:tracking-normal placeholder:font-sans placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
               />
               <button
                 type="button"

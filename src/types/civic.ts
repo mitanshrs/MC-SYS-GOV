@@ -1143,11 +1143,24 @@ export type LegalDocStatus =
   | 'Pending_Signatures'
   | 'Pending_Verification'
   | 'Valid'
+  | 'Stopping'
   | 'Declined'
   | 'Revoked';
 
+export type LegalDocLinkSymbol = '-' | '*' | '*#' | '*-#' | '*&_';
+
+export type LegalDocValidityMode = 'date' | 'text' | 'none';
+
 export interface LegalDocLinkedDoc {
   id: string;
+  /** Single-entry link symbol: '-' (only that doc), '*' (no access, connected only), '*#' (all now), '*-#' (all now+future), '*&_' (everything linked). */
+  linkSymbol?: LegalDocLinkSymbol;
+  /** Short ID type code such as BK, CZ, PL, BZ, TX, BL, CD, PS, GO, OT. */
+  targetIdCode?: string;
+  /** Optional owning CZ ID scope (auto-filled when a specific Doc ID is chosen). */
+  scopeCitizenDocId?: string;
+  /** True when linkSymbol === '*' (connected/referenced only, no access granted). */
+  noAccessOnlyConnected?: boolean;
   docType: LegalDocLinkedType;
   docId: string;
   label: string;
@@ -1162,6 +1175,20 @@ export interface LegalDocLinkedDoc {
   verifyNote?: string;
 }
 
+export type LegalDocWildcardMode = '*#' | '*-#' | '*&_';
+
+export interface LegalDocWildcardRule {
+  id: string;
+  mode: LegalDocWildcardMode;
+  /** Raw notation entered, e.g. "*#BK", "*-# transactions of BK-C257-9829", "*&# CZ-MC02-8929". */
+  expression: string;
+  targetType: LegalDocLinkedType | 'ALL';
+  targetDocId?: string;
+  scopeCitizenDocId?: string;
+  label: string;
+  createdAt: string;
+}
+
 export interface LegalDocSigner {
   citizenDocId: string;
   username: string;
@@ -1170,18 +1197,48 @@ export interface LegalDocSigner {
   signedAt?: string;
   signedVia?: 'cz_app' | 'physical_book';
   signatureText?: string;
+  /** Exact verbatim words entered in the physical book in this person's sign section. */
+  exactSignWords?: string;
+  /** CZ App pre-checker result (mismatches never label as "Fake" — only flag as pending/not validated). */
+  czSignCheckStatus?: 'Unchecked' | 'Matched' | 'Mismatch_Flagged';
+  czSignCheckedAt?: string;
+  czSignCheckedText?: string;
+  /** 3-day dispute window ("Not My Sign") for physical book documents. */
+  disputedBySigner?: boolean;
+  disputedAt?: string;
+  disputeReason?: string;
 }
 
 export interface LegalDocRecord {
   id: string;
-  /** Empty string until entered for completed physical book docs; LG-... for e-sign docs. */
+  /** Auto-generated and locked once entered in the system (LG-PHY-... or LG-ESN-...). */
   docId: string;
   signMode: LegalDocSignMode;
   legalType: LegalDocPartyType;
   title: string;
+  /** Main doc terms: can be a summarised version, or the full text if short. */
   info: string;
+  /** Optional complete/long-form legal terms. */
+  fullTerms?: string;
+  /** Required validity rule: exact date, free-text condition (e.g. "till work is completed"), or none. */
+  validityMode?: LegalDocValidityMode;
+  validityValue?: string;
+  /** For validityMode === 'text': whether the doc can also be stopped manually with a wait timer. */
+  textCanBeStopped?: boolean;
+  /** For validityMode === 'text': the selected Citizen (CZ) who must mark the condition completed to stop access. */
+  completionApproverCitizenDocId?: string;
+  completionApproverUsername?: string;
+  conditionCompleted?: boolean;
+  conditionCompletedAt?: string;
+  conditionCompletionNote?: string;
+  /** Required wait time (in minutes) after clicking Stop before this doc becomes Invalid. */
+  stopDelayMinutes?: number;
+  stopRequestedAt?: string;
+  stopEffectiveAt?: string;
+  stopRequestedByMark?: string;
+  stopReason?: string;
   status: LegalDocStatus;
-  // Creator metadata (required for physical validity)
+  // Creator metadata (auto-generated and locked once physical doc is entered)
   creatorType: LegalDocCreatorType;
   creatorId: string;
   creatorName: string;
@@ -1189,14 +1246,17 @@ export interface LegalDocRecord {
   creatorDocAprId?: string;
   // Physical sign book fields (only entered by Gov Worker in a Gov Office Building GO)
   enteredByGovWorker?: boolean;
+  /** Immutable ISO timestamp stamped when the doc is entered into the digital system (anchors 3-day dispute window). */
+  enteredInSystemAt?: string;
   govBuildingId?: string;
   govBuildingDocId?: string;
   govBuildingName?: string;
   bookRef?: string;
   exactPageLetters?: string;
-  // Parties & linked documents
+  // Parties, linked documents, and live wildcard auto-link rules (*#, *-#, *&_)
   requiredSigners: LegalDocSigner[];
   linkedDocs: LegalDocLinkedDoc[];
+  wildcardRules?: LegalDocWildcardRule[];
   // Provenance
   madeByMark: string;
   approvedByMark?: string;
@@ -1204,3 +1264,62 @@ export interface LegalDocRecord {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+// ============================================================================
+// Messages (WhatsApp-style Text & Site-Item Sharing + GPay-style P2P Receipts)
+// ============================================================================
+
+export type CivicMessageKind = 'text' | 'share' | 'tx_receipt';
+
+export type CivicMessageShareType =
+  | 'legal_doc'
+  | 'bill'
+  | 'plot'
+  | 'pass'
+  | 'merchant'
+  | 'bank_account'
+  | 'citizen'
+  | 'transaction'
+  | 'map_feature'
+  | 'other';
+
+export interface CivicMessageShare {
+  itemType: CivicMessageShareType;
+  docId: string;
+  title: string;
+  subtitle?: string;
+  meta?: string;
+}
+
+export interface CivicMessageTx {
+  txId: string;
+  currency: 'EMR' | 'MAT';
+  amountEmr?: number;
+  amountIon?: number;
+  methodLabel: string;
+  fromBankDocId?: string;
+  toBankDocId?: string;
+  billDocId?: string;
+  status: 'Completed' | 'Refunded';
+  note?: string;
+}
+
+export interface CivicMessage {
+  id: string;
+  threadId: string;
+  participants: string[];
+  senderCitizenDocId: string;
+  senderUsername: string;
+  recipientCitizenDocId: string;
+  recipientUsername: string;
+  kind: CivicMessageKind;
+  text?: string;
+  sharedItem?: CivicMessageShare;
+  txInfo?: CivicMessageTx;
+  readByRecipient: boolean;
+  readAt?: string;
+  createdAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+

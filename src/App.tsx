@@ -37,8 +37,8 @@ function AppSwitchOverlay() {
   const isChecking = appSwitchPrompt.phase === 'checking';
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-4">
-      <div className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl p-6 shadow-xl space-y-4">
+    <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
+      <div className="w-full max-w-sm max-h-[92vh] overflow-y-auto bg-white border border-slate-200 rounded-2xl p-6 shadow-xl space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <img
@@ -195,8 +195,8 @@ function PostSignInOverlay() {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl p-6 space-y-5 shadow-lg">
+    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
+      <div className="w-full max-w-lg max-h-[92vh] overflow-y-auto bg-white border border-slate-200 rounded-2xl p-6 space-y-5 shadow-lg">
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="text-xs font-mono font-semibold text-blue-700 flex items-center gap-1.5">
@@ -424,7 +424,7 @@ function RegistryShell() {
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-20 lg:bottom-5 right-4 left-4 sm:left-auto sm:right-5 z-50 sm:max-w-md px-4 py-3 text-xs font-medium rounded-lg border shadow-sm transition-all ${
+          className={`fixed bottom-20 lg:bottom-5 right-4 left-4 sm:left-auto sm:right-5 z-50 sm:max-w-md px-4 py-3 text-xs font-medium rounded-lg border shadow-sm transition-all break-words max-h-[40vh] overflow-y-auto ${
             toast.tone === 'success'
               ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
               : toast.tone === 'error'

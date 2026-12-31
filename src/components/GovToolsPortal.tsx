@@ -554,7 +554,7 @@ export function GovToolsPortal() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-screen bg-slate-50 flex overflow-x-clip max-w-full">
       <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
         {SidebarContent}
       </aside>
@@ -624,7 +624,7 @@ export function GovToolsPortal() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-8 max-w-6xl w-full mx-auto">
+        <main className="flex-1 min-w-0 max-w-6xl w-full mx-auto p-4 sm:p-6 pb-24 lg:pb-8 overflow-x-clip">
           {permittedTabIds.length === 0 && (
             <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
               <p className="text-sm font-semibold text-slate-900">
@@ -795,8 +795,8 @@ export function GovToolsPortal() {
 
       {/* Self-Service Worker / Agent PIN Change Modal */}
       {showPinModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-          <div className="w-full max-w-sm bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto">
+          <div className="w-full max-w-sm max-h-[92vh] overflow-y-auto bg-white border border-slate-200 rounded-xl p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-blue-700" />
@@ -886,8 +886,8 @@ export function GovToolsPortal() {
 
       {/* Gov Worker Passkeys Modal */}
       {showPasskeyModal && currentWorkerRecord && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-md max-h-[92vh] overflow-y-auto bg-white border border-slate-200 rounded-xl p-6 space-y-4">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">

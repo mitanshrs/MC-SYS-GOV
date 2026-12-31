@@ -708,7 +708,7 @@ export function TerrainUploadStudio({
                           value={editScale}
                           onChange={(e) => setEditScale(e.target.value)}
                           placeholder="Scale label (e.g. 1:4)"
-                          className="flex-1 px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                          className="flex-1 min-w-0 px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
                         />
                         <button
                           type="button"

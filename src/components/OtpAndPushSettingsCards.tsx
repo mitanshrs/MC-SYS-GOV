@@ -340,7 +340,7 @@ export function OtpAndPushSettingsCards({ citizen }: { citizen: Citizen }) {
                 </button>
               </div>
 
-              <div className="text-center font-mono text-3xl font-bold tracking-[0.35em] text-slate-900 py-1">
+              <div className="text-center font-mono text-2xl sm:text-3xl font-bold tracking-[0.18em] sm:tracking-[0.35em] text-slate-900 py-1 break-all">
                 {formattedCode}
               </div>
 

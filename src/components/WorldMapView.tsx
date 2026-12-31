@@ -2233,7 +2233,7 @@ export function WorldMapView({
 
           {/* Search, Area & Category Filter Bar */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 min-w-52">
+            <div className="relative flex-1 min-w-0 sm:min-w-52">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
@@ -3770,7 +3770,7 @@ export function WorldMapView({
                           >
                             {!fIsSingleBlock && (
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                                <div className="flex items-center gap-2 flex-1 min-w-0 sm:min-w-[200px]">
                                   <div className="w-20">
                                     <label className="block text-[10px] font-medium text-slate-500">Code</label>
                                     <input
@@ -3964,7 +3964,7 @@ export function WorldMapView({
                               return (
                                 <div className="bg-orange-50/70 border border-orange-200 rounded-md px-2 py-1.5 flex flex-wrap items-center justify-between gap-2">
                                   <div className="flex items-center gap-2">
-                                    <label className="text-[10px] font-semibold text-orange-950 whitespace-nowrap">
+                                    <label className="text-[10px] font-semibold text-orange-950">
                                       F1 Start Y (Calibrate)
                                     </label>
                                     <input
@@ -4943,7 +4943,7 @@ export function WorldMapView({
               value={fNotes}
               onChange={(e) => setFNotes(e.target.value)}
               placeholder="Optional description or rules..."
-              className="flex-1 min-w-52 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+              className="flex-1 min-w-0 sm:min-w-52 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
             />
             <div className="flex items-center gap-2">
               <button

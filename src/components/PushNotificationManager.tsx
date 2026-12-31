@@ -426,7 +426,7 @@ export function PushNotificationManager() {
               </p>
               {item.code && (
                 <div className="mt-2 flex items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-                  <span className="font-mono text-sm font-bold tracking-[0.22em] text-amber-950">
+                  <span className="font-mono text-sm font-bold tracking-[0.12em] sm:tracking-[0.22em] text-amber-950 break-all">
                     {item.code}
                   </span>
                   <button
