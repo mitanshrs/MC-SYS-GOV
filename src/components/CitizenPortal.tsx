@@ -17,6 +17,7 @@ import {
   Plus,
   Receipt,
   Route,
+  Scale,
   ShieldCheck,
   Store,
   Trash2,
@@ -54,6 +55,8 @@ import { FlexiblePaymentSelector, PriorityTierPicker } from './FlexiblePaymentSe
 import { UnifiedAtlasAndPlotsView } from './UnifiedAtlasAndPlotsView';
 import { MoneyItemCalculatorPanel } from './MoneyItemCalculatorPanel';
 import { CitizenBillsAndHistoryView } from './CitizenBillsAndHistoryView';
+import { LegalDocsView } from './LegalDocsView';
+import { getCitizenPendingLegalDocCount } from '../lib/legalDocs';
 
 type CitizenTab =
   | 'dossier'
@@ -62,6 +65,7 @@ type CitizenTab =
   | 'passes'
   | 'bank'
   | 'bills'
+  | 'legal_docs'
   | 'calculator'
   | 'merchant'
   | 'requests_alerts';
@@ -78,6 +82,8 @@ export function CitizenPortal() {
     bankRequests,
     bankAlerts,
     taxBills,
+    merchants,
+    legalDocs,
     upsertDoc,
     removeDoc,
     setCitizenPrivatePassword,
@@ -329,6 +335,7 @@ export function CitizenPortal() {
   );
   const requestsAlertsBadge =
     myPendingOtps.length + myPendingTransfers.length + myUnreadAlerts.length;
+  const legalDocsBadge = getCitizenPendingLegalDocCount(legalDocs, activeCitizen, merchants);
 
   const navItems: {
     id: CitizenTab;
@@ -342,6 +349,12 @@ export function CitizenPortal() {
     { id: 'passes', label: 'Passes, PP & Memberships', icon: CreditCard },
     { id: 'bank', label: 'Civic Bank, Cards & UPI', icon: Landmark },
     { id: 'bills', label: 'My Bills & All Transactions', icon: Receipt },
+    {
+      id: 'legal_docs',
+      label: 'Legal Docs',
+      icon: Scale,
+      count: legalDocsBadge > 0 ? legalDocsBadge : undefined,
+    },
     { id: 'calculator', label: 'Money ↔ Items Calc', icon: Calculator },
     { id: 'merchant', label: 'Merchant & Business POS', icon: Store },
     {
@@ -1172,6 +1185,9 @@ export function CitizenPortal() {
               scopedCitizen={activeCitizen}
               allowCashRegistration
             />
+          )}
+          {tab === 'legal_docs' && (
+            <LegalDocsView portalMode="cz_app" scopedCitizen={activeCitizen} />
           )}
           {tab === 'calculator' && <MoneyItemCalculatorPanel emrPerIon={emrPerIon} />}
           {tab === 'merchant' && (

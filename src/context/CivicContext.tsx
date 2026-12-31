@@ -52,6 +52,7 @@ import {
   Territory,
   TierConfig,
   ToolPermission,
+  LegalDocRecord,
   TransactionBill,
   TransitPass,
 } from '../types/civic';
@@ -412,6 +413,7 @@ export interface CivicContextValue {
   approvals: ApprovalRequest[];
   finance: FinanceRecord[];
   bills: TransactionBill[];
+  legalDocs: LegalDocRecord[];
   galleryTerrain: GalleryTerrainItem[];
 
   // Derived helpers
@@ -483,6 +485,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const [plots, setPlots] = useState<Plot[]>([]);
   const [mapFeatures, setMapFeatures] = useState<MapFeature[]>([]);
   const [bills, setBills] = useState<TransactionBill[]>([]);
+  const [legalDocs, setLegalDocs] = useState<LegalDocRecord[]>([]);
   const [stations, setStations] = useState<Station[]>([]);
   const [railLines, setRailLines] = useState<RailLine[]>([]);
   const [highways, setHighways] = useState<Highway[]>([]);
@@ -939,6 +942,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     bindCol<ApprovalRequest>('approvals', setApprovals, 400);
     bindCol<FinanceRecord>('finance', setRawFinance, 600);
     bindCol<TransactionBill>('bills', setBills, 400);
+    bindCol<LegalDocRecord>('legalDocs', setLegalDocs, 300);
 
     // Dedicated bounded listener for deposit_check records so high-volume alerts/scans never clip chest deposits
     const depositChecksPath = `registries/${REGISTRY_ID}/finance`;
@@ -1016,8 +1020,11 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       ids.push(b.docId);
       if (b.txId) ids.push(b.txId);
     }
+    for (const ld of legalDocs) {
+      if (ld.docId) ids.push(ld.docId);
+    }
     registerKnownCivicIds(ids);
-  }, [citizens, plots, mapFeatures, passes, staff, approvals, finance, bills]);
+  }, [citizens, plots, mapFeatures, passes, staff, approvals, finance, bills, legalDocs]);
 
   const roles = useMemo(() => (rawRoles.length > 0 ? rawRoles : DEFAULT_ROLES), [rawRoles]);
 
@@ -3414,6 +3421,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         approvals,
         finance,
         bills,
+        legalDocs,
         galleryTerrain,
         buildings,
         workers,

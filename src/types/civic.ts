@@ -1117,3 +1117,90 @@ export interface OperatorSession {
   handlesIntercity: boolean;
   assignedCheckpointCode?: string;
 }
+
+// ============================================================================
+// Legal Docs (Physical Book Sign & CZ App E-Sign)
+// ============================================================================
+
+export type LegalDocSignMode = 'physical' | 'e_sign';
+export type LegalDocPartyType = 'one_side' | 'two_side' | 'multiple';
+export type LegalDocCreatorType = 'citizen' | 'business' | 'government';
+export type LegalDocOwnerType = 'citizen' | 'business' | 'government';
+export type LegalDocLinkedType =
+  | 'CZ'
+  | 'Plot'
+  | 'Business'
+  | 'Transaction'
+  | 'Bill'
+  | 'BankAccount'
+  | 'Card'
+  | 'Pass'
+  | 'Gov'
+  | 'Other';
+
+export type LegalDocStatus =
+  | 'Invalid_Incomplete'
+  | 'Pending_Signatures'
+  | 'Pending_Verification'
+  | 'Valid'
+  | 'Declined'
+  | 'Revoked';
+
+export interface LegalDocLinkedDoc {
+  id: string;
+  docType: LegalDocLinkedType;
+  docId: string;
+  label: string;
+  ownerType: LegalDocOwnerType;
+  ownerCitizenDocId?: string;
+  ownerMerchantDocId?: string;
+  ownerLabel: string;
+  verified: boolean;
+  verifiedStatus?: 'Pending' | 'Verified' | 'Declined';
+  verifiedByMark?: string;
+  verifiedAt?: string;
+  verifyNote?: string;
+}
+
+export interface LegalDocSigner {
+  citizenDocId: string;
+  username: string;
+  roleLabel?: string;
+  signed: boolean;
+  signedAt?: string;
+  signedVia?: 'cz_app' | 'physical_book';
+  signatureText?: string;
+}
+
+export interface LegalDocRecord {
+  id: string;
+  /** Empty string until entered for completed physical book docs; LG-... for e-sign docs. */
+  docId: string;
+  signMode: LegalDocSignMode;
+  legalType: LegalDocPartyType;
+  title: string;
+  info: string;
+  status: LegalDocStatus;
+  // Creator metadata (required for physical validity)
+  creatorType: LegalDocCreatorType;
+  creatorId: string;
+  creatorName: string;
+  creatorLegalDocId?: string;
+  creatorDocAprId?: string;
+  // Physical sign book fields (only entered by Gov Worker in a Gov Office Building GO)
+  enteredByGovWorker?: boolean;
+  govBuildingId?: string;
+  govBuildingDocId?: string;
+  govBuildingName?: string;
+  bookRef?: string;
+  exactPageLetters?: string;
+  // Parties & linked documents
+  requiredSigners: LegalDocSigner[];
+  linkedDocs: LegalDocLinkedDoc[];
+  // Provenance
+  madeByMark: string;
+  approvedByMark?: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}

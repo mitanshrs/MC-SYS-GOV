@@ -663,6 +663,38 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["docId", "paymentMode", "isCashRegistered", "buyerCitizenDocId", "buyerUsername", "items", "subtotalEmr", "taxEmr", "totalEmr", "status", "madeByMark", "createdAt", "updatedAt"]
+    },
+    "LegalDoc": {
+      "title": "LegalDoc",
+      "description": "Physical Book or E-Sign Legal Document with linked docs, CZ-only e-signatures, Gov Office physical entry metadata, and owner verifications.",
+      "type": "object",
+      "properties": {
+        "docId": { "type": "string", "maxLength": 40 },
+        "signMode": { "type": "string", "enum": ["physical", "e_sign"] },
+        "legalType": { "type": "string", "enum": ["one_side", "two_side", "multiple"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "info": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["Invalid_Incomplete", "Pending_Signatures", "Pending_Verification", "Valid", "Declined", "Revoked"] },
+        "creatorType": { "type": "string", "enum": ["citizen", "business", "government"] },
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "creatorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "creatorLegalDocId": { "type": "string", "maxLength": 60 },
+        "creatorDocAprId": { "type": "string", "maxLength": 60 },
+        "enteredByGovWorker": { "type": "boolean" },
+        "govBuildingId": { "type": "string", "maxLength": 128 },
+        "govBuildingDocId": { "type": "string", "maxLength": 40 },
+        "govBuildingName": { "type": "string", "maxLength": 120 },
+        "bookRef": { "type": "string", "maxLength": 80 },
+        "exactPageLetters": { "type": "string", "maxLength": 4000 },
+        "requiredSigners": { "type": "array", "maxItems": 30 },
+        "linkedDocs": { "type": "array", "maxItems": 40 },
+        "madeByMark": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "approvedByMark": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docId", "signMode", "legalType", "title", "info", "status", "creatorType", "creatorId", "creatorName", "requiredSigners", "linkedDocs", "madeByMark", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -729,6 +761,10 @@
     "/registries/{registryId}/bills/{billId}": {
       "schema": { "$ref": "#/entities/TransactionBill" },
       "description": "Itemized bills and registered cash transaction receipts linked by CZ ID and username."
+    },
+    "/registries/{registryId}/legalDocs/{legalDocId}": {
+      "schema": { "$ref": "#/entities/LegalDoc" },
+      "description": "Physical sign book entries and E-Sign legal documents with owner verifications."
     }
   }
 }

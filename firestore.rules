@@ -542,6 +542,45 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidLegalDoc(data) {
+      return data.keys().hasAll([
+          'docId', 'signMode', 'legalType', 'title', 'info', 'status',
+          'creatorType', 'creatorId', 'creatorName', 'requiredSigners', 'linkedDocs',
+          'madeByMark', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'docId', 'signMode', 'legalType', 'title', 'info', 'status',
+          'creatorType', 'creatorId', 'creatorName', 'creatorLegalDocId', 'creatorDocAprId',
+          'enteredByGovWorker', 'govBuildingId', 'govBuildingDocId', 'govBuildingName',
+          'bookRef', 'exactPageLetters', 'requiredSigners', 'linkedDocs',
+          'madeByMark', 'approvedByMark', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.docId is string && data.docId.size() <= 40
+        && data.signMode in ['physical', 'e_sign']
+        && data.legalType in ['one_side', 'two_side', 'multiple']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.info is string && data.info.size() >= 1 && data.info.size() <= 2000
+        && data.status in ['Invalid_Incomplete', 'Pending_Signatures', 'Pending_Verification', 'Valid', 'Declined', 'Revoked']
+        && data.creatorType in ['citizen', 'business', 'government']
+        && data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 60
+        && data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 120
+        && isValidOptionalString(data, 'creatorLegalDocId', 60)
+        && isValidOptionalString(data, 'creatorDocAprId', 60)
+        && isValidOptionalBool(data, 'enteredByGovWorker')
+        && isValidOptionalString(data, 'govBuildingId', 128)
+        && isValidOptionalString(data, 'govBuildingDocId', 40)
+        && isValidOptionalString(data, 'govBuildingName', 120)
+        && isValidOptionalString(data, 'bookRef', 80)
+        && isValidOptionalString(data, 'exactPageLetters', 4000)
+        && data.requiredSigners is list && data.requiredSigners.size() <= 30
+        && data.linkedDocs is list && data.linkedDocs.size() <= 40
+        && data.madeByMark is string && data.madeByMark.size() >= 1 && data.madeByMark.size() <= 80
+        && isValidOptionalString(data, 'approvedByMark', 80)
+        && isValidOptionalString(data, 'notes', 400)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Finance Record Validation (Partitioned by `kind` to stay well under
     // Firestore's 1,000-expression evaluation limit per request)
@@ -1496,6 +1535,32 @@ service cloud.firestore {
             'totalEmr', 'totalIon', 'status', 'note', 'createdAt', 'updatedAt'
           ]);
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(billId) && (isAdmin() || isRegistryMember(registryId));
+      }
+
+      match /legalDocs/{legalDocId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(legalDocId) && (isAdmin() || isRegistryMember(registryId));
+        allow list: if isSignedIn() && (isAdmin() || isRegistryMember(registryId));
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(legalDocId)
+          && (isAdmin() || isRegistryMember(registryId))
+          && isValidLegalDoc(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(legalDocId)
+          && (isAdmin() || isRegistryMember(registryId))
+          && isValidLegalDoc(incoming())
+          && incoming().signMode == existing().signMode
+          && incoming().creatorType == existing().creatorType
+          && incoming().madeByMark == existing().madeByMark
+          && isValidImmutableCreatedAt()
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'docId', 'legalType', 'title', 'info', 'status',
+            'creatorId', 'creatorName', 'creatorLegalDocId', 'creatorDocAprId',
+            'enteredByGovWorker', 'govBuildingId', 'govBuildingDocId', 'govBuildingName',
+            'bookRef', 'exactPageLetters', 'requiredSigners', 'linkedDocs',
+            'approvedByMark', 'notes', 'createdAt', 'updatedAt'
+          ]);
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(legalDocId) && (isAdmin() || isRegistryMember(registryId));
       }
     }
 

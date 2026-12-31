@@ -14,6 +14,7 @@ import {
   Nfc,
   Plus,
   Receipt,
+  Scale,
   ShieldCheck,
   Store,
   X,
@@ -50,6 +51,8 @@ import { queueCardCashbackIfEligible } from '../lib/cardRewards';
 import { TransactionRefundControl } from './TransactionRefundControl';
 import { BillItemsEditor } from './BillItemsEditor';
 import { BillReceiptModal } from './BillReceiptModal';
+import { LegalDocsView } from './LegalDocsView';
+import { getBusinessPendingLegalDocCount } from '../lib/legalDocs';
 import {
   buildSyntheticBillFromTx,
   calculateBillTotals,
@@ -117,6 +120,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
     paymentRequests,
     bills,
     taxBills,
+    legalDocs,
     operatorSession,
     isRegistryOwner,
     upsertDoc,
@@ -143,6 +147,7 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
 
   const [selectedMerchantId, setSelectedMerchantId] = useState<string>('');
   const [showRegisterForm, setShowRegisterForm] = useState<boolean>(false);
+  const [showLegalDocs, setShowLegalDocs] = useState<boolean>(false);
   const [posMode, setPosMode] = useState<'quickpay' | 'card' | 'paynum' | 'cash'>('quickpay');
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState<PosReceipt | null>(null);
@@ -2329,15 +2334,47 @@ export function MerchantHubView({ scopedCitizenDocId }: MerchantHubViewProps) {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowRegisterForm((v) => !v)}
-          className="min-h-[42px] px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          <span>{showRegisterForm && visibleMerchants.length > 0 ? 'Close Registration' : 'Register Business'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {activeMerchant && (
+            <button
+              type="button"
+              onClick={() => setShowLegalDocs((v) => !v)}
+              className={`min-h-[42px] px-4 py-2 text-xs font-semibold rounded-xl border flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                showLegalDocs
+                  ? 'bg-indigo-700 text-white border-indigo-700'
+                  : 'bg-white text-indigo-800 border-indigo-200 hover:bg-indigo-50'
+              }`}
+            >
+              <Scale className="w-4 h-4" />
+              <span>{showLegalDocs ? 'Close Legal Docs' : 'Legal Docs'}</span>
+              {getBusinessPendingLegalDocCount(legalDocs, activeMerchant) > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-500 text-white">
+                  {getBusinessPendingLegalDocCount(legalDocs, activeMerchant)}
+                </span>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowRegisterForm((v) => !v)}
+            className="min-h-[42px] px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{showRegisterForm && visibleMerchants.length > 0 ? 'Close Registration' : 'Register Business'}</span>
+          </button>
+        </div>
       </div>
+
+      {/* Business Legal Docs Panel */}
+      {showLegalDocs && activeMerchant && (
+        <div className="bg-slate-50 border border-indigo-200 rounded-2xl p-4 sm:p-5">
+          <LegalDocsView
+            portalMode="business"
+            scopedMerchant={activeMerchant}
+            compact
+          />
+        </div>
+      )}
 
       {/* Business Registration Form */}
       {shouldShowRegistration && (

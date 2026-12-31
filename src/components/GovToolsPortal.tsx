@@ -49,6 +49,8 @@ import { UiThemeButton } from './UiThemeProvider';
 import { UnifiedAtlasAndPlotsView } from './UnifiedAtlasAndPlotsView';
 import { MoneyItemCalculatorPanel } from './MoneyItemCalculatorPanel';
 import { CitizenBillsAndHistoryView } from './CitizenBillsAndHistoryView';
+import { LegalDocsView } from './LegalDocsView';
+import { getGovPendingLegalDocCount } from '../lib/legalDocs';
 
 type GovTab =
   | 'overview'
@@ -63,6 +65,7 @@ type GovTab =
   | 'agent_settlements'
   | 'bank'
   | 'all_bills'
+  | 'legal_docs'
   | 'calculator'
   | 'merchants'
   | 'requests_alerts';
@@ -83,6 +86,7 @@ export function GovToolsPortal() {
     bankRequests,
     bankAlerts,
     taxBills,
+    legalDocs,
     staff,
     activeCitizen,
     lockedAppMode,
@@ -125,6 +129,7 @@ export function GovToolsPortal() {
   const bankReqAlertCount =
     bankRequests.filter((r) => r.requestType === 'BranchTransfer' && r.status === 'Pending')
       .length + bankAlerts.filter((a) => !a.read && a.severity === 'high').length;
+  const legalDocsPendingCount = getGovPendingLegalDocCount(legalDocs);
 
   // Strictly obey role allowedTools — workers ONLY see tools explicitly granted to their role and nothing else
   const canUseUniversalDocSearch = Boolean(operatorSession && hasTool('doc_search'));
@@ -324,6 +329,19 @@ export function GovToolsPortal() {
             allowed: hasTool('bank') || hasTool('taxes') || hasTool('citizens') || hasTool('doc_search'),
           },
           {
+            id: 'legal_docs',
+            label: 'Legal Docs (Book & E-Sign)',
+            icon: Scale,
+            count: legalDocsPendingCount > 0 ? legalDocsPendingCount : undefined,
+            allowed:
+              hasTool('citizens') ||
+              hasTool('approvals') ||
+              hasTool('plots') ||
+              hasTool('doc_search') ||
+              hasTool('overview') ||
+              hasTool('bank'),
+          },
+          {
             id: 'bank',
             label:
               hasTool('bank') && !hasTool('taxes')
@@ -358,7 +376,7 @@ export function GovToolsPortal() {
     return allGroups
       .map((g) => ({ ...g, items: g.items.filter((i) => i.allowed) }))
       .filter((g) => g.items.length > 0);
-  }, [operatorSession, hasTool, canUseUniversalDocSearch, pendingCount, bankReqAlertCount]);
+  }, [operatorSession, hasTool, canUseUniversalDocSearch, pendingCount, bankReqAlertCount, legalDocsPendingCount]);
 
   const permittedTabIds = useMemo(
     () => groups.flatMap((g) => g.items.map((i) => i.id)),
@@ -764,6 +782,7 @@ export function GovToolsPortal() {
             (hasTool('bank') || hasTool('taxes') || hasTool('citizens') || hasTool('doc_search')) && (
               <CitizenBillsAndHistoryView allowCashRegistration />
             )}
+          {tab === 'legal_docs' && <LegalDocsView portalMode="gov_office" />}
           {tab === 'calculator' && <MoneyItemCalculatorPanel emrPerIon={emrPerIon} />}
           {tab === 'merchants' && (hasTool('bank') || hasTool('taxes')) && (
             <MerchantHubView />
