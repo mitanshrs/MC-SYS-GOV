@@ -3039,6 +3039,7 @@ export function CivicBankView({
           billDocId: createdMatUpiBill?.docId,
           note: upiMemo.trim() || undefined,
           timestamp: nowStr(),
+          citizens,
         });
 
         setUpiMemo('');
@@ -3233,6 +3234,7 @@ export function CivicBankView({
         billDocId: createdUpiBill?.docId,
         note: upiMemo.trim() || undefined,
         timestamp: nowStr(),
+        citizens,
       });
       const ptsEarned = await awardRewardPointsForSpend({
         upsertDoc,

@@ -1,0 +1,929 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Cloud,
+  CloudUpload,
+  Download,
+  KeyRound,
+  Lock,
+  Pencil,
+  RefreshCw,
+  ShieldCheck,
+  ShieldOff,
+  Smartphone,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type {
+  ChatBackupEncryptionKind,
+  ChatBackupRecord,
+  ChatEncryptionMode,
+  CitizenDeviceKeyEntry,
+  CivicMessage,
+} from '../types/civic';
+import {
+  buildDeviceTransferBundle,
+  parseDeviceTransferBundle,
+  StoredChatKeyPair,
+  triggerJsonDownload,
+} from '../lib/chatCrypto';
+import {
+  exportLocalDevicePhotosAsBase64,
+  ExportedDevicePhoto,
+} from '../lib/devicePhotoStore';
+import {
+  createEncryptedCloudBackup,
+  decryptCloudBackupRecord,
+  deleteEncryptedCloudBackup,
+  listEncryptedCloudBackups,
+} from '../lib/chatCloudBackup';
+
+interface ChatEncryptionModalProps {
+  citizenDocId: string;
+  citizenUsername: string;
+  activeMode: ChatEncryptionMode;
+  currentDeviceId: string;
+  registeredDevices: CitizenDeviceKeyEntry[];
+  czKeyReady: boolean;
+  czFingerprint: string;
+  deviceKeyPair: StoredChatKeyPair | null;
+  devicePrivateKey: CryptoKey | null;
+  allMessages: CivicMessage[];
+  archiveCount: number;
+  localPhotoCount: number;
+  busy: boolean;
+  onClose: () => void;
+  onSelectMode: (mode: ChatEncryptionMode) => Promise<void>;
+  onGenerateDeviceKey: () => Promise<StoredChatKeyPair | null>;
+  onRenameDevice: (label: string) => Promise<void>;
+  onRemoveDevice: (deviceId: string) => Promise<void>;
+  onImportBundle: (
+    keyPair: StoredChatKeyPair,
+    messages: CivicMessage[],
+    photos: ExportedDevicePhoto[]
+  ) => Promise<void>;
+  onRestoreCloudBackup: (
+    messages: CivicMessage[],
+    restoredKeyPair: StoredChatKeyPair | null
+  ) => Promise<void>;
+  onClearArchive: () => void;
+  notify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
+}
+
+export function ChatEncryptionModal({
+  citizenDocId,
+  citizenUsername,
+  activeMode,
+  currentDeviceId,
+  registeredDevices,
+  czKeyReady,
+  czFingerprint,
+  deviceKeyPair,
+  devicePrivateKey,
+  allMessages,
+  archiveCount,
+  localPhotoCount,
+  busy,
+  onClose,
+  onSelectMode,
+  onGenerateDeviceKey,
+  onRenameDevice,
+  onRemoveDevice,
+  onImportBundle,
+  onRestoreCloudBackup,
+  onClearArchive,
+  notify,
+}: ChatEncryptionModalProps) {
+  const [exportPassphrase, setExportPassphrase] = useState('');
+  const [exporting, setExporting] = useState(false);
+
+  const [importPassphrase, setImportPassphrase] = useState('');
+  const [pendingRawJson, setPendingRawJson] = useState('');
+  const [needsPassphrase, setNeedsPassphrase] = useState(false);
+  const [importError, setImportError] = useState('');
+  const [importing, setImporting] = useState(false);
+
+  // Encrypted Cloud Backup (Database — strictly unreadable ciphertext)
+  const [cloudLabel, setCloudLabel] = useState('');
+  const [cloudEncKind, setCloudEncKind] = useState<ChatBackupEncryptionKind>('passphrase_aes_gcm');
+  const [cloudPassphrase, setCloudPassphrase] = useState('');
+  const [cloudIncludeDeviceKey, setCloudIncludeDeviceKey] = useState(false);
+  const [cloudBackups, setCloudBackups] = useState<ChatBackupRecord[]>([]);
+  const [loadingCloudBackups, setLoadingCloudBackups] = useState(false);
+  const [savingCloudBackup, setSavingCloudBackup] = useState(false);
+  const [cloudError, setCloudError] = useState('');
+  const [restoreTargetId, setRestoreTargetId] = useState<string | null>(null);
+  const [restorePassphrase, setRestorePassphrase] = useState('');
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [confirmDeleteBackupId, setConfirmDeleteBackupId] = useState<string | null>(null);
+
+  // Multi-device label & revoke state
+  const [editingDeviceLabel, setEditingDeviceLabel] = useState(false);
+  const [deviceLabelDraft, setDeviceLabelDraft] = useState(deviceKeyPair?.deviceLabel || '');
+  const [confirmRemoveDeviceId, setConfirmRemoveDeviceId] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const encryptedMessageCount = useMemo(
+    () => allMessages.filter((m) => Boolean(m.encrypted && m.ciphertext && m.iv)).length,
+    [allMessages]
+  );
+
+  const loadCloudBackups = useCallback(async () => {
+    setLoadingCloudBackups(true);
+    setCloudError('');
+    try {
+      const list = await listEncryptedCloudBackups(citizenDocId);
+      setCloudBackups(list);
+    } catch {
+      setCloudError('Could not load saved encrypted backups.');
+    } finally {
+      setLoadingCloudBackups(false);
+    }
+  }, [citizenDocId]);
+
+  useEffect(() => {
+    void loadCloudBackups();
+  }, [loadCloudBackups]);
+
+  const handleSaveCloudBackup = async () => {
+    setCloudError('');
+    if (cloudEncKind === 'passphrase_aes_gcm' && cloudPassphrase.trim().length < 6) {
+      setCloudError('Enter a backup passphrase of at least 6 characters.');
+      return;
+    }
+    setSavingCloudBackup(true);
+    try {
+      const res = await createEncryptedCloudBackup({
+        citizenDocId,
+        label: cloudLabel.trim() || undefined,
+        encryptionKind: cloudEncKind,
+        passphrase: cloudEncKind === 'passphrase_aes_gcm' ? cloudPassphrase : undefined,
+        includeDeviceKey: cloudEncKind === 'passphrase_aes_gcm' && cloudIncludeDeviceKey,
+        deviceKeyPair,
+        messages: allMessages,
+      });
+      if (!res.ok) {
+        setCloudError(res.error);
+        return;
+      }
+      setCloudBackups((prev) => [res.record, ...prev]);
+      setCloudLabel('');
+      setCloudPassphrase('');
+      setCloudIncludeDeviceKey(false);
+      notify(
+        `Saved unreadable encrypted backup (${res.record.messageCount} messages) to database.`,
+        'success'
+      );
+    } finally {
+      setSavingCloudBackup(false);
+    }
+  };
+
+  const handleRestoreCloudBackup = async (record: ChatBackupRecord, passphrase?: string) => {
+    setCloudError('');
+    setRestoringId(record.id);
+    try {
+      const res = await decryptCloudBackupRecord({
+        record,
+        expectedCitizenDocId: citizenDocId,
+        passphrase,
+        devicePrivateKey,
+      });
+      if (!res.ok) {
+        if (res.needsPassphrase) {
+          setRestoreTargetId(record.id);
+        }
+        setCloudError(res.error);
+        return;
+      }
+      await onRestoreCloudBackup(res.messages, res.deviceKeyPair);
+      setRestoreTargetId(null);
+      setRestorePassphrase('');
+      notify(
+        res.deviceKeyPair
+          ? `Restored device key + ${res.messages.length} encrypted messages from backup.`
+          : `Restored ${res.messages.length} encrypted messages from backup.`,
+        'success'
+      );
+    } finally {
+      setRestoringId(null);
+    }
+  };
+
+  const handleDeleteCloudBackup = async (backupId: string) => {
+    setCloudError('');
+    try {
+      await deleteEncryptedCloudBackup(backupId);
+      setCloudBackups((prev) => prev.filter((b) => b.id !== backupId));
+      setConfirmDeleteBackupId(null);
+      notify('Deleted encrypted database backup.', 'info');
+    } catch {
+      setCloudError('Could not delete backup.');
+    }
+  };
+
+  const handleExport = async (includeAllData: boolean) => {
+    if (!deviceKeyPair) {
+      notify('Create a Device Encryption+ key first to download device data.', 'error');
+      return;
+    }
+    setExporting(true);
+    try {
+      const photos = includeAllData
+        ? await exportLocalDevicePhotosAsBase64(citizenDocId)
+        : undefined;
+      const bundle = await buildDeviceTransferBundle({
+        deviceKeyPair,
+        includeMessages: includeAllData ? allMessages : undefined,
+        includePhotos: photos && photos.length > 0 ? photos : undefined,
+        passphrase: exportPassphrase.trim() || undefined,
+      });
+      const safeCz = citizenDocId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const suffix = includeAllData ? 'device-data' : 'device-key';
+      const dateStr = new Date().toISOString().slice(0, 10);
+      triggerJsonDownload(`${safeCz}_${suffix}_${dateStr}.json`, bundle);
+      notify(
+        includeAllData
+          ? `Downloaded device key + ${allMessages.length} messages${
+              photos && photos.length > 0 ? ` + ${photos.length} local photos` : ''
+            }.`
+          : 'Downloaded device-stored encryption key.',
+        'success'
+      );
+    } catch {
+      notify('Could not build backup file.', 'error');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const runImport = async (rawJson: string, passphrase?: string) => {
+    setImportError('');
+    setNeedsPassphrase(false);
+    setImporting(true);
+    try {
+      const res = await parseDeviceTransferBundle({
+        rawJson,
+        passphrase,
+        expectedCitizenDocId: citizenDocId,
+      });
+      if (!res.ok) {
+        if (res.needsPassphrase) {
+          setNeedsPassphrase(true);
+          setPendingRawJson(rawJson);
+        }
+        setImportError(res.error);
+        return;
+      }
+      if (res.citizenMismatch) {
+        notify('Backup key belonged to another CZ ID — bound safely to current citizen.', 'info');
+      }
+      await onImportBundle(res.keyPair, res.messages, res.photos);
+      setPendingRawJson('');
+      setImportPassphrase('');
+      setNeedsPassphrase(false);
+      setImportError('');
+      const parts = ['device key'];
+      if (res.messages.length > 0) parts.push(`${res.messages.length} messages`);
+      if (res.photos.length > 0) parts.push(`${res.photos.length} local photos`);
+      notify(`Transferred ${parts.join(' + ')} onto this device.`, 'success');
+    } catch {
+      setImportError('Failed to import backup file.');
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setPendingRawJson(text);
+      await runImport(text, importPassphrase);
+    } catch {
+      setImportError('Could not read the selected file.');
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-xl bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[88vh]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+              <KeyRound className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span className="truncate">Message Encryption &amp; Key Transfer</span>
+            </h3>
+            <p className="text-[11px] text-slate-500 truncate">
+              {citizenUsername} ({citizenDocId})
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer shrink-0"
+            aria-label="Close"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          {/* Encryption Mode Selector (None / Normal / Plus) */}
+          <div className="space-y-2.5">
+            <h4 className="text-xs font-bold text-slate-900">Choose Encryption Type</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {/* None (Plain Text) */}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void onSelectMode('none')}
+                className={`text-left p-3 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${
+                  activeMode === 'none'
+                    ? 'bg-slate-100 border-slate-500 ring-1 ring-slate-500'
+                    : 'bg-white border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                    <ShieldOff className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                    <span>None</span>
+                  </span>
+                  {activeMode === 'none' && (
+                    <CheckCircle2 className="w-4 h-4 text-slate-700 shrink-0" />
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-600 leading-snug">
+                  Shows <strong>Plain Text</strong>. Sends unencrypted messages directly to the database.
+                </p>
+                <p className="text-[10px] font-mono text-slate-500">Encryption inactive</p>
+              </button>
+
+              {/* Normal (CZ Encryption) */}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void onSelectMode('cz')}
+                className={`text-left p-3 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${
+                  activeMode === 'cz'
+                    ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-400'
+                    : 'bg-white border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                    <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <span>Normal</span>
+                  </span>
+                  {activeMode === 'cz' && (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-600 leading-snug">
+                  <strong>CZ ID (Database)</strong>. Readable on every device signed into your CZ ID.
+                </p>
+                <p className="text-[10px] font-mono text-slate-500 break-all">
+                  {czKeyReady ? `Active · ${czFingerprint}` : 'Initializing key...'}
+                </p>
+              </button>
+
+              {/* Plus (Device Encryption+) */}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void onSelectMode('device')}
+                className={`text-left p-3 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${
+                  activeMode === 'device'
+                    ? 'bg-indigo-50 border-indigo-400 ring-1 ring-indigo-400'
+                    : 'bg-white border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                    <ShieldCheck className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                    <span>Plus</span>
+                  </span>
+                  {activeMode === 'device' && (
+                    <CheckCircle2 className="w-4 h-4 text-indigo-700 shrink-0" />
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-600 leading-snug">
+                  <strong>Device (Local)</strong>. Sends via CZ first (unread-safe), then converts to device-only Encryption+ once read.
+                </p>
+                <p className="text-[10px] font-mono text-slate-500 break-all">
+                  {deviceKeyPair
+                    ? `On device · ${deviceKeyPair.fingerprint}`
+                    : 'Auto-created when both open chat'}
+                </p>
+              </button>
+            </div>
+          </div>
+
+          {/* Registered Devices (Multi-Device Support for Encryption+) */}
+          <div className="bg-indigo-50/50 border border-indigo-200 rounded-xl p-3.5 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                  <Smartphone className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                  <span>Registered Devices ({registeredDevices.length}/10)</span>
+                </h4>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Encryption+ messages wrap for <strong>every registered device</strong> here. Remove a lost device so future Encryption+ messages exclude it.
+                </p>
+              </div>
+              {!deviceKeyPair && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onGenerateDeviceKey()}
+                  className="px-2.5 py-1 text-[11px] font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  Register This Device
+                </button>
+              )}
+            </div>
+
+            {deviceKeyPair && editingDeviceLabel && (
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={deviceLabelDraft}
+                  onChange={(e) => setDeviceLabelDraft(e.target.value)}
+                  placeholder="Device name (e.g. Home PC, Phone)"
+                  className="flex-1 min-w-0 px-2.5 py-1 text-xs bg-white border border-indigo-300 rounded-lg"
+                />
+                <button
+                  type="button"
+                  disabled={busy || !deviceLabelDraft.trim()}
+                  onClick={() => {
+                    void onRenameDevice(deviceLabelDraft.trim()).then(() => {
+                      setEditingDeviceLabel(false);
+                    });
+                  }}
+                  className="px-2.5 py-1 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingDeviceLabel(false)}
+                  className="px-2 py-1 text-xs font-semibold text-slate-600 bg-white border border-slate-200 rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+
+            {registeredDevices.length === 0 ? (
+              <p className="text-[11px] text-slate-500">
+                No device keys registered yet. Normal (CZ ID) messages work across all devices automatically.
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {registeredDevices.map((dev) => {
+                  const isThis =
+                    dev.deviceId === currentDeviceId ||
+                    (deviceKeyPair && dev.publicKeyJwk === deviceKeyPair.publicKeyJwk);
+                  const isConfirm = confirmRemoveDeviceId === dev.deviceId;
+                  return (
+                    <div
+                      key={dev.deviceId}
+                      className={`bg-white border rounded-lg px-2.5 py-2 flex items-center justify-between gap-2 ${
+                        isThis ? 'border-indigo-300' : 'border-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-bold text-slate-900 truncate flex items-center gap-1.5">
+                          <span className="truncate">{dev.label || dev.deviceId}</span>
+                          {isThis && (
+                            <span className="text-[9px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded px-1.5 py-0.5 shrink-0">
+                              This device
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-[10px] font-mono text-slate-500 truncate">
+                          {dev.fingerprint}
+                          {dev.updatedAt
+                            ? ` · ${new Date(dev.updatedAt).toLocaleDateString()}`
+                            : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isThis && deviceKeyPair && !editingDeviceLabel && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeviceLabelDraft(dev.label || deviceKeyPair.deviceLabel || '');
+                              setEditingDeviceLabel(true);
+                            }}
+                            className="p-1 text-slate-500 hover:text-indigo-700 rounded cursor-pointer"
+                            title="Rename this device"
+                            aria-label="Rename this device"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {isConfirm ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                void onRemoveDevice(dev.deviceId).then(() => {
+                                  setConfirmRemoveDeviceId(null);
+                                });
+                              }}
+                              className="px-1.5 py-1 text-[10px] font-semibold text-white bg-red-700 hover:bg-red-800 rounded cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveDeviceId(null)}
+                              className="px-1.5 py-1 text-[10px] font-semibold text-slate-600 bg-slate-100 rounded cursor-pointer"
+                            >
+                              No
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemoveDeviceId(dev.deviceId)}
+                            className="p-1 text-slate-400 hover:text-red-700 rounded cursor-pointer"
+                            title="Revoke device"
+                            aria-label={`Remove ${dev.label || dev.deviceId}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Encrypted Database Backup (Unreadable ciphertext stored in Firestore) */}
+          <div className="bg-emerald-50/60 border border-emerald-200 rounded-xl p-3.5 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                  <Cloud className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  <span>Encrypted Database Backup (Unreadable)</span>
+                </h4>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Backs up your Encryption+ &amp; local encrypted messages ({encryptedMessageCount}) to the database as double-encrypted ciphertext — completely unreadable in storage.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={loadingCloudBackups}
+                onClick={() => void loadCloudBackups()}
+                className="p-1.5 text-slate-500 hover:text-emerald-800 rounded-lg cursor-pointer shrink-0"
+                title="Refresh backups"
+                aria-label="Refresh backups"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingCloudBackups ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCloudEncKind('passphrase_aes_gcm');
+                  setCloudError('');
+                }}
+                className={`text-left px-2.5 py-2 rounded-lg border text-[11px] cursor-pointer ${
+                  cloudEncKind === 'passphrase_aes_gcm'
+                    ? 'bg-white border-emerald-500 ring-1 ring-emerald-500 text-slate-900'
+                    : 'bg-white/70 border-slate-200 text-slate-600 hover:bg-white'
+                }`}
+              >
+                <p className="font-bold">Passphrase Locked</p>
+                <p className="text-[10px] text-slate-500">Restore on any device with your passphrase</p>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCloudEncKind('device_hybrid');
+                  setCloudIncludeDeviceKey(false);
+                  setCloudError('');
+                }}
+                className={`text-left px-2.5 py-2 rounded-lg border text-[11px] cursor-pointer ${
+                  cloudEncKind === 'device_hybrid'
+                    ? 'bg-white border-indigo-500 ring-1 ring-indigo-500 text-slate-900'
+                    : 'bg-white/70 border-slate-200 text-slate-600 hover:bg-white'
+                }`}
+              >
+                <p className="font-bold">Device Key Locked</p>
+                <p className="text-[10px] text-slate-500">Unlocks only with this device key</p>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="text"
+                maxLength={80}
+                value={cloudLabel}
+                onChange={(e) => setCloudLabel(e.target.value)}
+                placeholder="Backup label (optional)"
+                className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
+              />
+              {cloudEncKind === 'passphrase_aes_gcm' && (
+                <input
+                  type="password"
+                  value={cloudPassphrase}
+                  onChange={(e) => setCloudPassphrase(e.target.value)}
+                  placeholder="Passphrase (min 6 chars) *"
+                  className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
+                />
+              )}
+            </div>
+
+            {cloudEncKind === 'passphrase_aes_gcm' && deviceKeyPair && (
+              <label className="flex items-start gap-2 text-[11px] text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cloudIncludeDeviceKey}
+                  onChange={(e) => setCloudIncludeDeviceKey(e.target.checked)}
+                  className="mt-0.5 accent-emerald-700 rounded cursor-pointer"
+                />
+                <span>
+                  Also include my <strong>Device Encryption+ key</strong> inside this passphrase-locked backup (still unreadable in the database).
+                </span>
+              </label>
+            )}
+
+            <button
+              type="button"
+              disabled={
+                savingCloudBackup ||
+                (cloudEncKind === 'device_hybrid' && !deviceKeyPair)
+              }
+              onClick={() => void handleSaveCloudBackup()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer disabled:opacity-50"
+            >
+              <CloudUpload className="w-3.5 h-3.5" />
+              <span>{savingCloudBackup ? 'Encrypting & Backing Up...' : 'Backup Encrypted Messages'}</span>
+            </button>
+
+            {cloudError && (
+              <p className="text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
+                {cloudError}
+              </p>
+            )}
+
+            {cloudBackups.length > 0 && (
+              <div className="space-y-1.5 pt-1 border-t border-emerald-200/80">
+                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                  Saved Encrypted Backups ({cloudBackups.length})
+                </p>
+                {cloudBackups.map((bk) => {
+                  const isPass = bk.encryptionKind === 'passphrase_aes_gcm';
+                  const isConfirmDel = confirmDeleteBackupId === bk.id;
+                  const isPromptPass = restoreTargetId === bk.id;
+                  const dateLabel = bk.createdAtIso
+                    ? new Date(bk.createdAtIso).toLocaleString()
+                    : '';
+                  return (
+                    <div
+                      key={bk.id}
+                      className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-bold text-slate-900 truncate">
+                            {bk.label || 'Encrypted Backup'}
+                          </p>
+                          <p className="text-[10px] text-slate-500 break-words">
+                            {bk.messageCount} msg{bk.messageCount === 1 ? '' : 's'} ·{' '}
+                            {isPass ? 'Passphrase Locked' : 'Device Key Locked'}
+                            {bk.includesDeviceKey ? ' · Includes Key' : ''}
+                            {dateLabel ? ` · ${dateLabel}` : ''}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={restoringId === bk.id}
+                            onClick={() => {
+                              if (isPass) {
+                                setRestoreTargetId(isPromptPass ? null : bk.id);
+                                setRestorePassphrase('');
+                                setCloudError('');
+                              } else {
+                                void handleRestoreCloudBackup(bk);
+                              }
+                            }}
+                            className="px-2 py-1 text-[10px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded cursor-pointer disabled:opacity-50"
+                          >
+                            {restoringId === bk.id ? 'Restoring...' : 'Restore'}
+                          </button>
+                          {isConfirmDel ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteCloudBackup(bk.id)}
+                                className="px-1.5 py-1 text-[10px] font-semibold text-white bg-red-700 hover:bg-red-800 rounded cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteBackupId(null)}
+                                className="px-1.5 py-1 text-[10px] font-semibold text-slate-600 bg-slate-100 rounded cursor-pointer"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteBackupId(bk.id)}
+                              className="p-1 text-slate-400 hover:text-red-700 rounded cursor-pointer"
+                              aria-label="Delete backup"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {isPromptPass && (
+                        <div className="flex gap-1.5">
+                          <input
+                            type="password"
+                            value={restorePassphrase}
+                            onChange={(e) => setRestorePassphrase(e.target.value)}
+                            placeholder="Enter backup passphrase"
+                            className="flex-1 min-w-0 px-2.5 py-1 text-[11px] bg-slate-50 border border-slate-300 rounded-lg"
+                          />
+                          <button
+                            type="button"
+                            disabled={restoringId === bk.id || !restorePassphrase.trim()}
+                            onClick={() => void handleRestoreCloudBackup(bk, restorePassphrase)}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer disabled:opacity-50"
+                          >
+                            Unlock
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Download / Export Device Data (Key + Messages + Local Photos) */}
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                  <Smartphone className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                  <span>Download Device Data (Key, Messages &amp; Photos)</span>
+                </h4>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Exports <strong>only your device-stored key</strong> (never the CZ key), plus optionally all messages ({allMessages.length}) and local on-device direct photos ({localPhotoCount}).
+                </p>
+              </div>
+            </div>
+
+            {!deviceKeyPair ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void onGenerateDeviceKey()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Create Device Key on This Device</span>
+              </button>
+            ) : (
+              <>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Optional Backup Passphrase
+                  </label>
+                  <input
+                    type="password"
+                    value={exportPassphrase}
+                    onChange={(e) => setExportPassphrase(e.target.value)}
+                    placeholder="Leave blank for plain JSON, or set a passphrase to lock the key file"
+                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-700/20"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={exporting}
+                    onClick={() => void handleExport(false)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-800 bg-white hover:bg-indigo-50 border border-indigo-200 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download Device Key</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exporting}
+                    onClick={() => void handleExport(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>
+                      Download Device Data ({allMessages.length} msgs · {localPhotoCount} photos)
+                    </span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Transfer / Import Device Data */}
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-3">
+            <div>
+              <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                <Upload className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span>Transfer Device Data to This Device</span>
+              </h4>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                Import a downloaded device-data file (`.json`) to restore your device key, messages, and local on-device photos onto this device.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={(e) => void handleFileChange(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{importing ? 'Importing...' : 'Choose Backup File (.json)'}</span>
+              </button>
+              {archiveCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearArchive}
+                  className="text-[11px] font-semibold text-slate-500 hover:text-red-700 cursor-pointer"
+                >
+                  Clear local archive ({archiveCount})
+                </button>
+              )}
+            </div>
+
+            {needsPassphrase && (
+              <div className="space-y-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg">
+                <p className="text-[11px] font-semibold text-amber-900">
+                  Enter passphrase to unlock this backup file:
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={importPassphrase}
+                    onChange={(e) => setImportPassphrase(e.target.value)}
+                    placeholder="Backup passphrase"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white border border-amber-300 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    disabled={importing || !importPassphrase.trim()}
+                    onClick={() => void runImport(pendingRawJson, importPassphrase)}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    Unlock &amp; Import
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {importError && !needsPassphrase && (
+              <p className="text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
+                {importError}
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

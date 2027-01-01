@@ -1076,6 +1076,7 @@ export function BankPayView({
               billDocId: createdMatBill?.docId,
               note: memoClean || undefined,
               timestamp,
+              citizens,
             });
           }
 
@@ -1267,6 +1268,7 @@ export function BankPayView({
             billDocId: createdSendBill?.docId,
             note: memoClean || undefined,
             timestamp,
+            citizens,
           });
         }
 
@@ -1613,6 +1615,7 @@ export function BankPayView({
               billDocId: finalPnBillDocId,
               note: matchedPayRequest.paymentNote || undefined,
               timestamp,
+              citizens,
             });
           }
         }

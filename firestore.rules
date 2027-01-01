@@ -188,7 +188,7 @@ service cloud.firestore {
 
     function isValidCitizen(data) {
       return data.keys().hasAll(['docId', 'username', 'setupCode', 'setupClaimed', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'pinMode', 'otpPinDigits', 'otpPinSeed', 'otpPinLockedHash', 'otpPinLockedWindow', 'otpPinLockedUntil', 'otpPinLockedForAction', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'defaultSendSourceKey', 'defaultPayNumSourceKey', 'defaultBillsBankAccountId', 'defaultBillsTaxCurrency', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['docId', 'username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'pinMode', 'otpPinDigits', 'otpPinSeed', 'otpPinLockedHash', 'otpPinLockedWindow', 'otpPinLockedUntil', 'otpPinLockedForAction', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'defaultSendSourceKey', 'defaultPayNumSourceKey', 'defaultBillsBankAccountId', 'defaultBillsTaxCurrency', 'chatEncryptionMode', 'chatCzPublicKeyJwk', 'chatDevicePublicKeyJwk', 'chatDeviceKeys', 'chatKeyUpdatedAt', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'madeByMark', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
         && data.docId is string && data.docId.size() >= 3 && data.docId.size() <= 40
         && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
         && data.setupCode is string && data.setupCode.size() >= 4 && data.setupCode.size() <= 32
@@ -215,6 +215,11 @@ service cloud.firestore {
         && (!('defaultPayNumSourceKey' in data) || data.defaultPayNumSourceKey == null || (data.defaultPayNumSourceKey is string && data.defaultPayNumSourceKey.size() <= 160))
         && (!('defaultBillsBankAccountId' in data) || data.defaultBillsBankAccountId == null || (data.defaultBillsBankAccountId is string && data.defaultBillsBankAccountId.size() <= 128))
         && (!('defaultBillsTaxCurrency' in data) || data.defaultBillsTaxCurrency == null || data.defaultBillsTaxCurrency in ['EMR', 'MAT'])
+        && (!('chatEncryptionMode' in data) || data.chatEncryptionMode == null || data.chatEncryptionMode in ['none', 'cz', 'device'])
+        && isValidOptionalString(data, 'chatCzPublicKeyJwk', 2000)
+        && isValidOptionalString(data, 'chatDevicePublicKeyJwk', 2000)
+        && isValidBoundedList(data, 'chatDeviceKeys', 10)
+        && isValidOptionalString(data, 'chatKeyUpdatedAt', 40)
         && data.homeAreaCode is string && data.homeAreaCode.size() >= 1 && data.homeAreaCode.size() <= 40
         && data.standing in ['Good Standing', 'Flagged', 'Restricted']
         && data.bannedCityCodes is list && data.bannedCityCodes.size() <= 50
@@ -658,11 +663,77 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidChatKey(data) {
+      return data.keys().hasOnly(['citizenDocId', 'publicKeyJwk', 'privateKeyJwk', 'provisionedByOther', 'updatedAt'])
+        && data.citizenDocId is string && data.citizenDocId.size() >= 1 && data.citizenDocId.size() <= 40
+        && data.publicKeyJwk is string && data.publicKeyJwk.size() >= 20 && data.publicKeyJwk.size() <= 2000
+        && data.privateKeyJwk is string && data.privateKeyJwk.size() >= 20 && data.privateKeyJwk.size() <= 4000
+        && isValidOptionalBool(data, 'provisionedByOther')
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatBackup(data) {
+      return data.keys().hasAll([
+          'backupId', 'citizenDocId', 'messageCount', 'includesDeviceKey',
+          'encryptionKind', 'iv', 'ciphertext', 'createdAtIso', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'backupId', 'citizenDocId', 'label', 'messageCount', 'deviceKeyFingerprint',
+          'includesDeviceKey', 'encryptionKind', 'salt', 'iv', 'wrappedKey',
+          'iterations', 'ciphertext', 'createdAtIso', 'createdAt', 'updatedAt'
+        ])
+        && data.backupId is string && data.backupId.size() >= 4 && data.backupId.size() <= 64
+        && data.citizenDocId is string && data.citizenDocId.size() >= 1 && data.citizenDocId.size() <= 40
+        && isValidOptionalString(data, 'label', 80)
+        && data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 5000
+        && isValidOptionalString(data, 'deviceKeyFingerprint', 40)
+        && data.includesDeviceKey is bool
+        && data.encryptionKind in ['passphrase_aes_gcm', 'device_hybrid']
+        && (
+          (
+            data.encryptionKind == 'passphrase_aes_gcm'
+            && 'salt' in data && data.salt is string && data.salt.size() >= 8 && data.salt.size() <= 128
+            && 'iterations' in data && data.iterations is number && data.iterations >= 50000 && data.iterations <= 600000
+          )
+          || (
+            data.encryptionKind == 'device_hybrid'
+            && data.includesDeviceKey == false
+            && 'wrappedKey' in data && data.wrappedKey is string && data.wrappedKey.size() >= 20 && data.wrappedKey.size() <= 1200
+          )
+        )
+        && data.iv is string && data.iv.size() >= 8 && data.iv.size() <= 64
+        && data.ciphertext is string && data.ciphertext.size() >= 16 && data.ciphertext.size() <= 450000
+        && !data.ciphertext.matches('^data:(image|video|audio|application/octet-stream)/.*')
+        && data.createdAtIso is string && data.createdAtIso.size() >= 1 && data.createdAtIso.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidP2pSignal(data) {
+      return data.keys().hasOnly([
+          'threadId', 'participants', 'senderCitizenDocId', 'recipientCitizenDocId',
+          'kind', 'payload', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ])
+        && data.threadId is string && data.threadId.size() >= 3 && data.threadId.size() <= 90
+        && data.participants is list && data.participants.size() == 2
+        && data.senderCitizenDocId is string && data.senderCitizenDocId.size() >= 1 && data.senderCitizenDocId.size() <= 40
+        && data.recipientCitizenDocId is string && data.recipientCitizenDocId.size() >= 1 && data.recipientCitizenDocId.size() <= 40
+        && data.senderCitizenDocId != data.recipientCitizenDocId
+        && data.kind in ['ready', 'offer', 'answer', 'ice', 'photo_meta', 'bye']
+        && data.payload is string && data.payload.size() <= 8000
+        && !data.payload.matches('.*data:(image|video|audio|application/octet-stream)/.*')
+        && data.updatedAtIso is string && data.updatedAtIso.size() >= 1 && data.updatedAtIso.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidMessage(data) {
       return data.keys().hasOnly([
           'threadId', 'threadType', 'groupId', 'participants',
           'senderCitizenDocId', 'senderUsername', 'recipientCitizenDocId',
           'recipientUsername', 'kind', 'text', 'sharedItem', 'txInfo',
+          'encrypted', 'encryptionMode', 'encryptionLabel', 'ciphertext', 'iv', 'wrappedKeys',
+          'upgradeToPlusPending', 'convertedToPlusAtIso',
           'readByRecipient', 'readByCitizenDocIds', 'readAt', 'createdAtIso',
           'createdAt', 'updatedAt'
         ])
@@ -679,14 +750,34 @@ service cloud.firestore {
           || (data.get('threadType', 'dm') == 'group' && data.participants.size() >= 1 && data.participants.size() <= 30 && 'groupId' in data && data.groupId is string && data.groupId.size() >= 4 && data.groupId.size() <= 40)
         )
         && data.kind in ['text', 'share', 'tx_receipt']
+        && isValidOptionalBool(data, 'encrypted')
+        && (!('encryptionMode' in data) || data.encryptionMode in ['none', 'cz', 'device', 'mixed'])
+        && (!('encryptionLabel' in data) || data.encryptionLabel in ['Plain Text', 'Using Encryption', 'Using Encryption+'])
+        && isValidOptionalString(data, 'ciphertext', 12000)
+        && isValidOptionalString(data, 'iv', 64)
+        && (!('wrappedKeys' in data) || (data.wrappedKeys is map && data.wrappedKeys.size() >= 1 && data.wrappedKeys.size() <= 300))
+        && isValidOptionalBool(data, 'upgradeToPlusPending')
+        && isValidOptionalString(data, 'convertedToPlusAtIso', 40)
         && isValidOptionalString(data, 'text', 1500)
         && (!('text' in data) || !data.text.matches('.*data:(image|video|audio|application/octet-stream)/.*'))
+        && (!('ciphertext' in data) || !data.ciphertext.matches('.*data:(image|video|audio|application/octet-stream)/.*'))
         && (!('sharedItem' in data) || isValidMessageSharedItem(data.sharedItem))
         && (!('txInfo' in data) || isValidMessageTxInfo(data.txInfo))
         && (
-          (data.kind == 'text' && 'text' in data && data.text.size() >= 1)
-          || (data.kind == 'share' && 'sharedItem' in data)
-          || (data.kind == 'tx_receipt' && 'txInfo' in data)
+          (
+            data.get('encrypted', false) == true
+            && 'ciphertext' in data && data.ciphertext is string && data.ciphertext.size() >= 1
+            && 'iv' in data && data.iv is string && data.iv.size() >= 8
+            && 'wrappedKeys' in data && data.wrappedKeys is map && data.wrappedKeys.size() >= 1
+          )
+          || (
+            data.get('encrypted', false) == false
+            && (
+              (data.kind == 'text' && 'text' in data && data.text.size() >= 1)
+              || (data.kind == 'share' && 'sharedItem' in data)
+              || (data.kind == 'tx_receipt' && 'txInfo' in data)
+            )
+          )
         )
         && data.readByRecipient is bool
         && (!('readByCitizenDocIds' in data) || (data.readByCitizenDocIds is list && data.readByCitizenDocIds.size() <= 30))
@@ -1418,12 +1509,31 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (isRegistryMember(registryId) || isAdmin());
         allow update: if isSignedIn() && isValidId(registryId) && isValidId(citizenId)
-          && isValidCitizen(incoming())
-          && incoming().docId == existing().docId
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'pinMode', 'otpPinDigits', 'otpPinSeed', 'otpPinLockedHash', 'otpPinLockedWindow', 'otpPinLockedUntil', 'otpPinLockedForAction', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'defaultSendSourceKey', 'defaultPayNumSourceKey', 'defaultBillsBankAccountId', 'defaultBillsTaxCurrency', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
-          && (isRegistryMember(registryId) || isAdmin());
+          && (isRegistryMember(registryId) || isAdmin())
+          && incoming().docId == existing().docId
+          && (
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['chatEncryptionMode', 'chatCzPublicKeyJwk', 'chatDevicePublicKeyJwk', 'chatDeviceKeys', 'chatKeyUpdatedAt', 'updatedAt'])
+              && (!('chatEncryptionMode' in incoming()) || incoming().chatEncryptionMode == null || incoming().chatEncryptionMode in ['none', 'cz', 'device'])
+              && isValidOptionalString(incoming(), 'chatCzPublicKeyJwk', 2000)
+              && isValidOptionalString(incoming(), 'chatDevicePublicKeyJwk', 2000)
+              && isValidBoundedList(incoming(), 'chatDeviceKeys', 10)
+              && isValidOptionalString(incoming(), 'chatKeyUpdatedAt', 40)
+              && (
+                activeChatCz(registryId) == existing().docId.upper()
+                || (
+                  existing().get('chatCzPublicKeyJwk', '') == ''
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['chatCzPublicKeyJwk', 'chatKeyUpdatedAt', 'updatedAt'])
+                )
+              )
+            )
+            || (
+              isValidCitizen(incoming())
+              && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'pinMode', 'otpPinDigits', 'otpPinSeed', 'otpPinLockedHash', 'otpPinLockedWindow', 'otpPinLockedUntil', 'otpPinLockedForAction', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'defaultSendSourceKey', 'defaultPayNumSourceKey', 'defaultBillsBankAccountId', 'defaultBillsTaxCurrency', 'chatEncryptionMode', 'chatCzPublicKeyJwk', 'chatDevicePublicKeyJwk', 'chatDeviceKeys', 'chatKeyUpdatedAt', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+            )
+          );
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(citizenId) && (isRegistryMember(registryId) || isAdmin());
       }
 
@@ -1701,6 +1811,88 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(sessionUid) && request.auth.uid == sessionUid;
       }
 
+      // CZ-linked encryption key vault (read/update/delete strictly owning citizen session; create-only pre-provision allowed for missing recipient keys so Normal encryption works immediately)
+      match /chatKeys/{czDocId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(czDocId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) == czDocId;
+        allow list: if false;
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(czDocId)
+          && activeChatCz(registryId) != ''
+          && isValidChatKey(incoming())
+          && incoming().citizenDocId == czDocId
+          && incoming().updatedAt == request.time
+          && (
+            (
+              activeChatCz(registryId) == czDocId
+              && incoming().get('provisionedByOther', false) == false
+            )
+            || (
+              (isRegistryMember(registryId) || isAdmin())
+              && incoming().get('provisionedByOther', false) == true
+            )
+          );
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(czDocId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) == czDocId
+          && isValidChatKey(incoming())
+          && incoming().citizenDocId == existing().citizenDocId
+          && incoming().updatedAt == request.time;
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(czDocId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) == czDocId;
+      }
+
+      // Encrypted (unreadable) cloud backups of Encryption+ messages (strictly owning citizen session; no admin/gov bypass)
+      match /chatBackups/{backupId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(backupId)
+          && activeChatCz(registryId) != ''
+          && resource.data.citizenDocId == activeChatCz(registryId);
+        allow list: if isSignedIn() && isValidId(registryId)
+          && activeChatCz(registryId) != ''
+          && resource.data.citizenDocId == activeChatCz(registryId);
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(backupId)
+          && activeChatCz(registryId) != ''
+          && isValidChatBackup(incoming())
+          && incoming().backupId == backupId
+          && incoming().citizenDocId == activeChatCz(registryId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(backupId)
+          && activeChatCz(registryId) != ''
+          && existing().citizenDocId == activeChatCz(registryId);
+      }
+
+      // Ephemeral WebRTC signaling for direct browser-to-browser photo transfers (participants only; zero image bytes)
+      match /p2pSignals/{signalId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(signalId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) in resource.data.participants;
+        allow list: if isSignedIn() && isValidId(registryId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) in resource.data.participants;
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(signalId)
+          && activeChatCz(registryId) != ''
+          && isValidP2pSignal(incoming())
+          && incoming().senderCitizenDocId == activeChatCz(registryId)
+          && activeChatCz(registryId) in incoming().participants
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(signalId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) in existing().participants
+          && isValidP2pSignal(incoming())
+          && incoming().senderCitizenDocId == activeChatCz(registryId)
+          && incoming().participants == existing().participants
+          && incoming().threadId == existing().threadId
+          && isValidImmutableCreatedAt()
+          && incoming().updatedAt == request.time;
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(signalId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) in existing().participants;
+      }
+
       // Private group chats (strictly members only — no admin or gov bypass)
       match /messageGroups/{groupId} {
         allow get: if isSignedIn() && isValidId(registryId) && isValidId(groupId)
@@ -1793,9 +1985,30 @@ service cloud.firestore {
           && incoming().createdAtIso == existing().createdAtIso
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'readByRecipient', 'readAt', 'readByCitizenDocIds', 'createdAt', 'updatedAt'
-          ]);
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'readByRecipient', 'readAt', 'readByCitizenDocIds', 'createdAt', 'updatedAt'
+            ])
+            || (
+              // One-way upgrade from CZ Encryption -> Device Encryption+ after message is read
+              existing().get('encrypted', false) == true
+              && existing().get('encryptionMode', '') == 'cz'
+              && existing().get('upgradeToPlusPending', false) == true
+              && incoming().encrypted == true
+              && incoming().encryptionMode == 'device'
+              && incoming().encryptionLabel == 'Using Encryption+'
+              && incoming().upgradeToPlusPending == false
+              && (
+                (existing().get('threadType', 'dm') == 'dm' && incoming().readByRecipient == true)
+                || (existing().get('threadType', 'dm') == 'group' && incoming().get('readByCitizenDocIds', []).size() >= existing().participants.size())
+              )
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'encryptionMode', 'encryptionLabel', 'ciphertext', 'iv', 'wrappedKeys',
+                'upgradeToPlusPending', 'convertedToPlusAtIso',
+                'readByRecipient', 'readAt', 'readByCitizenDocIds', 'updatedAt'
+              ])
+            )
+          );
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(messageId)
           && activeChatCz(registryId) != ''
           && existing().senderCitizenDocId == activeChatCz(registryId);

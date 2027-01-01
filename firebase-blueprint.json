@@ -112,6 +112,11 @@
         "defaultPayNumSourceKey": { "type": "string", "maxLength": 160 },
         "defaultBillsBankAccountId": { "type": "string", "maxLength": 128 },
         "defaultBillsTaxCurrency": { "type": "string", "enum": ["EMR", "MAT"] },
+        "chatEncryptionMode": { "type": "string", "enum": ["none", "cz", "device"] },
+        "chatCzPublicKeyJwk": { "type": "string", "maxLength": 2000 },
+        "chatDevicePublicKeyJwk": { "type": "string", "maxLength": 2000 },
+        "chatDeviceKeys": { "type": "array", "maxItems": 10 },
+        "chatKeyUpdatedAt": { "type": "string", "maxLength": 40 },
         "homeAreaCode": { "type": "string", "minLength": 1, "maxLength": 40 },
         "standing": { "type": "string", "enum": ["Good Standing", "Flagged", "Restricted"] },
         "bannedCityCodes": { "type": "array" },
@@ -742,9 +747,62 @@
       },
       "required": ["groupId", "name", "creatorCitizenDocId", "adminCitizenDocIds", "memberCitizenDocIds", "createdAtIso", "createdAt", "updatedAt"]
     },
+    "ChatBackup": {
+      "title": "ChatBackup",
+      "description": "Double-encrypted cloud backup of a citizen's Encryption+ chat messages (and optional passphrase-locked device key). Strictly owner-only with zero plaintext readable in the database.",
+      "type": "object",
+      "properties": {
+        "backupId": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "citizenDocId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "label": { "type": "string", "maxLength": 80 },
+        "messageCount": { "type": "number", "minimum": 0, "maximum": 5000 },
+        "deviceKeyFingerprint": { "type": "string", "maxLength": 40 },
+        "includesDeviceKey": { "type": "boolean" },
+        "encryptionKind": { "type": "string", "enum": ["passphrase_aes_gcm", "device_hybrid"] },
+        "salt": { "type": "string", "maxLength": 128 },
+        "iv": { "type": "string", "minLength": 8, "maxLength": 64 },
+        "wrappedKey": { "type": "string", "maxLength": 1200 },
+        "iterations": { "type": "number", "minimum": 50000, "maximum": 600000 },
+        "ciphertext": { "type": "string", "minLength": 16, "maxLength": 450000 },
+        "createdAtIso": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["backupId", "citizenDocId", "messageCount", "includesDeviceKey", "encryptionKind", "iv", "ciphertext", "createdAtIso", "createdAt", "updatedAt"]
+    },
+    "ChatKey": {
+      "title": "ChatKey",
+      "description": "Private CZ-linked RSA-OAEP-2048 key pair accessible exclusively by the owning citizen session (no admin or gov bypass). Device Encryption+ private keys are NEVER stored here.",
+      "type": "object",
+      "properties": {
+        "citizenDocId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "publicKeyJwk": { "type": "string", "minLength": 20, "maxLength": 2000 },
+        "privateKeyJwk": { "type": "string", "minLength": 20, "maxLength": 4000 },
+        "provisionedByOther": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["citizenDocId", "publicKeyJwk", "privateKeyJwk", "updatedAt"]
+    },
+    "P2pSignal": {
+      "title": "P2pSignal",
+      "description": "Ephemeral WebRTC signaling record for direct browser-to-browser photo transfers (SDP/ICE/presence only — never stores image bytes or base64 data).",
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string", "minLength": 3, "maxLength": 90 },
+        "participants": { "type": "array", "minItems": 2, "maxItems": 2 },
+        "senderCitizenDocId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "recipientCitizenDocId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "kind": { "type": "string", "enum": ["ready", "offer", "answer", "ice", "photo_meta", "bye"] },
+        "payload": { "type": "string", "maxLength": 8000 },
+        "updatedAtIso": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["threadId", "participants", "senderCitizenDocId", "recipientCitizenDocId", "kind", "payload", "updatedAtIso", "createdAt", "updatedAt"]
+    },
     "Message": {
       "title": "Message",
-      "description": "Private text-only citizen DM or group message, shared website item card, or automatic personal-to-personal transaction receipt (no media uploads, readable strictly by chat participants).",
+      "description": "Private encrypted citizen DM or group message, shared website item card, or automatic personal-to-personal transaction receipt (no media uploads, readable strictly by chat participants).",
       "type": "object",
       "properties": {
         "threadId": { "type": "string", "minLength": 3, "maxLength": 90 },
@@ -759,6 +817,14 @@
         "text": { "type": "string", "maxLength": 1500 },
         "sharedItem": { "type": "object" },
         "txInfo": { "type": "object" },
+        "encrypted": { "type": "boolean" },
+        "encryptionMode": { "type": "string", "enum": ["none", "cz", "device", "mixed"] },
+        "encryptionLabel": { "type": "string", "enum": ["Plain Text", "Using Encryption", "Using Encryption+"] },
+        "ciphertext": { "type": "string", "maxLength": 12000 },
+        "iv": { "type": "string", "maxLength": 64 },
+        "wrappedKeys": { "type": "object" },
+        "upgradeToPlusPending": { "type": "boolean" },
+        "convertedToPlusAtIso": { "type": "string", "maxLength": 40 },
         "readByRecipient": { "type": "boolean" },
         "readByCitizenDocIds": { "type": "array", "maxItems": 30 },
         "readAt": { "type": "string", "maxLength": 40 },
@@ -846,9 +912,21 @@
       "schema": { "$ref": "#/entities/MessageGroup" },
       "description": "Private citizen group chats readable and manageable strictly by group members."
     },
+    "/registries/{registryId}/chatKeys/{czDocId}": {
+      "schema": { "$ref": "#/entities/ChatKey" },
+      "description": "CZ-linked encryption key pair readable and writable exclusively by its owning citizen session."
+    },
+    "/registries/{registryId}/chatBackups/{backupId}": {
+      "schema": { "$ref": "#/entities/ChatBackup" },
+      "description": "Encrypted (unreadable) cloud backups of Encryption+ chat messages owned strictly by the citizen session."
+    },
+    "/registries/{registryId}/p2pSignals/{signalId}": {
+      "schema": { "$ref": "#/entities/P2pSignal" },
+      "description": "Ephemeral WebRTC signaling for direct browser-to-browser photo transfers (participants only, zero image data)."
+    },
     "/registries/{registryId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/Message" },
-      "description": "Private text-only citizen DMs, group messages, website item shares, and automatic personal-to-personal payment receipts (participants only)."
+      "description": "Private encrypted citizen DMs, group messages, website item shares, and automatic personal-to-personal payment receipts (participants only)."
     }
   }
 }

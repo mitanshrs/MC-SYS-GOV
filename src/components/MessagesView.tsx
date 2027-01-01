@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowLeft,
@@ -10,13 +10,17 @@ import {
   Copy,
   CreditCard,
   Crown,
+  Download,
   FileText,
+  Image as ImageIcon,
+  KeyRound,
   Landmark,
   Lock,
   LogOut,
   MapPin,
   MessageSquare,
   MessageSquarePlus,
+  Radio,
   Receipt,
   Scale,
   Search,
@@ -24,6 +28,8 @@ import {
   Settings2,
   Share2,
   Shield,
+  ShieldCheck,
+  ShieldOff,
   Store,
   Trash2,
   UserCheck,
@@ -32,14 +38,58 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { db } from '../lib/firebase';
 import { useCivic } from '../context/CivicContext';
 import type {
+  ChatEncryptionMode,
   Citizen,
+  CitizenDeviceKeyEntry,
   CivicMessage,
   CivicMessageGroup,
   CivicMessageShare,
   CivicMessageShareType,
+  CivicMessageTx,
 } from '../types/civic';
+import {
+  decryptMessageEnvelope,
+  DecryptResult,
+  encryptMessageEnvelope,
+  generateChatRsaKeyPair,
+  getDefaultDeviceLabel,
+  getEffectiveDeviceKeys,
+  getOrCreateLocalDeviceId,
+  getThreadEncryptionPreview,
+  importRsaPrivateKey,
+  loadDeviceKeyPair,
+  loadLocalMessageArchive,
+  loadLocalPreferredEncMode,
+  mergeCitizenDeviceKeyEntry,
+  mergeMessagesWithArchive,
+  RecipientKeyInfo,
+  saveDeviceKeyPair,
+  saveLocalMessageArchive,
+  saveLocalPreferredEncMode,
+  StoredChatKeyPair,
+} from '../lib/chatCrypto';
+import {
+  deleteLocalDevicePhotosForThread,
+  ExportedDevicePhoto,
+  importLocalDevicePhotosFromBase64,
+  loadLocalDevicePhotosForCitizen,
+  saveLocalDevicePhoto,
+} from '../lib/devicePhotoStore';
+import {
+  ensureCzEncryptionKey,
+  preProvisionCzPublicKeyForRecipient,
+} from '../lib/chatKeyBootstrap';
+import {
+  ChatOpenPresence,
+  DirectLinkState,
+  DirectPhotoSession,
+  MAX_P2P_PHOTO_BYTES,
+  ReceivedDirectPhoto,
+} from '../lib/p2pPhoto';
 import {
   containsDisallowedMediaPayload,
   formatMessageDayOrTime,
@@ -55,6 +105,7 @@ import {
   SHARE_TYPE_META,
   sortMessagesAsc,
 } from '../lib/messages';
+import { ChatEncryptionModal } from './ChatEncryptionModal';
 
 interface MessagesViewProps {
   citizen: Citizen;
@@ -125,6 +176,12 @@ function getSenderColorClass(czDocId: string): string {
   return SENDER_NAME_COLORS[Math.abs(hash) % SENDER_NAME_COLORS.length];
 }
 
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   const {
     messages,
@@ -148,6 +205,46 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   const [activeSelection, setActiveSelection] = useState<ActiveSelection | null>(null);
   const [draftText, setDraftText] = useState('');
   const [sending, setSending] = useState(false);
+
+  // Encryption Keys, Multi-Device & Local Archive State
+  const myDeviceId = useMemo(() => getOrCreateLocalDeviceId(), []);
+  const [showEncryptionModal, setShowEncryptionModal] = useState(false);
+  const [activeEncMode, setActiveEncMode] = useState<ChatEncryptionMode>(
+    () => loadLocalPreferredEncMode(citizen.docId) || citizen.chatEncryptionMode || 'cz'
+  );
+  const [czKeyPair, setCzKeyPair] = useState<StoredChatKeyPair | null>(null);
+  const [czPrivateKeyObj, setCzPrivateKeyObj] = useState<CryptoKey | null>(null);
+  const [deviceKeyPair, setDeviceKeyPair] = useState<StoredChatKeyPair | null>(null);
+  const [devicePrivateKeyObj, setDevicePrivateKeyObj] = useState<CryptoKey | null>(null);
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [archiveMessages, setArchiveMessages] = useState<CivicMessage[]>(() =>
+    loadLocalMessageArchive(citizen.docId)
+  );
+  const [decryptedMap, setDecryptedMap] = useState<Record<string, DecryptResult>>({});
+  const decCacheKeyRef = useRef<Record<string, string>>({});
+  const convertingMsgIdsRef = useRef<Set<string>>(new Set());
+
+  // Direct P2P Photo Transfer & Mutual Open Presence State (ZERO server storage — local IndexedDB only)
+  const [peerChatOpen, setPeerChatOpen] = useState(false);
+  const [directReady, setDirectReady] = useState(false);
+  const [peerDirectReady, setPeerDirectReady] = useState(false);
+  const [directLinkState, setDirectLinkState] = useState<DirectLinkState>('off');
+  const [directLinkDetail, setDirectLinkDetail] = useState('');
+  const [transferProgress, setTransferProgress] = useState<{
+    direction: 'send' | 'receive';
+    fileName: string;
+    pct: number;
+  } | null>(null);
+  const [directPhotosByThread, setDirectPhotosByThread] = useState<
+    Record<string, ReceivedDirectPhoto[]>
+  >({});
+  const presenceRef = useRef<ChatOpenPresence | null>(null);
+  const autoUpgradedThreadsRef = useRef<Set<string>>(new Set());
+  const manualModeChoiceRef = useRef<ChatEncryptionMode | null>(null);
+  const autoDeviceKeyInFlightRef = useRef(false);
+  const p2pSessionRef = useRef<DirectPhotoSession | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const objectUrlsRef = useRef<Set<string>>(new Set());
 
   // New DM Modal
   const [showNewChat, setShowNewChat] = useState(false);
@@ -184,19 +281,432 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   const endRef = useRef<HTMLDivElement | null>(null);
   const markedReadIdsRef = useRef<Set<string>>(new Set());
 
-  // Reset open thread and local UI state whenever the active citizen changes
+  const revokeAllObjectUrls = useCallback(() => {
+    objectUrlsRef.current.forEach((url) => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
+    });
+    objectUrlsRef.current.clear();
+  }, []);
+
+  // Cleanup all in-memory photo Blob URLs and active P2P session on unmount
   useEffect(() => {
+    return () => {
+      void p2pSessionRef.current?.stop();
+      p2pSessionRef.current = null;
+      revokeAllObjectUrls();
+    };
+  }, [revokeAllObjectUrls]);
+
+  const loadLocalPhotosFresh = useCallback(async (targetCz: string) => {
+    const saved = await loadLocalDevicePhotosForCitizen(targetCz);
+    const nextUrls = new Set<string>();
+    const grouped: Record<string, ReceivedDirectPhoto[]> = {};
+    for (const p of saved) {
+      const objectUrl = URL.createObjectURL(p.blob);
+      nextUrls.add(objectUrl);
+      const entry: ReceivedDirectPhoto = {
+        id: p.id,
+        senderCitizenDocId: p.senderCitizenDocId,
+        senderUsername: p.senderUsername,
+        fileName: p.fileName,
+        mimeType: p.mimeType,
+        sizeBytes: p.sizeBytes,
+        objectUrl,
+        receivedAtIso: p.receivedAtIso,
+        isMine: p.isMine,
+      };
+      if (!grouped[p.threadId]) grouped[p.threadId] = [];
+      grouped[p.threadId].push(entry);
+    }
+    objectUrlsRef.current.forEach((url) => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
+    });
+    objectUrlsRef.current = nextUrls;
+    setDirectPhotosByThread(grouped);
+  }, []);
+
+  // Reset open thread, keys, archive, presence, and reload local on-device photos on citizen switch
+  useEffect(() => {
+    presenceRef.current?.stop();
+    presenceRef.current = null;
+    setPeerChatOpen(false);
+    autoUpgradedThreadsRef.current.clear();
+    convertingMsgIdsRef.current.clear();
+    manualModeChoiceRef.current = null;
+
+    void p2pSessionRef.current?.stop();
+    p2pSessionRef.current = null;
+    setDirectReady(false);
+    setPeerDirectReady(false);
+    setDirectLinkState('off');
+    setDirectLinkDetail('');
+    setTransferProgress(null);
+    revokeAllObjectUrls();
+    setDirectPhotosByThread({});
+
     setActiveSelection(null);
     setShowNewChat(false);
     setShowCreateGroup(false);
     setShowGroupInfo(false);
     setShowShareModal(false);
+    setShowEncryptionModal(false);
     setConfirmLeaveGroup(false);
     setConfirmDeleteGroup(false);
     setConfirmDeleteMsgId(null);
     setDraftText('');
     markedReadIdsRef.current.clear();
-  }, [myCz]);
+    decCacheKeyRef.current = {};
+    setDecryptedMap({});
+    setArchiveMessages(loadLocalMessageArchive(myCz));
+    setActiveEncMode(loadLocalPreferredEncMode(myCz) || citizen.chatEncryptionMode || 'cz');
+    void loadLocalPhotosFresh(myCz);
+  }, [myCz, revokeAllObjectUrls, loadLocalPhotosFresh]);
+
+  const buildDeviceEntry = useCallback(
+    (pair: StoredChatKeyPair): CitizenDeviceKeyEntry => {
+      const devId = pair.deviceId || myDeviceId;
+      return {
+        deviceId: devId,
+        label: (pair.deviceLabel || getDefaultDeviceLabel(devId)).slice(0, 40),
+        publicKeyJwk: pair.publicKeyJwk,
+        fingerprint: pair.fingerprint,
+        updatedAt: new Date().toISOString(),
+      };
+    },
+    [myDeviceId]
+  );
+
+  // Bootstrap CZ Encryption key pair (stored with CZ ID in /chatKeys/{myCz}) + load & register Device key in chatDeviceKeys
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadDeviceKey = async () => {
+      const localPair = loadDeviceKeyPair(myCz);
+      if (localPair && !cancelled) {
+        const resolvedId = localPair.deviceId || myDeviceId;
+        const normalized: StoredChatKeyPair = {
+          ...localPair,
+          deviceId: resolvedId,
+          deviceLabel: localPair.deviceLabel || getDefaultDeviceLabel(resolvedId),
+        };
+        if (!localPair.deviceId || !localPair.deviceLabel) {
+          saveDeviceKeyPair(normalized);
+        }
+        setDeviceKeyPair(normalized);
+        try {
+          const priv = await importRsaPrivateKey(normalized.privateKeyJwk);
+          if (!cancelled) setDevicePrivateKeyObj(priv);
+        } catch {
+          if (!cancelled) setDevicePrivateKeyObj(null);
+        }
+        // Register this device into citizen.chatDeviceKeys WITHOUT overwriting other devices
+        const existingList = citizen.chatDeviceKeys || [];
+        const alreadyRegistered = existingList.some(
+          (d) =>
+            d.deviceId === resolvedId && d.publicKeyJwk === normalized.publicKeyJwk
+        );
+        if (!alreadyRegistered || citizen.chatDevicePublicKeyJwk !== normalized.publicKeyJwk) {
+          const mergedDevices = mergeCitizenDeviceKeyEntry(
+            existingList,
+            buildDeviceEntry(normalized)
+          );
+          void upsertDoc(
+            'citizens',
+            citizen.id,
+            {
+              chatDeviceKeys: mergedDevices,
+              chatDevicePublicKeyJwk: normalized.publicKeyJwk,
+              chatKeyUpdatedAt: new Date().toISOString(),
+            },
+            false
+          ).catch(() => {});
+        }
+      } else if (!cancelled) {
+        setDeviceKeyPair(null);
+        setDevicePrivateKeyObj(null);
+      }
+    };
+
+    const loadOrCreateCzKey = async (attempt = 0) => {
+      const res = await ensureCzEncryptionKey({ citizen, upsertDoc });
+      if (cancelled) return;
+      if (res) {
+        setCzKeyPair(res.keyPair);
+        setCzPrivateKeyObj(res.privateKey);
+        return;
+      }
+      if (attempt < 2 && !cancelled) {
+        window.setTimeout(() => {
+          if (!cancelled) void loadOrCreateCzKey(attempt + 1);
+        }, 700);
+      }
+    };
+
+    void loadDeviceKey();
+    void loadOrCreateCzKey();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [myCz, citizen.id, myDeviceId, buildDeviceEntry]);
+
+  const ensureCzKeyReady = useCallback(async () => {
+    if (czKeyPair && czPrivateKeyObj) return czKeyPair;
+    const res = await ensureCzEncryptionKey({ citizen, upsertDoc });
+    if (res) {
+      setCzKeyPair(res.keyPair);
+      setCzPrivateKeyObj(res.privateKey);
+      return res.keyPair;
+    }
+    return null;
+  }, [czKeyPair, czPrivateKeyObj, citizen, upsertDoc]);
+
+  const registeredDevices = useMemo<CitizenDeviceKeyEntry[]>(
+    () =>
+      getEffectiveDeviceKeys({
+        deviceKeys: citizen.chatDeviceKeys,
+        devicePublicKeyJwk: citizen.chatDevicePublicKeyJwk || deviceKeyPair?.publicKeyJwk,
+        fingerprint: deviceKeyPair?.fingerprint,
+      }),
+    [citizen.chatDeviceKeys, citizen.chatDevicePublicKeyJwk, deviceKeyPair?.publicKeyJwk, deviceKeyPair?.fingerprint]
+  );
+
+  const localPhotoCount = useMemo(
+    () => Object.values(directPhotosByThread).reduce((sum, list) => sum + list.length, 0),
+    [directPhotosByThread]
+  );
+
+  const handleGenerateDeviceKey = useCallback(async (): Promise<StoredChatKeyPair | null> => {
+    setKeyBusy(true);
+    try {
+      const basePair = await generateChatRsaKeyPair(myCz);
+      const pair: StoredChatKeyPair = {
+        ...basePair,
+        deviceId: myDeviceId,
+        deviceLabel: getDefaultDeviceLabel(myDeviceId),
+      };
+      saveDeviceKeyPair(pair);
+      const priv = await importRsaPrivateKey(pair.privateKeyJwk);
+      setDeviceKeyPair(pair);
+      setDevicePrivateKeyObj(priv);
+      const mergedDevices = mergeCitizenDeviceKeyEntry(
+        citizen.chatDeviceKeys,
+        buildDeviceEntry(pair)
+      );
+      await upsertDoc(
+        'citizens',
+        citizen.id,
+        {
+          chatDeviceKeys: mergedDevices,
+          chatDevicePublicKeyJwk: pair.publicKeyJwk,
+          chatEncryptionMode: 'device',
+          chatKeyUpdatedAt: new Date().toISOString(),
+        },
+        false
+      );
+      saveLocalPreferredEncMode(myCz, 'device');
+      setActiveEncMode('device');
+      notify('Device Encryption+ key registered on this device.', 'success');
+      return pair;
+    } catch {
+      notify('Could not generate device encryption key.', 'error');
+      return null;
+    } finally {
+      setKeyBusy(false);
+    }
+  }, [myCz, myDeviceId, citizen.id, citizen.chatDeviceKeys, buildDeviceEntry, upsertDoc, notify]);
+
+  const handleRenameDevice = useCallback(
+    async (newLabel: string) => {
+      if (!deviceKeyPair) return;
+      const clean = newLabel.trim().slice(0, 40);
+      if (!clean) return;
+      setKeyBusy(true);
+      try {
+        const updated: StoredChatKeyPair = {
+          ...deviceKeyPair,
+          deviceId: deviceKeyPair.deviceId || myDeviceId,
+          deviceLabel: clean,
+        };
+        saveDeviceKeyPair(updated);
+        setDeviceKeyPair(updated);
+        const mergedDevices = mergeCitizenDeviceKeyEntry(
+          citizen.chatDeviceKeys,
+          buildDeviceEntry(updated)
+        );
+        await upsertDoc(
+          'citizens',
+          citizen.id,
+          {
+            chatDeviceKeys: mergedDevices,
+            chatKeyUpdatedAt: new Date().toISOString(),
+          },
+          false
+        );
+        notify(`Renamed this device to "${clean}".`, 'success');
+      } catch {
+        notify('Could not rename device.', 'error');
+      } finally {
+        setKeyBusy(false);
+      }
+    },
+    [deviceKeyPair, myDeviceId, citizen.id, citizen.chatDeviceKeys, buildDeviceEntry, upsertDoc, notify]
+  );
+
+  const handleRemoveDevice = useCallback(
+    async (targetDeviceId: string) => {
+      setKeyBusy(true);
+      try {
+        const nextList = (citizen.chatDeviceKeys || []).filter(
+          (d) => d.deviceId !== targetDeviceId
+        );
+        const patch: Record<string, unknown> = {
+          chatDeviceKeys: nextList,
+          chatKeyUpdatedAt: new Date().toISOString(),
+        };
+        if (nextList.length === 0) {
+          patch.chatDevicePublicKeyJwk = '';
+        } else {
+          patch.chatDevicePublicKeyJwk = nextList[0].publicKeyJwk;
+        }
+        await upsertDoc('citizens', citizen.id, patch, false);
+        notify('Removed device from registered Encryption+ keys.', 'info');
+      } catch {
+        notify('Could not remove device.', 'error');
+      } finally {
+        setKeyBusy(false);
+      }
+    },
+    [citizen.id, citizen.chatDeviceKeys, upsertDoc, notify]
+  );
+
+  const handleSelectEncMode = useCallback(
+    async (mode: ChatEncryptionMode) => {
+      manualModeChoiceRef.current = mode;
+      if (mode === 'device' && !deviceKeyPair) {
+        await handleGenerateDeviceKey();
+        return;
+      }
+      setKeyBusy(true);
+      try {
+        saveLocalPreferredEncMode(myCz, mode);
+        setActiveEncMode(mode);
+        await upsertDoc(
+          'citizens',
+          citizen.id,
+          {
+            chatEncryptionMode: mode,
+            chatKeyUpdatedAt: new Date().toISOString(),
+          },
+          false
+        );
+        notify(
+          mode === 'none'
+            ? 'Encryption off — messages will be sent as Plain Text.'
+            : mode === 'device'
+              ? 'Plus active — sent via CZ first (unread-safe), auto-converts to Encryption+ once read.'
+              : 'Normal active — encrypted with your CZ ID key (multi-device).',
+          'success'
+        );
+      } catch {
+        // non-fatal, local preference already saved
+      } finally {
+        setKeyBusy(false);
+      }
+    },
+    [deviceKeyPair, handleGenerateDeviceKey, myCz, citizen.id, upsertDoc, notify]
+  );
+
+  const handleImportBundle = useCallback(
+    async (
+      keyPair: StoredChatKeyPair,
+      importedMessages: CivicMessage[],
+      importedPhotos: ExportedDevicePhoto[] = []
+    ) => {
+      setKeyBusy(true);
+      try {
+        const resolvedId = keyPair.deviceId || myDeviceId;
+        const normalized: StoredChatKeyPair = {
+          ...keyPair,
+          deviceId: resolvedId,
+          deviceLabel: keyPair.deviceLabel || getDefaultDeviceLabel(resolvedId),
+        };
+        saveDeviceKeyPair(normalized);
+        const priv = await importRsaPrivateKey(normalized.privateKeyJwk);
+        setDeviceKeyPair(normalized);
+        setDevicePrivateKeyObj(priv);
+        saveLocalPreferredEncMode(myCz, 'device');
+        setActiveEncMode('device');
+        decCacheKeyRef.current = {};
+        setDecryptedMap({});
+
+        if (importedMessages.length > 0) {
+          setArchiveMessages((prev) => {
+            const merged = mergeMessagesWithArchive(importedMessages, prev);
+            saveLocalMessageArchive(myCz, merged);
+            return merged;
+          });
+        }
+
+        if (importedPhotos.length > 0) {
+          await importLocalDevicePhotosFromBase64(myCz, importedPhotos);
+          await loadLocalPhotosFresh(myCz);
+        }
+
+        const mergedDevices = mergeCitizenDeviceKeyEntry(
+          citizen.chatDeviceKeys,
+          buildDeviceEntry(normalized)
+        );
+        await upsertDoc(
+          'citizens',
+          citizen.id,
+          {
+            chatDeviceKeys: mergedDevices,
+            chatDevicePublicKeyJwk: normalized.publicKeyJwk,
+            chatEncryptionMode: 'device',
+            chatKeyUpdatedAt: new Date().toISOString(),
+          },
+          false
+        ).catch(() => {});
+      } finally {
+        setKeyBusy(false);
+      }
+    },
+    [myCz, myDeviceId, citizen.id, citizen.chatDeviceKeys, buildDeviceEntry, loadLocalPhotosFresh, upsertDoc]
+  );
+
+  const handleClearArchive = useCallback(() => {
+    setArchiveMessages([]);
+    saveLocalMessageArchive(myCz, []);
+    notify('Cleared local transferred message archive.', 'info');
+  }, [myCz, notify]);
+
+  const handleRestoreCloudBackup = useCallback(
+    async (restoredMessages: CivicMessage[], restoredKeyPair: StoredChatKeyPair | null) => {
+      if (restoredKeyPair) {
+        await handleImportBundle(restoredKeyPair, restoredMessages, []);
+        return;
+      }
+      decCacheKeyRef.current = {};
+      setDecryptedMap({});
+      if (restoredMessages.length > 0) {
+        setArchiveMessages((prev) => {
+          const merged = mergeMessagesWithArchive(restoredMessages, prev);
+          saveLocalMessageArchive(myCz, merged);
+          return merged;
+        });
+      }
+    },
+    [handleImportBundle, myCz]
+  );
 
   const citizenLookup = useMemo(() => {
     const map = new Map<string, Citizen>();
@@ -224,16 +734,113 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     return map;
   }, [myGroups]);
 
-  const myMessages = useMemo(
-    () => getMessagesForCitizen(messages, citizen.docId),
-    [messages, citizen.docId]
+  const mergedMyMessages = useMemo(() => {
+    const cloudMine = getMessagesForCitizen(messages, citizen.docId);
+    const archiveMine = getMessagesForCitizen(archiveMessages, citizen.docId);
+    return mergeMessagesWithArchive(cloudMine, archiveMine);
+  }, [messages, archiveMessages, citizen.docId]);
+
+  // Decrypt all visible encrypted messages in memory whenever messages, keys, or upgraded ciphertexts change
+  useEffect(() => {
+    let cancelled = false;
+    const activeDevId = deviceKeyPair?.deviceId || myDeviceId;
+    const keySignature = `${czKeyPair?.fingerprint || 'none'}_${deviceKeyPair?.fingerprint || 'none'}`;
+
+    const pending = mergedMyMessages.filter((m) => {
+      if (!m.encrypted) return false;
+      const cacheKey = `${m.id}::${m.encryptionMode || ''}::${(m.ciphertext || '').slice(0, 12)}::${keySignature}`;
+      return decCacheKeyRef.current[m.id] !== cacheKey;
+    });
+
+    if (pending.length === 0) return;
+
+    void (async () => {
+      const updates: Record<string, DecryptResult> = {};
+      for (const m of pending) {
+        const res = await decryptMessageEnvelope({
+          message: m,
+          myCzDocId: myCz,
+          myDeviceId: activeDevId,
+          myCzPrivateKey: czPrivateKeyObj,
+          myDevicePrivateKey: devicePrivateKeyObj,
+        });
+        if (cancelled) return;
+        updates[m.id] = res;
+        if (
+          res.ok ||
+          (res.reason === 'missing_cz_key' && Boolean(czPrivateKeyObj)) ||
+          (res.reason === 'missing_device_key' && Boolean(devicePrivateKeyObj)) ||
+          res.reason === 'no_wrapped_key' ||
+          res.reason === 'decrypt_failed'
+        ) {
+          decCacheKeyRef.current[m.id] = `${m.id}::${m.encryptionMode || ''}::${(m.ciphertext || '').slice(0, 12)}::${keySignature}`;
+        }
+      }
+      if (!cancelled && Object.keys(updates).length > 0) {
+        setDecryptedMap((prev) => ({ ...prev, ...updates }));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mergedMyMessages, myCz, myDeviceId, deviceKeyPair?.deviceId, czPrivateKeyObj, devicePrivateKeyObj, czKeyPair?.fingerprint, deviceKeyPair?.fingerprint]);
+
+  const getMessageContent = useCallback(
+    (
+      m: CivicMessage
+    ): {
+      locked: boolean;
+      lockMessage?: string;
+      text?: string;
+      sharedItem?: CivicMessageShare;
+      txInfo?: CivicMessageTx;
+    } => {
+      if (!m.encrypted) {
+        return {
+          locked: false,
+          text: m.text,
+          sharedItem: m.sharedItem,
+          txInfo: m.txInfo,
+        };
+      }
+      const res = decryptedMap[m.id];
+      if (!res) {
+        return { locked: true, lockMessage: 'Decrypting message...' };
+      }
+      if (!res.ok) {
+        if (res.reason === 'missing_device_key') {
+          return {
+            locked: true,
+            lockMessage: 'Locked with Device Encryption+ — import your Device Key backup to read.',
+          };
+        }
+        if (res.reason === 'missing_cz_key') {
+          return { locked: true, lockMessage: 'Waiting for CZ encryption key...' };
+        }
+        if (res.reason === 'decrypt_failed') {
+          return {
+            locked: true,
+            lockMessage: 'Encrypted for a different key — transfer the original Device Key to read.',
+          };
+        }
+        return { locked: true, lockMessage: 'Encrypted message unavailable for this key.' };
+      }
+      return {
+        locked: false,
+        text: res.payload.text,
+        sharedItem: res.payload.sharedItem,
+        txInfo: res.payload.txInfo,
+      };
+    },
+    [decryptedMap]
   );
 
   const threads = useMemo<ThreadSummary[]>(() => {
     const dmBuckets = new Map<string, CivicMessage[]>();
     const groupBuckets = new Map<string, CivicMessage[]>();
 
-    for (const m of myMessages) {
+    for (const m of mergedMyMessages) {
       if (m.threadType === 'group' && m.groupId) {
         const list = groupBuckets.get(m.groupId) || [];
         list.push(m);
@@ -247,7 +854,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
 
     const summaries: ThreadSummary[] = [];
 
-    // Direct Message threads
     dmBuckets.forEach((list, threadId) => {
       const sorted = sortMessagesAsc(list);
       const last = sorted[sorted.length - 1] || null;
@@ -277,7 +883,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       });
     });
 
-    // Group Chat threads (only groups the active citizen is a member of)
     for (const g of myGroups) {
       const sorted = sortMessagesAsc(groupBuckets.get(g.groupId) || []);
       const last = sorted[sorted.length - 1] || null;
@@ -302,7 +907,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
 
     summaries.sort((a, b) => b.lastTimestampIso.localeCompare(a.lastTimestampIso));
     return summaries;
-  }, [myMessages, myGroups, myCz, citizenLookup]);
+  }, [mergedMyMessages, myGroups, myCz, citizenLookup]);
 
   const filteredThreads = useMemo(() => {
     const q = threadSearch.trim().toLowerCase();
@@ -310,26 +915,27 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       if (threadFilter === 'dm' && t.kind !== 'dm') return false;
       if (threadFilter === 'group' && t.kind !== 'group') return false;
       if (!q) return true;
+      const lastDecoded = t.lastMessage ? getMessageContent(t.lastMessage) : null;
       return (
         t.title.toLowerCase().includes(q) ||
         t.subtitle.toLowerCase().includes(q) ||
         (t.peerCzDocId || '').toLowerCase().includes(q) ||
         (t.group?.groupId || '').toLowerCase().includes(q) ||
         (t.group?.description || '').toLowerCase().includes(q) ||
-        (t.lastMessage?.text || '').toLowerCase().includes(q) ||
-        (t.lastMessage?.sharedItem?.docId || '').toLowerCase().includes(q) ||
-        (t.lastMessage?.txInfo?.txId || '').toLowerCase().includes(q)
+        (lastDecoded?.text || '').toLowerCase().includes(q) ||
+        (lastDecoded?.sharedItem?.docId || '').toLowerCase().includes(q) ||
+        (lastDecoded?.txInfo?.txId || '').toLowerCase().includes(q)
       );
     });
-  }, [threads, threadSearch, threadFilter]);
+  }, [threads, threadSearch, threadFilter, getMessageContent]);
 
   const activeThread = useMemo<ThreadSummary | null>(() => {
     if (!activeSelection) return null;
     if (activeSelection.kind === 'group') {
-      const found = threads.find(
-        (t) => t.kind === 'group' && t.group?.groupId === activeSelection.groupId
+      return (
+        threads.find((t) => t.kind === 'group' && t.group?.groupId === activeSelection.groupId) ||
+        null
       );
-      return found || null;
     }
     const peerUpper = activeSelection.peerCzDocId.trim().toUpperCase();
     const tid = makeMessageThreadId(citizen.docId, peerUpper);
@@ -366,6 +972,321 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     activeGroup && activeGroup.creatorCitizenDocId.trim().toUpperCase() === myCz
   );
 
+  // Build RecipientKeyInfo list for the active thread (multi-device aware)
+  const activeParticipantKeyInfos = useMemo<RecipientKeyInfo[]>(() => {
+    if (!activeThread) return [];
+    const ids =
+      activeThread.kind === 'group' && activeGroup
+        ? normalizeCzList(activeGroup.memberCitizenDocIds, 30)
+        : activeThread.peerCzDocId
+          ? [myCz, activeThread.peerCzDocId]
+          : [];
+    return ids.map((czId) => {
+      const upper = czId.trim().toUpperCase();
+      const found = citizenLookup.get(upper);
+      if (upper === myCz) {
+        const myDevices = deviceKeyPair
+          ? mergeCitizenDeviceKeyEntry(citizen.chatDeviceKeys, buildDeviceEntry(deviceKeyPair))
+          : citizen.chatDeviceKeys;
+        return {
+          czDocId: upper,
+          czPublicKeyJwk: czKeyPair?.publicKeyJwk || found?.chatCzPublicKeyJwk,
+          devicePublicKeyJwk: deviceKeyPair?.publicKeyJwk || found?.chatDevicePublicKeyJwk,
+          deviceKeys: myDevices,
+          preferredMode: activeEncMode,
+        };
+      }
+      return {
+        czDocId: upper,
+        czPublicKeyJwk: found?.chatCzPublicKeyJwk,
+        devicePublicKeyJwk: found?.chatDevicePublicKeyJwk,
+        deviceKeys: found?.chatDeviceKeys,
+        preferredMode: found?.chatEncryptionMode || 'cz',
+      };
+    });
+  }, [
+    activeThread,
+    activeGroup,
+    myCz,
+    citizenLookup,
+    citizen.chatDeviceKeys,
+    buildDeviceEntry,
+    czKeyPair?.publicKeyJwk,
+    deviceKeyPair,
+    activeEncMode,
+  ]);
+
+  const encryptionPreview = useMemo(
+    () => getThreadEncryptionPreview(activeEncMode, activeParticipantKeyInfos),
+    [activeEncMode, activeParticipantKeyInfos]
+  );
+
+  // Stop any active direct photo session and presence watcher when switching threads
+  useEffect(() => {
+    void p2pSessionRef.current?.stop();
+    p2pSessionRef.current = null;
+    setPeerChatOpen(false);
+    setDirectReady(false);
+    setPeerDirectReady(false);
+    setDirectLinkState('off');
+    setDirectLinkDetail('');
+    setTransferProgress(null);
+  }, [activeThread?.key]);
+
+  // Announce open DM presence so both sides automatically detect mutual open and upgrade to Encryption+
+  useEffect(() => {
+    if (!activeThread || activeThread.kind !== 'dm' || !activeThread.peerCzDocId) {
+      presenceRef.current?.stop();
+      presenceRef.current = null;
+      setPeerChatOpen(false);
+      return;
+    }
+
+    const watcher = new ChatOpenPresence({
+      threadId: activeThread.threadId,
+      myCz,
+      peerCz: activeThread.peerCzDocId,
+      onPeerOpenChange: (open) => setPeerChatOpen(open),
+    });
+    presenceRef.current = watcher;
+    watcher.start();
+
+    return () => {
+      watcher.stop();
+      if (presenceRef.current === watcher) presenceRef.current = null;
+    };
+  }, [activeThread?.threadId, activeThread?.kind, activeThread?.peerCzDocId, myCz]);
+
+  // Automatically create Device Encryption+ key & upgrade to Plus when BOTH users have this DM open
+  useEffect(() => {
+    if (
+      !peerChatOpen ||
+      !activeThread ||
+      activeThread.kind !== 'dm' ||
+      !activeThread.peerCzDocId
+    ) {
+      return;
+    }
+    // Respect explicit manual selection of None (plain text) or Normal (CZ)
+    if (
+      activeEncMode === 'none' ||
+      manualModeChoiceRef.current === 'none' ||
+      manualModeChoiceRef.current === 'cz'
+    ) {
+      return;
+    }
+
+    const threadId = activeThread.threadId;
+    if (autoUpgradedThreadsRef.current.has(threadId)) return;
+    if (autoDeviceKeyInFlightRef.current) return;
+
+    const needsNewKey = !deviceKeyPair;
+    const needsRegistration = Boolean(
+      deviceKeyPair &&
+        !(citizen.chatDeviceKeys || []).some(
+          (d) =>
+            d.deviceId === (deviceKeyPair.deviceId || myDeviceId) &&
+            d.publicKeyJwk === deviceKeyPair.publicKeyJwk
+        )
+    );
+    const needsModeSwitch = activeEncMode !== 'device' || citizen.chatEncryptionMode !== 'device';
+
+    if (!needsNewKey && !needsRegistration && !needsModeSwitch) {
+      autoUpgradedThreadsRef.current.add(threadId);
+      return;
+    }
+
+    autoDeviceKeyInFlightRef.current = true;
+    void (async () => {
+      try {
+        let pair = deviceKeyPair;
+        let createdNew = false;
+        if (!pair) {
+          const base = await generateChatRsaKeyPair(myCz);
+          pair = {
+            ...base,
+            deviceId: myDeviceId,
+            deviceLabel: getDefaultDeviceLabel(myDeviceId),
+          };
+          saveDeviceKeyPair(pair);
+          const priv = await importRsaPrivateKey(pair.privateKeyJwk);
+          setDeviceKeyPair(pair);
+          setDevicePrivateKeyObj(priv);
+          createdNew = true;
+        }
+        saveLocalPreferredEncMode(myCz, 'device');
+        setActiveEncMode('device');
+        const mergedDevices = mergeCitizenDeviceKeyEntry(
+          citizen.chatDeviceKeys,
+          buildDeviceEntry(pair)
+        );
+        await upsertDoc(
+          'citizens',
+          citizen.id,
+          {
+            chatDeviceKeys: mergedDevices,
+            chatDevicePublicKeyJwk: pair.publicKeyJwk,
+            chatEncryptionMode: 'device',
+            chatKeyUpdatedAt: new Date().toISOString(),
+          },
+          false
+        ).catch(() => {});
+        autoUpgradedThreadsRef.current.add(threadId);
+        if (createdNew) {
+          notify('Both open — Encryption+ key auto-registered on this device.', 'success');
+        }
+      } catch {
+        // non-fatal; stays on CZ Encryption
+      } finally {
+        autoDeviceKeyInFlightRef.current = false;
+      }
+    })();
+  }, [
+    peerChatOpen,
+    activeThread?.threadId,
+    activeThread?.kind,
+    activeThread?.peerCzDocId,
+    deviceKeyPair,
+    activeEncMode,
+    citizen.id,
+    citizen.chatDeviceKeys,
+    citizen.chatEncryptionMode,
+    myCz,
+    myDeviceId,
+    buildDeviceEntry,
+    upsertDoc,
+    notify,
+  ]);
+
+  // Manage live WebRTC Direct Photo Session when user toggles Ready in a DM chat
+  useEffect(() => {
+    if (
+      !directReady ||
+      !activeThread ||
+      activeThread.kind !== 'dm' ||
+      !activeThread.peerCzDocId
+    ) {
+      if (p2pSessionRef.current) {
+        void p2pSessionRef.current.stop();
+        p2pSessionRef.current = null;
+      }
+      return;
+    }
+
+    const threadId = activeThread.threadId;
+    const peerCz = activeThread.peerCzDocId;
+    const peerName = activeThread.title;
+
+    const session = new DirectPhotoSession({
+      threadId,
+      myCz,
+      myName: citizen.username,
+      peerCz,
+      peerName,
+      callbacks: {
+        onStateChange: (state, detail) => {
+          setDirectLinkState(state);
+          setDirectLinkDetail(detail || '');
+        },
+        onPeerReadyChange: (ready) => setPeerDirectReady(ready),
+        onTransferProgress: (info) => setTransferProgress(info),
+        onPhotoReceived: (photo) => {
+          objectUrlsRef.current.add(photo.objectUrl);
+          setDirectPhotosByThread((prev) => ({
+            ...prev,
+            [threadId]: [...(prev[threadId] || []), photo],
+          }));
+          // Persist strictly locally on-device (IndexedDB) — NEVER uploaded to server
+          void fetch(photo.objectUrl)
+            .then((r) => r.blob())
+            .then((blob) =>
+              saveLocalDevicePhoto({
+                id: photo.id,
+                citizenDocId: myCz,
+                threadId,
+                senderCitizenDocId: photo.senderCitizenDocId,
+                senderUsername: photo.senderUsername,
+                fileName: photo.fileName,
+                mimeType: photo.mimeType,
+                sizeBytes: photo.sizeBytes,
+                receivedAtIso: photo.receivedAtIso,
+                isMine: false,
+                blob,
+              })
+            )
+            .catch(() => {});
+          notify(`Received direct photo "${photo.fileName}" (saved locally on device).`, 'success');
+        },
+        onError: (msg) => notify(msg, 'error'),
+      },
+    });
+    p2pSessionRef.current = session;
+    void session.start();
+
+    return () => {
+      void session.stop();
+      if (p2pSessionRef.current === session) p2pSessionRef.current = null;
+    };
+  }, [directReady, activeThread?.threadId, activeThread?.kind, activeThread?.peerCzDocId, myCz, citizen.username, notify]);
+
+  const handleDirectPhotoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeThread || activeThread.kind !== 'dm') return;
+    if (!p2pSessionRef.current?.isConnected) {
+      notify('Wait until both users are Ready and connected before sending a photo.', 'error');
+      return;
+    }
+    if (!file.type.startsWith('image/')) {
+      notify('Only image files are allowed for direct photo transfer.', 'error');
+      return;
+    }
+    if (file.size > MAX_P2P_PHOTO_BYTES) {
+      notify('Direct photos must be 5 MB or smaller.', 'error');
+      return;
+    }
+    const sent = await p2pSessionRef.current.sendPhoto(file);
+    if (sent) {
+      objectUrlsRef.current.add(sent.objectUrl);
+      setDirectPhotosByThread((prev) => ({
+        ...prev,
+        [activeThread.threadId]: [...(prev[activeThread.threadId] || []), sent],
+      }));
+      void saveLocalDevicePhoto({
+        id: sent.id,
+        citizenDocId: myCz,
+        threadId: activeThread.threadId,
+        senderCitizenDocId: sent.senderCitizenDocId,
+        senderUsername: sent.senderUsername,
+        fileName: sent.fileName,
+        mimeType: file.type || sent.mimeType,
+        sizeBytes: file.size,
+        receivedAtIso: sent.receivedAtIso,
+        isMine: true,
+        blob: file,
+      });
+      notify(`Sent direct photo "${sent.fileName}" (saved locally on device).`, 'success');
+    }
+  };
+
+  const handleClearThreadDirectPhotos = (threadId: string) => {
+    const existing = directPhotosByThread[threadId] || [];
+    for (const p of existing) {
+      try {
+        URL.revokeObjectURL(p.objectUrl);
+      } catch {
+        // ignore
+      }
+      objectUrlsRef.current.delete(p.objectUrl);
+    }
+    setDirectPhotosByThread((prev) => {
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    void deleteLocalDevicePhotosForThread(myCz, threadId);
+  };
+
   // Sync Group Info edit inputs when opening modal
   useEffect(() => {
     if (showGroupInfo && activeGroup) {
@@ -385,11 +1306,15 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     }
   }, [activeSelection, myGroupMap]);
 
-  // Mark unread incoming messages in active thread (DM or Group) as read
+  // Mark unread incoming messages in active thread as read (skip archive-only msgs)
   useEffect(() => {
     if (!activeThread || activeThread.messages.length === 0) return;
+    const cloudIdSet = new Set(messages.map((m) => m.id));
     const unreadIncoming = activeThread.messages.filter(
-      (m) => isMessageUnreadForCitizen(m, myCz) && !markedReadIdsRef.current.has(m.id)
+      (m) =>
+        cloudIdSet.has(m.id) &&
+        isMessageUnreadForCitizen(m, myCz) &&
+        !markedReadIdsRef.current.has(m.id)
     );
     if (unreadIncoming.length === 0) return;
     const readAt = new Date().toISOString();
@@ -404,13 +1329,128 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         markedReadIdsRef.current.delete(m.id);
       });
     });
-  }, [activeThread, myCz, upsertDoc]);
+  }, [activeThread, messages, myCz, upsertDoc]);
 
-  // Scroll to bottom when new message arrives in open thread
+  // Automatic unread-safe conversion: Normal (CZ) with upgradeToPlusPending -> Encryption+ (device-only)
+  // Runs ONLY after the message is read AND every participant has >= 1 registered device key.
+  useEffect(() => {
+    if (!czPrivateKeyObj) return;
+    const cloudIdSet = new Set(messages.map((m) => m.id));
+
+    const candidates = mergedMyMessages.filter((m) => {
+      if (!cloudIdSet.has(m.id)) return false;
+      if (!m.encrypted || m.encryptionMode !== 'cz' || m.upgradeToPlusPending !== true) return false;
+      if (convertingMsgIdsRef.current.has(m.id)) return false;
+      const participants = normalizeCzList(m.participants || [], 30);
+      if (participants.length === 0) return false;
+      const isReadByAll =
+        m.threadType === 'group'
+          ? normalizeCzList(m.readByCitizenDocIds || [], 30).length >= participants.length
+          : m.readByRecipient === true;
+      if (!isReadByAll) return false;
+      const allHaveDeviceKey = participants.every((czId) => {
+        const c = citizenLookup.get(czId);
+        const devs =
+          czId === myCz && deviceKeyPair
+            ? mergeCitizenDeviceKeyEntry(citizen.chatDeviceKeys, buildDeviceEntry(deviceKeyPair))
+            : c?.chatDeviceKeys;
+        return (
+          getEffectiveDeviceKeys({
+            deviceKeys: devs,
+            devicePublicKeyJwk: czId === myCz ? deviceKeyPair?.publicKeyJwk || c?.chatDevicePublicKeyJwk : c?.chatDevicePublicKeyJwk,
+          }).length > 0
+        );
+      });
+      return allHaveDeviceKey;
+    });
+
+    if (candidates.length === 0) return;
+
+    void (async () => {
+      for (const m of candidates) {
+        if (convertingMsgIdsRef.current.has(m.id)) continue;
+        convertingMsgIdsRef.current.add(m.id);
+        try {
+          const dec = await decryptMessageEnvelope({
+            message: m,
+            myCzDocId: myCz,
+            myDeviceId: deviceKeyPair?.deviceId || myDeviceId,
+            myCzPrivateKey: czPrivateKeyObj,
+            myDevicePrivateKey: devicePrivateKeyObj,
+          });
+          if (!dec.ok) {
+            convertingMsgIdsRef.current.delete(m.id);
+            continue;
+          }
+          const participants = normalizeCzList(m.participants || [], 30);
+          const recipientInfos: RecipientKeyInfo[] = participants.map((czId) => {
+            const found = citizenLookup.get(czId);
+            if (czId === myCz && deviceKeyPair) {
+              return {
+                czDocId: czId,
+                deviceKeys: mergeCitizenDeviceKeyEntry(
+                  citizen.chatDeviceKeys,
+                  buildDeviceEntry(deviceKeyPair)
+                ),
+                devicePublicKeyJwk: deviceKeyPair.publicKeyJwk,
+                preferredMode: 'device',
+              };
+            }
+            return {
+              czDocId: czId,
+              deviceKeys: found?.chatDeviceKeys,
+              devicePublicKeyJwk: found?.chatDevicePublicKeyJwk,
+              preferredMode: 'device',
+            };
+          });
+
+          const upgraded = await encryptMessageEnvelope({
+            payload: dec.payload,
+            senderMode: 'device',
+            recipients: recipientInfos,
+            forceDeviceOnly: true,
+          });
+          if (!upgraded || upgraded.encryptionMode !== 'device') {
+            convertingMsgIdsRef.current.delete(m.id);
+            continue;
+          }
+
+          await updateDoc(doc(db, 'registries', 'main', 'messages', m.id), {
+            encryptionMode: 'device',
+            encryptionLabel: 'Using Encryption+',
+            ciphertext: upgraded.ciphertext,
+            iv: upgraded.iv,
+            wrappedKeys: upgraded.wrappedKeys,
+            upgradeToPlusPending: false,
+            convertedToPlusAtIso: new Date().toISOString(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Allow retry later (e.g., if another participant converted simultaneously)
+          convertingMsgIdsRef.current.delete(m.id);
+        }
+      }
+    })();
+  }, [
+    mergedMyMessages,
+    messages,
+    czPrivateKeyObj,
+    devicePrivateKeyObj,
+    deviceKeyPair,
+    myCz,
+    myDeviceId,
+    citizenLookup,
+    citizen.chatDeviceKeys,
+    buildDeviceEntry,
+  ]);
+
+  const activeDirectPhotos = activeThread ? directPhotosByThread[activeThread.threadId] || [] : [];
+
+  // Scroll to bottom when new message or direct photo arrives
   useEffect(() => {
     if (!activeThread) return;
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [activeThread?.threadId, activeThread?.messages.length]);
+  }, [activeThread?.threadId, activeThread?.messages.length, activeDirectPhotos.length]);
 
   const copyId = async (value: string, key: string) => {
     try {
@@ -423,13 +1463,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     }
   };
 
-  const buildPreviewText = (kind: 'text' | 'share', text?: string, item?: CivicMessageShare) => {
-    if (kind === 'share' && item) {
-      return `Shared ${SHARE_TYPE_META[item.itemType]?.label || 'item'}: ${item.docId}`.slice(0, 160);
-    }
-    return (text || 'Message').slice(0, 160);
-  };
-
   const postMessage = async (opts: {
     kind: 'text' | 'share';
     text?: string;
@@ -437,6 +1470,89 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   }) => {
     if (!activeThread) return false;
     const nowIso = new Date().toISOString();
+
+    const isPlain = activeEncMode === 'none';
+    let resolvedRecipients = activeParticipantKeyInfos;
+    if (!isPlain) {
+      resolvedRecipients = await Promise.all(
+        activeParticipantKeyInfos.map(async (info) => {
+          if (info.czPublicKeyJwk) return info;
+          const upper = info.czDocId.trim().toUpperCase();
+          if (upper === myCz) {
+            const selfRes = await ensureCzKeyReady();
+            if (selfRes?.publicKeyJwk) {
+              return { ...info, czPublicKeyJwk: selfRes.publicKeyJwk };
+            }
+            return info;
+          }
+          const targetObj = citizenLookup.get(upper);
+          if (!targetObj) return info;
+          const provisionedPub = await preProvisionCzPublicKeyForRecipient({
+            targetCitizen: targetObj,
+            upsertDoc,
+          });
+          if (provisionedPub) {
+            return { ...info, czPublicKeyJwk: provisionedPub };
+          }
+          return info;
+        })
+      );
+    }
+
+    const encrypted = isPlain
+      ? null
+      : await encryptMessageEnvelope({
+          payload: {
+            text: opts.text,
+            sharedItem: opts.sharedItem,
+          },
+          senderMode: activeEncMode,
+          recipients: resolvedRecipients,
+        });
+
+    if (!isPlain) {
+      const hasMyWrapped = Boolean(
+        encrypted &&
+          Object.keys(encrypted.wrappedKeys).some(
+            (k) => k === myCz || k.startsWith(`${myCz}#`)
+          )
+      );
+      if (!encrypted || !hasMyWrapped) {
+        notify(
+          'Encryption keys are still initializing — wait a second and try again.',
+          'error'
+        );
+        return false;
+      }
+
+      if (encrypted.skippedCitizenDocIds.length > 0) {
+        notify(
+          `Could not initialize encryption key for ${encrypted.skippedCitizenDocIds.length} member${
+            encrypted.skippedCitizenDocIds.length === 1 ? '' : 's'
+          } — try again in a moment.`,
+          'error'
+        );
+        return false;
+      }
+    }
+
+    const commonEncFields = isPlain
+      ? {
+          text: opts.text,
+          sharedItem: opts.sharedItem,
+          encrypted: false,
+          encryptionMode: 'none' as const,
+          encryptionLabel: 'Plain Text' as const,
+        }
+      : {
+          encrypted: true,
+          encryptionMode: encrypted!.encryptionMode,
+          encryptionLabel: encrypted!.encryptionLabel,
+          ciphertext: encrypted!.ciphertext,
+          iv: encrypted!.iv,
+          wrappedKeys: encrypted!.wrappedKeys,
+          upgradeToPlusPending: Boolean(encrypted!.upgradeToPlusPending),
+        };
 
     if (activeThread.kind === 'group' && activeGroup) {
       const members = normalizeCzList(activeGroup.memberCitizenDocIds, 30);
@@ -454,27 +1570,23 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         recipientCitizenDocId: activeGroup.groupId,
         recipientUsername: activeGroup.name,
         kind: opts.kind,
-        text: opts.text,
-        sharedItem: opts.sharedItem,
+        ...commonEncFields,
         readByRecipient: false,
         readByCitizenDocIds: [myCz],
         createdAtIso: nowIso,
       });
       await upsertDoc('messages', makeMessageDocId(), payload, true);
-      // Best-effort update group preview metadata
-      const preview = `${citizen.username}: ${buildPreviewText(
-        opts.kind,
-        opts.text,
-        opts.sharedItem
-      )}`.slice(0, 160);
+      const preview = isPlain
+        ? `${citizen.username}: ${opts.kind === 'share' ? `Shared ${opts.sharedItem?.docId || 'item'}` : opts.text || 'Message'}`.slice(0, 160)
+        : `${citizen.username}: ${
+            opts.kind === 'share' ? 'Encrypted item share' : 'Encrypted message'
+          } (${encrypted!.encryptionLabel})`.slice(0, 160);
       void upsertDoc(
         'messageGroups',
         activeGroup.groupId,
         { lastMessageAtIso: nowIso, lastMessagePreview: preview },
         false
-      ).catch(() => {
-        // non-fatal
-      });
+      ).catch(() => {});
       return true;
     }
 
@@ -488,8 +1600,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       recipientCitizenDocId: peerCz,
       recipientUsername: activeThread.title,
       kind: opts.kind,
-      text: opts.text,
-      sharedItem: opts.sharedItem,
+      ...commonEncFields,
       readByRecipient: false,
       readByCitizenDocIds: [myCz],
       createdAtIso: nowIso,
@@ -504,7 +1615,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     const trimmed = draftText.trim();
     if (!trimmed) return;
     if (containsDisallowedMediaPayload(trimmed)) {
-      notify('Messages are text and website item links only (no image/file data).', 'error');
+      notify('Use the Direct Photo button to share photos (never stored on the server).', 'error');
       return;
     }
     if (trimmed.length > 1500) {
@@ -516,7 +1627,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       const ok = await postMessage({ kind: 'text', text: trimmed });
       if (ok) setDraftText('');
     } catch {
-      // notify already called by upsertDoc
+      // notify handled by upsertDoc
     } finally {
       setSending(false);
     }
@@ -526,7 +1637,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     if (!activeThread || sending) return;
     const caption = shareCaption.trim();
     if (caption && containsDisallowedMediaPayload(caption)) {
-      notify('Captions are text only (no image/file data).', 'error');
+      notify('Captions are text only — use Direct Photo for images.', 'error');
       return;
     }
     setSending(true);
@@ -545,7 +1656,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         notify(`Shared ${SHARE_TYPE_META[item.itemType].label} ${item.docId}`, 'success');
       }
     } catch {
-      // notify handled by upsertDoc
+      // handled by upsertDoc
     } finally {
       setSending(false);
     }
@@ -558,7 +1669,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       setConfirmDeleteMsgId(null);
       notify('Message deleted.', 'info');
     } catch {
-      // notify handled by removeDoc
+      // handled by removeDoc
     }
   };
 
@@ -576,6 +1687,8 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     }
     setCreatingGroup(true);
     try {
+      // Ensure creator's CZ ID stored encryption key exists automatically when making a group chat
+      await ensureCzKeyReady();
       const groupId = makeGroupDocId();
       const memberNames: Record<string, string> = {};
       for (const cz of members) {
@@ -605,7 +1718,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       setActiveSelection({ kind: 'group', groupId });
       notify(`Created group "${name}"`, 'success');
     } catch {
-      // notify handled by upsertDoc
+      // handled by upsertDoc
     } finally {
       setCreatingGroup(false);
     }
@@ -621,11 +1734,15 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     }
     setSavingGroup(true);
     try {
-      const patch: Record<string, unknown> = {
-        name: name.slice(0, 80),
-        description: editGroupDesc.trim().slice(0, 240),
-      };
-      await upsertDoc('messageGroups', activeGroup.groupId, patch, false);
+      await upsertDoc(
+        'messageGroups',
+        activeGroup.groupId,
+        {
+          name: name.slice(0, 80),
+          description: editGroupDesc.trim().slice(0, 240),
+        },
+        false
+      );
       notify('Group details updated.', 'success');
     } catch {
       // handled by upsertDoc
@@ -878,8 +1995,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         const isMine = (ps.citizenDocId || '').toUpperCase() === myCz;
         if (!isMine && !q) continue;
         const holderName =
-          citizenLookup.get((ps.citizenDocId || '').toUpperCase())?.username ||
-          ps.citizenDocId;
+          citizenLookup.get((ps.citizenDocId || '').toUpperCase())?.username || ps.citizenDocId;
         if (!match(ps.docId, ps.kind, holderName, ps.tier, ps.status)) continue;
         list.push({
           id: ps.id,
@@ -1037,9 +2153,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
 
   const renderThreadPreview = (t: ThreadSummary): string => {
     const msg = t.lastMessage;
-    if (!msg) {
-      return t.group?.lastMessagePreview || 'No messages yet';
-    }
+    if (!msg) return t.group?.lastMessagePreview || 'No messages yet';
     const senderPrefix =
       t.kind === 'group'
         ? `${
@@ -1048,18 +2162,24 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
               : msg.senderUsername || msg.senderCitizenDocId
           }: `
         : '';
-    if (msg.kind === 'tx_receipt' && msg.txInfo) {
+    const content = getMessageContent(msg);
+    if (content.locked) {
+      return `${senderPrefix}${
+        msg.encryptionLabel === 'Using Encryption+' ? 'Encrypted+ message' : 'Encrypted message'
+      }`;
+    }
+    if (msg.kind === 'tx_receipt' && content.txInfo) {
       const outgoing = msg.senderCitizenDocId.trim().toUpperCase() === myCz;
       const amtStr =
-        msg.txInfo.currency === 'MAT'
-          ? `${(msg.txInfo.amountIon ?? 0).toFixed(1)} ION`
-          : `${(msg.txInfo.amountEmr ?? 0).toLocaleString()} EMR`;
+        content.txInfo.currency === 'MAT'
+          ? `${(content.txInfo.amountIon ?? 0).toFixed(1)} ION`
+          : `${(content.txInfo.amountEmr ?? 0).toLocaleString()} EMR`;
       return `${senderPrefix}${outgoing ? 'Paid' : 'Received'} ${amtStr}`;
     }
-    if (msg.kind === 'share' && msg.sharedItem) {
-      return `${senderPrefix}Shared ${SHARE_TYPE_META[msg.sharedItem.itemType]?.label || 'item'}: ${msg.sharedItem.docId}`;
+    if (msg.kind === 'share' && content.sharedItem) {
+      return `${senderPrefix}Shared ${SHARE_TYPE_META[content.sharedItem.itemType]?.label || 'item'}: ${content.sharedItem.docId}`;
     }
-    return `${senderPrefix}${msg.text || 'Message'}`;
+    return `${senderPrefix}${content.text || 'Message'}`;
   };
 
   const renderReadTicks = (m: CivicMessage) => {
@@ -1080,11 +2200,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
 
   const resolveMemberLabel = (czId: string): string => {
     const upper = czId.trim().toUpperCase();
-    return (
-      citizenLookup.get(upper)?.username ||
-      activeGroup?.memberNames?.[upper] ||
-      upper
-    );
+    return citizenLookup.get(upper)?.username || activeGroup?.memberNames?.[upper] || upper;
   };
 
   const groupUnreadTotal = threads.reduce(
@@ -1097,7 +2213,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   );
 
   return (
-    <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs flex flex-col h-[calc(100vh-11rem)] min-h-[480px] max-h-[780px] max-w-full">
+    <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs flex flex-col h-[calc(100vh-11rem)] min-h-[500px] max-h-[820px] max-w-full">
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Left Pane: Conversation List */}
         <section
@@ -1111,12 +2227,43 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                 <MessageSquare className="w-4 h-4 text-emerald-700 shrink-0" />
                 <span>Messages</span>
               </h2>
-              <p className="text-[11px] text-emerald-800 truncate flex items-center gap-1">
-                <Lock className="w-3 h-3 shrink-0" />
-                <span>Private · Members Only</span>
-              </p>
+              <button
+                type="button"
+                onClick={() => setShowEncryptionModal(true)}
+                className={`text-[11px] font-semibold truncate flex items-center gap-1 cursor-pointer hover:underline ${
+                  activeEncMode === 'device'
+                    ? 'text-indigo-700'
+                    : activeEncMode === 'none'
+                      ? 'text-slate-600'
+                      : 'text-emerald-800'
+                }`}
+              >
+                {activeEncMode === 'device' ? (
+                  <ShieldCheck className="w-3 h-3 shrink-0" />
+                ) : activeEncMode === 'none' ? (
+                  <ShieldOff className="w-3 h-3 shrink-0" />
+                ) : (
+                  <Lock className="w-3 h-3 shrink-0" />
+                )}
+                <span className="truncate">
+                  {activeEncMode === 'device'
+                    ? 'Plus · Encryption+'
+                    : activeEncMode === 'none'
+                      ? 'None · Plain Text'
+                      : 'Normal · CZ ID'}
+                </span>
+              </button>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowEncryptionModal(true)}
+                className="p-1.5 text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                title="Encryption & Key Transfer"
+                aria-label="Encryption and key transfer"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+              </button>
               <button
                 type="button"
                 onClick={() => setShowCreateGroup(true)}
@@ -1195,7 +2342,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                   {threadFilter === 'group' ? 'No group chats yet' : 'No conversations yet'}
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  All chats are strictly private to participants and cannot be viewed in Gov or Admin search.
+                  Messages are encrypted with CZ Encryption or Device Encryption+. Photos transfer live device-to-device without server storage.
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                   <button
@@ -1244,15 +2391,16 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-bold text-slate-900 truncate">
-                          {t.title}
-                        </p>
+                        <p className="text-xs font-bold text-slate-900 truncate">{t.title}</p>
                         <span className="text-[10px] font-mono text-slate-400 shrink-0">
                           {formatMessageDayOrTime(t.lastTimestampIso)}
                         </span>
                       </div>
-                      <p className="text-[10px] font-mono text-slate-400 truncate">
-                        {t.subtitle}
+                      <p className="text-[10px] font-mono text-slate-400 truncate flex items-center gap-1">
+                        <span className="truncate">{t.subtitle}</span>
+                        {t.lastMessage?.encryptionLabel === 'Using Encryption+' && (
+                          <ShieldCheck className="w-2.5 h-2.5 text-indigo-600 shrink-0" />
+                        )}
                       </p>
                       <div className="flex items-center justify-between gap-2 mt-0.5">
                         <p className="text-[11px] text-slate-600 truncate">
@@ -1281,11 +2429,11 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           {!activeThread ? (
             <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2.5">
               <div className="w-14 h-14 rounded-2xl bg-white border border-slate-200 text-emerald-700 flex items-center justify-center shadow-xs">
-                <Lock className="w-6 h-6" />
+                <ShieldCheck className="w-7 h-7" />
               </div>
-              <h3 className="text-sm font-bold text-slate-900">Private Citizen Messaging</h3>
+              <h3 className="text-sm font-bold text-slate-900">Encrypted Messaging &amp; Direct Photos</h3>
               <p className="text-xs text-slate-500 max-w-sm">
-                Messages and group chats can only be read by people inside each conversation. Share Legal Docs, Bills, Plots, Passes, or Business IDs, and view automatic P2P payment receipts.
+                Choose <strong>CZ Encryption</strong> (synced to your CZ ID) or <strong>Device Encryption+</strong> (stored only on this device, downloadable &amp; transferable with all messages). Share photos directly peer-to-peer with zero server storage.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 <button
@@ -1298,11 +2446,11 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowCreateGroup(true)}
+                  onClick={() => setShowEncryptionModal(true)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl cursor-pointer"
                 >
-                  <Users className="w-4 h-4" />
-                  <span>Create Group</span>
+                  <KeyRound className="w-4 h-4" />
+                  <span>Encryption &amp; Keys</span>
                 </button>
               </div>
             </div>
@@ -1334,14 +2482,27 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                     <p className="text-xs font-bold text-slate-900 truncate">
                       {activeThread.title}
                     </p>
-                    <p className="text-[10px] font-mono text-slate-500 truncate flex items-center gap-1">
-                      <Lock className="w-2.5 h-2.5 text-emerald-700 shrink-0" />
-                      <span className="truncate">
-                        {activeThread.kind === 'group' && activeGroup
-                          ? `${activeGroup.memberCitizenDocIds.length} member${activeGroup.memberCitizenDocIds.length === 1 ? '' : 's'} · Private Group`
-                          : `${activeThread.peerCzDocId} · Private Chat`}
-                      </span>
-                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowEncryptionModal(true)}
+                      title={encryptionPreview.detail}
+                      className={`text-[10px] font-semibold truncate flex items-center gap-1 cursor-pointer hover:underline ${
+                        encryptionPreview.tier === 'device'
+                          ? 'text-indigo-700'
+                          : encryptionPreview.tier === 'none'
+                            ? 'text-slate-600'
+                            : 'text-emerald-700'
+                      }`}
+                    >
+                      {encryptionPreview.tier === 'device' ? (
+                        <ShieldCheck className="w-3 h-3 shrink-0" />
+                      ) : encryptionPreview.tier === 'none' ? (
+                        <ShieldOff className="w-3 h-3 shrink-0" />
+                      ) : (
+                        <Lock className="w-3 h-3 shrink-0" />
+                      )}
+                      <span className="truncate">{encryptionPreview.label}</span>
+                    </button>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -1376,177 +2537,353 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                 </div>
               </div>
 
+              {/* 3-Way Encryption Mode Toggle Bar (None / Normal / Plus) */}
+              <div className="px-3 sm:px-4 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div
+                  className="inline-flex items-center rounded-lg border border-slate-300 bg-white p-0.5"
+                  role="group"
+                  aria-label="Encryption mode"
+                >
+                  {(
+                    [
+                      { id: 'none', label: 'None', icon: ShieldOff, activeClass: 'bg-slate-800 text-white' },
+                      { id: 'cz', label: 'Normal', icon: Lock, activeClass: 'bg-emerald-700 text-white' },
+                      { id: 'device', label: 'Plus', icon: ShieldCheck, activeClass: 'bg-indigo-700 text-white' },
+                    ] as const
+                  ).map((opt) => {
+                    const Icon = opt.icon;
+                    const active = activeEncMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={keyBusy}
+                        onClick={() => void handleSelectEncMode(opt.id)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
+                          active ? opt.activeClass : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Icon className="w-3 h-3 shrink-0" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowEncryptionModal(true)}
+                  className="text-[10px] font-medium text-slate-600 hover:text-slate-900 truncate cursor-pointer text-left"
+                >
+                  {activeEncMode === 'none'
+                    ? 'Plain text stored in database'
+                    : activeEncMode === 'cz'
+                      ? 'CZ ID key · Multi-device readable'
+                      : 'Unread-safe CZ → Device Encryption+ after read'}
+                </button>
+              </div>
+
               {/* Message Timeline */}
               <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-3">
                 <div className="flex justify-center">
-                  <p className="inline-flex items-center gap-1.5 px-3 py-1 text-[10px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg text-center">
-                    <Lock className="w-3 h-3 shrink-0" />
+                  <button
+                    type="button"
+                    onClick={() => setShowEncryptionModal(true)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 text-[10px] font-medium rounded-lg border text-center cursor-pointer ${
+                      encryptionPreview.tier === 'device'
+                        ? 'text-indigo-800 bg-indigo-50 border-indigo-200'
+                        : encryptionPreview.tier === 'none'
+                          ? 'text-slate-700 bg-slate-100 border-slate-300'
+                          : 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                    }`}
+                  >
+                    {encryptionPreview.tier === 'device' ? (
+                      <ShieldCheck className="w-3 h-3 shrink-0" />
+                    ) : encryptionPreview.tier === 'none' ? (
+                      <ShieldOff className="w-3 h-3 shrink-0" />
+                    ) : (
+                      <Lock className="w-3 h-3 shrink-0" />
+                    )}
                     <span>
-                      {activeThread.kind === 'group'
-                        ? 'Private group: only current members can read or send messages.'
-                        : 'Private chat: only you and this citizen can read these messages.'}
+                      {encryptionPreview.label} · {encryptionPreview.detail}
                     </span>
-                  </p>
+                  </button>
                 </div>
 
-                {activeThread.messages.length === 0 ? (
+                {activeThread.messages.length === 0 && activeDirectPhotos.length === 0 ? (
                   <div className="py-12 flex items-center justify-center text-center px-6">
                     <p className="text-xs text-slate-500 bg-white border border-slate-200 rounded-xl px-4 py-3 max-w-xs">
-                      No messages in <strong>{activeThread.title}</strong> yet. Say hello or share a document ID below.
+                      No messages in <strong>{activeThread.title}</strong> yet. Send an encrypted message, share a doc ID, or turn on Ready for direct photo transfer below.
                     </p>
                   </div>
                 ) : (
-                  activeThread.messages.map((m) => {
-                    const isMine = m.senderCitizenDocId.trim().toUpperCase() === myCz;
-                    const timeStr = formatMessageTime(m.createdAtIso);
-                    const isGroupMsg = activeThread.kind === 'group';
-                    const isConfirmingDelete = confirmDeleteMsgId === m.id;
+                  <>
+                    {activeThread.messages.map((m) => {
+                      const isMine = m.senderCitizenDocId.trim().toUpperCase() === myCz;
+                      const timeStr = formatMessageTime(m.createdAtIso);
+                      const isGroupMsg = activeThread.kind === 'group';
+                      const isConfirmingDelete = confirmDeleteMsgId === m.id;
+                      const decoded = getMessageContent(m);
+                      const encTag = !m.encrypted
+                        ? 'Plain Text'
+                        : m.encryptionLabel === 'Using Encryption+'
+                          ? 'Encryption+'
+                          : m.upgradeToPlusPending
+                            ? 'Upgrades to +'
+                            : 'Encrypted';
 
-                    // GPay-style Personal-to-Personal Transaction Receipt Bubble
-                    if (m.kind === 'tx_receipt' && m.txInfo) {
-                      const tx = m.txInfo;
-                      const amtDisplay =
-                        tx.currency === 'MAT'
-                          ? `${(tx.amountIon ?? 0).toFixed(1)} ION`
-                          : `${(tx.amountEmr ?? 0).toLocaleString()} EMR`;
-                      return (
-                        <div
-                          key={m.id}
-                          className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
-                        >
-                          <div className="w-full max-w-[290px] sm:max-w-[310px] rounded-2xl bg-white border border-slate-200 shadow-xs overflow-hidden">
-                            <div
-                              className={`px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold ${
-                                isMine ? 'bg-emerald-700 text-white' : 'bg-blue-700 text-white'
-                              }`}
-                            >
-                              <span className="flex items-center gap-1.5 min-w-0 truncate">
-                                {isMine ? (
-                                  <ArrowUpRight className="w-4 h-4 shrink-0" />
-                                ) : (
-                                  <ArrowDownLeft className="w-4 h-4 shrink-0" />
-                                )}
-                                <span className="truncate">
-                                  {isMine
-                                    ? `Payment to ${m.recipientUsername}`
-                                    : `Payment from ${m.senderUsername}`}
-                                </span>
-                              </span>
-                            </div>
-                            <div className="p-4 space-y-2.5">
-                              <div className="flex items-baseline justify-between gap-2">
-                                <p className="text-2xl font-bold font-mono tabular-nums text-slate-900">
-                                  {amtDisplay}
-                                </p>
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0">
-                                  <Check className="w-3 h-3" />
-                                  {tx.status}
-                                </span>
-                              </div>
-                              <p className="text-[11px] text-slate-600 break-words">
-                                {tx.methodLabel}
-                                {tx.fromBankDocId && tx.toBankDocId
-                                  ? ` · ${tx.fromBankDocId} → ${tx.toBankDocId}`
-                                  : ''}
+                      // Locked / undecryptable message card (e.g. Device Encryption+ key not yet transferred)
+                      if (decoded.locked) {
+                        return (
+                          <div
+                            key={m.id}
+                            className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
+                          >
+                            <div className="max-w-[82%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 bg-slate-100 border border-slate-300 text-slate-700 space-y-1">
+                              <p className="text-[11px] font-semibold flex items-center gap-1.5">
+                                <KeyRound className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                                <span>{m.encryptionLabel || 'Encrypted Message'}</span>
                               </p>
-                              {tx.note && (
-                                <p className="text-xs text-slate-800 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5 break-words">
-                                  {tx.note}
-                                </p>
-                              )}
-                              {tx.billDocId && (
-                                <p className="text-[11px] font-mono text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1 break-all">
-                                  Bill: {tx.billDocId}
-                                </p>
-                              )}
-                              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                              <p className="text-[11px] text-slate-600 break-words">
+                                {decoded.lockMessage}
+                              </p>
+                              <div className="flex items-center justify-between gap-3 pt-0.5 text-[10px]">
                                 <button
                                   type="button"
-                                  onClick={() => void copyId(tx.txId, `${m.id}_tx`)}
-                                  className="inline-flex items-center gap-1 text-[10px] font-mono text-slate-600 hover:text-slate-900 cursor-pointer truncate"
+                                  onClick={() => setShowEncryptionModal(true)}
+                                  className="font-semibold text-indigo-700 hover:underline cursor-pointer"
                                 >
-                                  <Copy className="w-3 h-3 shrink-0" />
-                                  <span className="truncate">
-                                    {copiedKey === `${m.id}_tx` ? 'Copied!' : tx.txId}
-                                  </span>
+                                  Import / Manage Keys
                                 </button>
-                                <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                                  {timeStr}
+                                <span className="font-mono text-slate-400">{timeStr}</span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      // GPay-style Personal-to-Personal Transaction Receipt Bubble
+                      if (m.kind === 'tx_receipt' && decoded.txInfo) {
+                        const tx = decoded.txInfo;
+                        const amtDisplay =
+                          tx.currency === 'MAT'
+                            ? `${(tx.amountIon ?? 0).toFixed(1)} ION`
+                            : `${(tx.amountEmr ?? 0).toLocaleString()} EMR`;
+                        return (
+                          <div
+                            key={m.id}
+                            className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
+                          >
+                            <div className="w-full max-w-[290px] sm:max-w-[310px] rounded-2xl bg-white border border-slate-200 shadow-xs overflow-hidden">
+                              <div
+                                className={`px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold ${
+                                  isMine ? 'bg-emerald-700 text-white' : 'bg-blue-700 text-white'
+                                }`}
+                              >
+                                <span className="flex items-center gap-1.5 min-w-0 truncate">
+                                  {isMine ? (
+                                    <ArrowUpRight className="w-4 h-4 shrink-0" />
+                                  ) : (
+                                    <ArrowDownLeft className="w-4 h-4 shrink-0" />
+                                  )}
+                                  <span className="truncate">
+                                    {isMine
+                                      ? `Payment to ${m.recipientUsername}`
+                                      : `Payment from ${m.senderUsername}`}
+                                  </span>
+                                </span>
+                                {m.encrypted && (
+                                  <Lock className="w-3 h-3 opacity-85 shrink-0" />
+                                )}
+                              </div>
+                              <div className="p-4 space-y-2.5">
+                                <div className="flex items-baseline justify-between gap-2">
+                                  <p className="text-2xl font-bold font-mono tabular-nums text-slate-900">
+                                    {amtDisplay}
+                                  </p>
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0">
+                                    <Check className="w-3 h-3" />
+                                    {tx.status}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-600 break-words">
+                                  {tx.methodLabel}
+                                  {tx.fromBankDocId && tx.toBankDocId
+                                    ? ` · ${tx.fromBankDocId} → ${tx.toBankDocId}`
+                                    : ''}
+                                </p>
+                                {tx.note && (
+                                  <p className="text-xs text-slate-800 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5 break-words">
+                                    {tx.note}
+                                  </p>
+                                )}
+                                {tx.billDocId && (
+                                  <p className="text-[11px] font-mono text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1 break-all">
+                                    Bill: {tx.billDocId}
+                                  </p>
+                                )}
+                                <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => void copyId(tx.txId, `${m.id}_tx`)}
+                                    className="inline-flex items-center gap-1 text-[10px] font-mono text-slate-600 hover:text-slate-900 cursor-pointer truncate"
+                                  >
+                                    <Copy className="w-3 h-3 shrink-0" />
+                                    <span className="truncate">
+                                      {copiedKey === `${m.id}_tx` ? 'Copied!' : tx.txId}
+                                    </span>
+                                  </button>
+                                  <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                                    {timeStr}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      // Shared Website Item Card Bubble
+                      if (m.kind === 'share' && decoded.sharedItem) {
+                        const sh = decoded.sharedItem;
+                        const meta = SHARE_TYPE_META[sh.itemType] || SHARE_TYPE_META.other;
+                        const Icon = getShareIcon(sh.itemType);
+                        return (
+                          <div
+                            key={m.id}
+                            className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
+                          >
+                            <div
+                              className={`w-full max-w-[300px] sm:max-w-[340px] rounded-2xl p-2.5 shadow-xs space-y-2 border ${
+                                isMine
+                                  ? 'bg-emerald-700 text-white border-emerald-800'
+                                  : 'bg-white text-slate-900 border-slate-200'
+                              }`}
+                            >
+                              {isGroupMsg && !isMine && (
+                                <p
+                                  className={`px-1 text-[11px] font-bold truncate ${getSenderColorClass(
+                                    m.senderCitizenDocId
+                                  )}`}
+                                >
+                                  {m.senderUsername || m.senderCitizenDocId}
+                                </p>
+                              )}
+                              <div className="bg-white text-slate-900 rounded-xl p-3 border border-slate-200 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded border ${meta.badgeClass}`}
+                                  >
+                                    <Icon className="w-3 h-3 shrink-0" />
+                                    <span>{meta.label}</span>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void copyId(sh.docId, `${m.id}_sh`)}
+                                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-700 hover:underline cursor-pointer shrink-0"
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                    <span>{copiedKey === `${m.id}_sh` ? 'Copied' : 'Copy ID'}</span>
+                                  </button>
+                                </div>
+                                <p className="text-[11px] font-mono font-semibold text-slate-700 break-all">
+                                  {sh.docId}
+                                </p>
+                                <p className="text-xs font-bold text-slate-900 break-words">
+                                  {sh.title}
+                                </p>
+                                {sh.subtitle && (
+                                  <p className="text-[11px] text-slate-600 break-words">
+                                    {sh.subtitle}
+                                  </p>
+                                )}
+                                {sh.meta && (
+                                  <p className="text-[10px] font-mono text-slate-500 break-words">
+                                    {sh.meta}
+                                  </p>
+                                )}
+                              </div>
+                              {decoded.text && (
+                                <p className="px-1 text-xs leading-relaxed whitespace-pre-wrap break-words">
+                                  {decoded.text}
+                                </p>
+                              )}
+                              <div
+                                className={`px-1 flex items-center justify-between gap-2 text-[10px] font-mono ${
+                                  isMine ? 'text-emerald-100' : 'text-slate-400'
+                                }`}
+                              >
+                                {isMine ? (
+                                  isConfirmingDelete ? (
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleDeleteMessage(m)}
+                                        className="underline font-bold text-white cursor-pointer"
+                                      >
+                                        Delete
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteMsgId(null)}
+                                        className="opacity-80 hover:opacity-100 cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteMsgId(m.id)}
+                                      className="opacity-65 hover:opacity-100 cursor-pointer"
+                                      title="Delete message"
+                                      aria-label="Delete message"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  )
+                                ) : (
+                                  <span className="truncate">{encTag}</span>
+                                )}
+                                <span className="inline-flex items-center gap-1 shrink-0">
+                                  {isMine && encTag && (
+                                    <span className="opacity-80">{encTag}</span>
+                                  )}
+                                  <span>{timeStr}</span>
+                                  {isMine && renderReadTicks(m)}
                                 </span>
                               </div>
                             </div>
                           </div>
-                        </div>
-                      );
-                    }
+                        );
+                      }
 
-                    // Shared Website Item Card Bubble
-                    if (m.kind === 'share' && m.sharedItem) {
-                      const sh = m.sharedItem;
-                      const meta = SHARE_TYPE_META[sh.itemType] || SHARE_TYPE_META.other;
-                      const Icon = getShareIcon(sh.itemType);
+                      // Plain Text Message Bubble
                       return (
                         <div
                           key={m.id}
                           className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
                         >
                           <div
-                            className={`w-full max-w-[300px] sm:max-w-[340px] rounded-2xl p-2.5 shadow-xs space-y-2 border ${
+                            className={`max-w-[82%] sm:max-w-[72%] rounded-2xl px-3.5 py-2 shadow-xs border ${
                               isMine
-                                ? 'bg-emerald-700 text-white border-emerald-800'
-                                : 'bg-white text-slate-900 border-slate-200'
+                                ? 'bg-emerald-700 text-white border-emerald-800 rounded-br-sm'
+                                : 'bg-white text-slate-900 border-slate-200 rounded-bl-sm'
                             }`}
                           >
                             {isGroupMsg && !isMine && (
                               <p
-                                className={`px-1 text-[11px] font-bold truncate ${getSenderColorClass(
+                                className={`text-[11px] font-bold mb-0.5 truncate ${getSenderColorClass(
                                   m.senderCitizenDocId
                                 )}`}
                               >
                                 {m.senderUsername || m.senderCitizenDocId}
                               </p>
                             )}
-                            <div className="bg-white text-slate-900 rounded-xl p-3 border border-slate-200 space-y-1.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <span
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded border ${meta.badgeClass}`}
-                                >
-                                  <Icon className="w-3 h-3 shrink-0" />
-                                  <span>{meta.label}</span>
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => void copyId(sh.docId, `${m.id}_sh`)}
-                                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-700 hover:underline cursor-pointer shrink-0"
-                                >
-                                  <Copy className="w-3 h-3" />
-                                  <span>{copiedKey === `${m.id}_sh` ? 'Copied' : 'Copy ID'}</span>
-                                </button>
-                              </div>
-                              <p className="text-[11px] font-mono font-semibold text-slate-700 break-all">
-                                {sh.docId}
-                              </p>
-                              <p className="text-xs font-bold text-slate-900 break-words">
-                                {sh.title}
-                              </p>
-                              {sh.subtitle && (
-                                <p className="text-[11px] text-slate-600 break-words">
-                                  {sh.subtitle}
-                                </p>
-                              )}
-                              {sh.meta && (
-                                <p className="text-[10px] font-mono text-slate-500 break-words">
-                                  {sh.meta}
-                                </p>
-                              )}
-                            </div>
-                            {m.text && (
-                              <p className="px-1 text-xs leading-relaxed whitespace-pre-wrap break-words">
-                                {m.text}
-                              </p>
-                            )}
+                            <p className="text-xs leading-relaxed whitespace-pre-wrap break-words">
+                              {decoded.text}
+                            </p>
                             <div
-                              className={`px-1 flex items-center justify-between gap-2 text-[10px] font-mono ${
+                              className={`mt-1 flex items-center justify-between gap-3 text-[10px] font-mono ${
                                 isMine ? 'text-emerald-100' : 'text-slate-400'
                               }`}
                             >
@@ -1580,9 +2917,10 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                                   </button>
                                 )
                               ) : (
-                                <span />
+                                <span className="truncate">{encTag}</span>
                               )}
-                              <span className="inline-flex items-center gap-1">
+                              <span className="inline-flex items-center gap-1 shrink-0">
+                                {isMine && encTag && <span className="opacity-80">{encTag}</span>}
                                 <span>{timeStr}</span>
                                 {isMine && renderReadTicks(m)}
                               </span>
@@ -1590,88 +2928,144 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                           </div>
                         </div>
                       );
-                    }
+                    })}
 
-                    // Plain Text Message Bubble
-                    return (
+                    {/* Direct P2P Photos (In-Memory Only — NEVER Stored on Server) */}
+                    {activeDirectPhotos.map((photo) => (
                       <div
-                        key={m.id}
-                        className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
+                        key={photo.id}
+                        className={`flex ${photo.isMine ? 'justify-end' : 'justify-start'}`}
                       >
                         <div
-                          className={`max-w-[82%] sm:max-w-[72%] rounded-2xl px-3.5 py-2 shadow-xs border ${
-                            isMine
-                              ? 'bg-emerald-700 text-white border-emerald-800 rounded-br-sm'
-                              : 'bg-white text-slate-900 border-slate-200 rounded-bl-sm'
+                          className={`w-full max-w-[290px] sm:max-w-[320px] rounded-2xl p-2 shadow-xs border space-y-1.5 ${
+                            photo.isMine
+                              ? 'bg-emerald-700 text-white border-emerald-800'
+                              : 'bg-white text-slate-900 border-slate-200'
                           }`}
                         >
-                          {isGroupMsg && !isMine && (
-                            <p
-                              className={`text-[11px] font-bold mb-0.5 truncate ${getSenderColorClass(
-                                m.senderCitizenDocId
-                              )}`}
+                          <img
+                            src={photo.objectUrl}
+                            alt={photo.fileName}
+                            className="w-full max-h-64 object-cover rounded-xl bg-slate-900/10"
+                          />
+                          <div className="px-1 flex items-center justify-between gap-2 text-[10px]">
+                            <div className="min-w-0">
+                              <p className="font-semibold truncate">{photo.fileName}</p>
+                              <p
+                                className={`font-mono truncate ${
+                                  photo.isMine ? 'text-emerald-100' : 'text-slate-500'
+                                }`}
+                              >
+                                Direct P2P · {formatFileSize(photo.sizeBytes)} · Stored on device only
+                              </p>
+                            </div>
+                            <a
+                              href={photo.objectUrl}
+                              download={photo.fileName}
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-semibold shrink-0 ${
+                                photo.isMine
+                                  ? 'bg-emerald-800 text-white hover:bg-emerald-900'
+                                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+                              }`}
                             >
-                              {m.senderUsername || m.senderCitizenDocId}
-                            </p>
-                          )}
-                          <p className="text-xs leading-relaxed whitespace-pre-wrap break-words">
-                            {m.text}
-                          </p>
-                          <div
-                            className={`mt-1 flex items-center justify-between gap-3 text-[10px] font-mono ${
-                              isMine ? 'text-emerald-100' : 'text-slate-400'
-                            }`}
-                          >
-                            {isMine ? (
-                              isConfirmingDelete ? (
-                                <span className="inline-flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleDeleteMessage(m)}
-                                    className="underline font-bold text-white cursor-pointer"
-                                  >
-                                    Delete
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteMsgId(null)}
-                                    className="opacity-80 hover:opacity-100 cursor-pointer"
-                                  >
-                                    Cancel
-                                  </button>
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteMsgId(m.id)}
-                                  className="opacity-65 hover:opacity-100 cursor-pointer"
-                                  title="Delete message"
-                                  aria-label="Delete message"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
-                              )
-                            ) : (
-                              <span />
-                            )}
-                            <span className="inline-flex items-center gap-1">
-                              <span>{timeStr}</span>
-                              {isMine && renderReadTicks(m)}
-                            </span>
+                              <Download className="w-3 h-3" />
+                              <span>Save</span>
+                            </a>
                           </div>
                         </div>
                       </div>
-                    );
-                  })
+                    ))}
+                  </>
                 )}
                 <div ref={endRef} />
               </div>
 
-              {/* Composer (Text + Website Item Share ONLY) */}
+              {/* Direct P2P Photo Transfer Status Bar (DM chats only — zero server storage) */}
+              {activeThread.kind === 'dm' && (
+                <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setDirectReady((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer shrink-0 transition-colors ${
+                        directReady
+                          ? directLinkState === 'connected'
+                            ? 'bg-emerald-700 text-white border-emerald-800'
+                            : 'bg-amber-100 text-amber-900 border-amber-300'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Radio className="w-3 h-3 shrink-0" />
+                      <span>
+                        {directReady
+                          ? directLinkState === 'connected'
+                            ? 'Direct Link Ready'
+                            : peerDirectReady
+                              ? 'Connecting...'
+                              : 'Ready (Waiting)'
+                          : 'Ready for Photo'}
+                      </span>
+                    </button>
+                    <p className="text-[10px] text-slate-600 truncate">
+                      {directReady
+                        ? directLinkDetail || 'Waiting for peer...'
+                        : 'Direct P2P photo transfer (off — never stored on server)'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {transferProgress && (
+                      <span className="text-[10px] font-mono font-semibold text-indigo-700">
+                        {transferProgress.direction === 'send' ? 'Sending' : 'Receiving'}{' '}
+                        {transferProgress.pct}%
+                      </span>
+                    )}
+                    {activeDirectPhotos.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleClearThreadDirectPhotos(activeThread.threadId)}
+                        className="text-[10px] font-semibold text-slate-500 hover:text-red-700 cursor-pointer"
+                      >
+                        Clear photos ({activeDirectPhotos.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Composer */}
               <form
                 onSubmit={(e) => void handleSendText(e)}
                 className="p-2.5 sm:p-3 bg-white border-t border-slate-200 flex items-end gap-2"
               >
+                {activeThread.kind === 'dm' && (
+                  <>
+                    <input
+                      ref={photoInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => void handleDirectPhotoFile(e)}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={directLinkState !== 'connected'}
+                      onClick={() => photoInputRef.current?.click()}
+                      title={
+                        directLinkState === 'connected'
+                          ? 'Send photo directly to peer (max 5 MB, never stored on server)'
+                          : 'Both users must open this chat and turn on Ready for Photo first'
+                      }
+                      aria-label="Send direct photo"
+                      className={`p-2.5 rounded-xl shrink-0 border transition-colors ${
+                        directLinkState === 'connected'
+                          ? 'text-emerald-800 bg-emerald-50 border-emerald-300 hover:bg-emerald-100 cursor-pointer'
+                          : 'text-slate-400 bg-slate-100 border-slate-200 opacity-60 cursor-not-allowed'
+                      }`}
+                    >
+                      <ImageIcon className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowShareModal(true)}
@@ -1692,11 +3086,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                       void handleSendText(e);
                     }
                   }}
-                  placeholder={
-                    activeThread.kind === 'group'
-                      ? `Message ${activeThread.title} (text & site items only)...`
-                      : 'Type a private message (text & site items only)...'
-                  }
+                  placeholder={`Message ${activeThread.title} (${encryptionPreview.label})...`}
                   className="flex-1 min-w-0 max-h-28 resize-none px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
                 />
                 <button
@@ -1713,6 +3103,34 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         </section>
       </div>
 
+      {/* Encryption Mode, Multi-Device & Transfer Modal */}
+      {showEncryptionModal && (
+        <ChatEncryptionModal
+          citizenDocId={myCz}
+          citizenUsername={citizen.username}
+          activeMode={activeEncMode}
+          currentDeviceId={myDeviceId}
+          registeredDevices={registeredDevices}
+          czKeyReady={Boolean(czKeyPair)}
+          czFingerprint={czKeyPair?.fingerprint || ''}
+          deviceKeyPair={deviceKeyPair}
+          devicePrivateKey={devicePrivateKeyObj}
+          allMessages={mergedMyMessages}
+          archiveCount={archiveMessages.length}
+          localPhotoCount={localPhotoCount}
+          busy={keyBusy}
+          onClose={() => setShowEncryptionModal(false)}
+          onSelectMode={handleSelectEncMode}
+          onGenerateDeviceKey={handleGenerateDeviceKey}
+          onRenameDevice={handleRenameDevice}
+          onRemoveDevice={handleRemoveDevice}
+          onImportBundle={handleImportBundle}
+          onRestoreCloudBackup={handleRestoreCloudBackup}
+          onClearArchive={handleClearArchive}
+          notify={notify}
+        />
+      )}
+
       {/* New Direct Chat Modal */}
       {showNewChat && (
         <div
@@ -1727,7 +3145,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Start Private Chat</h3>
                 <p className="text-[11px] text-slate-500">
-                  Choose a citizen — only you two can read this chat
+                  CZ Encryption auto-created by default · Encryption+ turns on when both open
                 </p>
               </div>
               <button
@@ -1758,28 +3176,44 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                   No matching citizens found.
                 </p>
               ) : (
-                otherCitizensForDm.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveSelection({ kind: 'dm', peerCzDocId: c.docId.trim().toUpperCase() });
-                      setShowNewChat(false);
-                      setNewChatSearch('');
-                    }}
-                    className="w-full px-4 py-3 flex items-center gap-3 hover:bg-slate-50 text-left cursor-pointer"
-                  >
-                    <div className="w-9 h-9 rounded-full bg-slate-800 text-white text-xs font-bold flex items-center justify-center shrink-0">
-                      {c.username.slice(0, 1).toUpperCase()}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-slate-900 truncate">{c.username}</p>
-                      <p className="text-[11px] font-mono text-slate-500 truncate">
-                        {c.docId} · Area {c.homeAreaCode}
-                      </p>
-                    </div>
-                  </button>
-                ))
+                otherCitizensForDm.map((c) => {
+                  const hasDev = Boolean(c.chatDevicePublicKeyJwk);
+                  const hasCz = Boolean(c.chatCzPublicKeyJwk);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        void ensureCzKeyReady();
+                        setActiveSelection({ kind: 'dm', peerCzDocId: c.docId.trim().toUpperCase() });
+                        setShowNewChat(false);
+                        setNewChatSearch('');
+                      }}
+                      className="w-full px-4 py-3 flex items-center gap-3 hover:bg-slate-50 text-left cursor-pointer"
+                    >
+                      <div className="w-9 h-9 rounded-full bg-slate-800 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                        {c.username.slice(0, 1).toUpperCase()}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">
+                          <span className="truncate">{c.username}</span>
+                          {hasDev && activeEncMode === 'device' ? (
+                            <span className="text-[9px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded px-1.5 py-0.5 shrink-0">
+                              Encryption+
+                            </span>
+                          ) : hasCz ? (
+                            <span className="text-[9px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 shrink-0">
+                              Encrypted
+                            </span>
+                          ) : null}
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-500 truncate">
+                          {c.docId} · Area {c.homeAreaCode}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })
               )}
             </div>
           </div>
@@ -1801,10 +3235,10 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
               <div className="min-w-0">
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                   <Users className="w-4 h-4 text-indigo-700 shrink-0" />
-                  <span>Create Private Group Chat</span>
+                  <span>Create Encrypted Group Chat</span>
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Up to 30 members · Text &amp; website item shares only
+                  Up to 30 members · CZ Encryption auto-created by default
                 </p>
               </div>
               <button
@@ -1948,9 +3382,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           >
             <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <h3 className="text-sm font-bold text-slate-900 truncate">
-                  {activeGroup.name}
-                </h3>
+                <h3 className="text-sm font-bold text-slate-900 truncate">{activeGroup.name}</h3>
                 <p className="text-[10px] font-mono text-slate-500 truncate">
                   {activeGroup.groupId} · {activeGroup.memberCitizenDocIds.length}/30 members
                 </p>
@@ -1969,11 +3401,10 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
               <p className="flex items-start gap-2 text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
                 <Lock className="w-3.5 h-3.5 mt-0.5 shrink-0" />
                 <span>
-                  This group is private. Only current members can read messages, view the member list, or send updates.
+                  This group is private and encrypted ({encryptionPreview.label}). Only current members can read messages or send updates.
                 </span>
               </p>
 
-              {/* Group Name / Description */}
               {isActiveGroupAdmin ? (
                 <form
                   onSubmit={(e) => void handleSaveGroupDetails(e)}
@@ -2023,7 +3454,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                 )
               )}
 
-              {/* Members List */}
               <div className="space-y-2">
                 <h4 className="text-xs font-bold text-slate-900">
                   Members ({activeGroup.memberCitizenDocIds.length})
@@ -2071,7 +3501,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                               disabled={savingGroup}
                               onClick={() => void handleToggleGroupAdmin(upper)}
                               className="px-2 py-1 text-[10px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md cursor-pointer"
-                              title={isMemberAdmin ? 'Demote admin' : 'Promote to admin'}
                             >
                               {isMemberAdmin ? 'Remove Admin' : 'Make Admin'}
                             </button>
@@ -2093,7 +3522,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                 </div>
               </div>
 
-              {/* Admin: Add New Member */}
               {isActiveGroupAdmin && activeGroup.memberCitizenDocIds.length < 30 && (
                 <div className="space-y-2">
                   <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
@@ -2139,7 +3567,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                 </div>
               )}
 
-              {/* Leave / Delete Controls */}
               <div className="pt-2 border-t border-slate-200 space-y-2">
                 {!confirmLeaveGroup ? (
                   <button
@@ -2221,7 +3648,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         </div>
       )}
 
-      {/* Share Website Item Modal (No File / Image Uploads) */}
+      {/* Share Website Item Modal */}
       {showShareModal && activeThread && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
@@ -2237,7 +3664,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                   Share Website Item in {activeThread.title}
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Docs, bills, plots, passes, businesses, bank IDs, transactions &amp; places (text references only — no photos or files)
+                  Docs, bills, plots, passes, businesses, bank IDs, transactions &amp; places (encrypted — for photos use Direct Photo)
                 </p>
               </div>
               <button
@@ -2360,15 +3787,13 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50 cursor-pointer"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>Share Reference</span>
+                    <span>Share Encrypted Reference</span>
                   </button>
                 </form>
               ) : shareCandidates.length === 0 ? (
                 <div className="p-8 text-center space-y-1.5">
                   <Building2 className="w-6 h-6 mx-auto text-slate-300" />
-                  <p className="text-xs font-medium text-slate-600">
-                    No matching items found.
-                  </p>
+                  <p className="text-xs font-medium text-slate-600">No matching items found.</p>
                   <p className="text-[11px] text-slate-400">
                     Try searching by full Doc ID or switch to &ldquo;Custom ID&rdquo;.
                   </p>

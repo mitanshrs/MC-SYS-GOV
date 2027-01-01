@@ -262,6 +262,11 @@ export interface Citizen {
   defaultPayNumSourceKey?: string; // Default Pay # tab source: 'bank:<id>' | 'card:<id>' (RuPay Credit UPI)
   defaultBillsBankAccountId?: string; // Default Bills tab Civic Bank FinanceRecord.id
   defaultBillsTaxCurrency?: 'EMR' | 'MAT'; // Default Bills tab tax currency (EMR Bank or MAT Vault)
+  chatEncryptionMode?: ChatEncryptionMode; // Preferred messaging encryption: 'none', 'cz' (normal), or 'device' (plus)
+  chatCzPublicKeyJwk?: string; // RSA-OAEP-2048 public key for CZ Encryption (private key stored separately in chatKeys)
+  chatDevicePublicKeyJwk?: string; // Legacy/latest RSA-OAEP-2048 public key for Device Encryption+ (private key stays ONLY on device)
+  chatDeviceKeys?: CitizenDeviceKeyEntry[]; // Multi-device public keys for Device Encryption+ (max 10 devices per citizen)
+  chatKeyUpdatedAt?: string; // ISO timestamp of last key publication
   homeAreaCode: string;
   standing: 'Good Standing' | 'Flagged' | 'Restricted';
   bannedCityCodes: string[];
@@ -1273,6 +1278,33 @@ export type CivicMessageKind = 'text' | 'share' | 'tx_receipt';
 
 export type CivicMessageThreadType = 'dm' | 'group';
 
+export type ChatEncryptionMode = 'none' | 'cz' | 'device';
+
+export type ChatEncryptionTier = 'none' | 'cz' | 'device' | 'mixed';
+
+export type ChatEncryptionLabel = 'Plain Text' | 'Using Encryption' | 'Using Encryption+';
+
+export interface CitizenDeviceKeyEntry {
+  deviceId: string;
+  label: string;
+  publicKeyJwk: string;
+  fingerprint: string;
+  updatedAt: string;
+}
+
+export interface P2pSignalRecord {
+  id: string;
+  threadId: string;
+  participants: string[];
+  senderCitizenDocId: string;
+  recipientCitizenDocId: string;
+  kind: 'ready' | 'offer' | 'answer' | 'ice' | 'photo_meta' | 'bye';
+  payload: string;
+  updatedAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export type CivicMessageShareType =
   | 'legal_doc'
   | 'bill'
@@ -1336,9 +1368,39 @@ export interface CivicMessage {
   text?: string;
   sharedItem?: CivicMessageShare;
   txInfo?: CivicMessageTx;
+  encrypted?: boolean;
+  encryptionMode?: ChatEncryptionTier;
+  encryptionLabel?: ChatEncryptionLabel;
+  ciphertext?: string;
+  iv?: string;
+  wrappedKeys?: Record<string, string>;
+  upgradeToPlusPending?: boolean;
+  convertedToPlusAtIso?: string;
   readByRecipient: boolean;
   readByCitizenDocIds?: string[];
   readAt?: string;
+  createdAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type ChatBackupEncryptionKind = 'passphrase_aes_gcm' | 'device_hybrid';
+
+export interface ChatBackupRecord {
+  id: string;
+  backupId: string;
+  citizenDocId: string;
+  label?: string;
+  messageCount: number;
+  deviceKeyFingerprint?: string;
+  includesDeviceKey: boolean;
+  encryptionKind: ChatBackupEncryptionKind;
+  salt?: string;
+  iv: string;
+  wrappedKey?: string;
+  iterations?: number;
+  /** Base64 AES-GCM-256 ciphertext containing only encrypted message envelopes (unreadable in DB) */
+  ciphertext: string;
   createdAtIso: string;
   createdAt?: unknown;
   updatedAt?: unknown;
