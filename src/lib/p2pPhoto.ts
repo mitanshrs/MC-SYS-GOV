@@ -144,15 +144,21 @@ export class DirectPhotoSession {
   private active = false;
   private isOfferer: boolean;
   private peerReady = false;
+  private sessionId: string;
+  private peerSessionId: string | null = null;
+  private sessionStartedAtMs = Date.now();
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
   private unsubSignals: (() => void) | null = null;
   private heartbeatTimer: number | null = null;
+  private connectWatchdogTimer: number | null = null;
+  private disconnectGraceTimer: number | null = null;
   private ownedSignalIds = new Set<string>();
   private processedSignalVersions = new Map<string, string>();
   private pendingRemoteCandidates: RTCIceCandidateInit[] = [];
   private offerSent = false;
   private answerSent = false;
+  private retryCount = 0;
   private incomingHeader: PhotoHeaderPacket | null = null;
   private incomingChunks: ArrayBuffer[] = [];
   private incomingBytes = 0;
@@ -172,6 +178,7 @@ export class DirectPhotoSession {
     this.peerName = opts.peerName;
     this.callbacks = opts.callbacks;
     this.isOfferer = this.myCz < this.peerCz;
+    this.sessionId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   }
 
   private get participants(): string[] {
@@ -193,13 +200,80 @@ export class DirectPhotoSession {
     });
   }
 
+  private makeReadyPayload(): string {
+    return JSON.stringify({
+      open: true,
+      photoReady: true,
+      name: this.myName,
+      sessionId: this.sessionId,
+    });
+  }
+
+  private clearWatchdog() {
+    if (this.connectWatchdogTimer !== null) {
+      window.clearTimeout(this.connectWatchdogTimer);
+      this.connectWatchdogTimer = null;
+    }
+  }
+
+  private clearDisconnectGrace() {
+    if (this.disconnectGraceTimer !== null) {
+      window.clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
+    }
+  }
+
+  private scheduleConnectWatchdog() {
+    this.clearWatchdog();
+    if (!this.active || !this.peerReady || this.isConnected) return;
+    this.connectWatchdogTimer = window.setTimeout(() => {
+      if (!this.active || !this.peerReady || this.isConnected) return;
+      if (this.retryCount >= 3) {
+        this.callbacks.onStateChange(
+          'failed',
+          'Direct peer link timed out. Both networks may block direct P2P — click Retry to try again.'
+        );
+        return;
+      }
+      this.retryCount += 1;
+      void this.performReconnect();
+    }, 10_000);
+  }
+
+  private async performReconnect() {
+    if (!this.active) return;
+    this.sessionId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    this.sessionStartedAtMs = Date.now();
+    this.resetPeerConnection();
+    this.callbacks.onStateChange('connecting', `Retrying direct link (${this.retryCount}/3)...`);
+    try {
+      await this.writeSignal('ready', this.makeReadyPayload());
+    } catch {
+      // non-fatal
+    }
+    if (this.peerReady && this.isOfferer && !this.offerSent && this.active) {
+      void this.initiateOffer();
+    } else if (this.peerReady) {
+      this.scheduleConnectWatchdog();
+    }
+  }
+
+  retry() {
+    if (!this.active) return;
+    this.retryCount = 0;
+    this.processedSignalVersions.clear();
+    void this.performReconnect();
+  }
+
   async start(): Promise<void> {
     if (this.active) return;
     this.active = true;
-    this.callbacks.onStateChange('waiting_peer', 'Waiting for peer to open this chat and turn on Ready...');
+    this.sessionStartedAtMs = Date.now();
+    this.retryCount = 0;
+    this.callbacks.onStateChange('waiting_peer', 'Waiting for peer to open this chat and turn on P2P...');
 
     try {
-      await this.writeSignal('ready', JSON.stringify({ open: true, photoReady: true, name: this.myName }));
+      await this.writeSignal('ready', this.makeReadyPayload());
     } catch {
       this.callbacks.onStateChange('failed', 'Could not announce ready status.');
       this.callbacks.onError('Could not start direct transfer signaling.');
@@ -209,7 +283,7 @@ export class DirectPhotoSession {
 
     this.heartbeatTimer = window.setInterval(() => {
       if (!this.active) return;
-      void this.writeSignal('ready', JSON.stringify({ open: true, photoReady: true, name: this.myName })).catch(() => {
+      void this.writeSignal('ready', this.makeReadyPayload()).catch(() => {
         // non-fatal
       });
     }, READY_HEARTBEAT_MS);
@@ -225,24 +299,45 @@ export class DirectPhotoSession {
         if (!this.active) return;
         const now = Date.now();
         let foundFreshPeerReady = false;
+        let detectedPeerSessionId: string | null = null;
+        let latestReadyTs = -1;
 
+        const pendingOffers: P2pSignalRecord[] = [];
+        const pendingAnswers: P2pSignalRecord[] = [];
+        const pendingIce: P2pSignalRecord[] = [];
+
+        // First pass: discover latest peer ready + sessionId and group handshake signals
         for (const docSnap of snap.docs) {
           const data = docSnap.data() as P2pSignalRecord;
           if (data.threadId !== this.threadId) continue;
           const sender = (data.senderCitizenDocId || '').trim().toUpperCase();
           if (sender !== this.peerCz) continue;
+          const ts = Date.parse(data.updatedAtIso || '');
 
           if (data.kind === 'ready') {
-            const ts = Date.parse(data.updatedAtIso || '');
             if (Number.isFinite(ts) && now - ts < READY_STALE_MS) {
+              let isPhotoReady = true;
+              let sid: string | null = null;
               try {
-                const parsed = JSON.parse(data.payload || '{}') as { photoReady?: boolean };
-                // Ignore open-only presence signals so WebRTC photo link waits until both toggle Ready
-                if (parsed.photoReady === false) continue;
+                const parsed = JSON.parse(data.payload || '{}') as {
+                  photoReady?: boolean;
+                  sessionId?: string;
+                };
+                // Ignore open-only presence signals so WebRTC link waits until both turn on P2P
+                if (parsed.photoReady === false) isPhotoReady = false;
+                if (typeof parsed.sessionId === 'string' && parsed.sessionId.trim()) {
+                  sid = parsed.sessionId.trim();
+                }
               } catch {
                 // legacy plain ready packet counts as photo-ready
               }
-              foundFreshPeerReady = true;
+              if (isPhotoReady) {
+                foundFreshPeerReady = true;
+                if (ts >= latestReadyTs) {
+                  latestReadyTs = ts;
+                  detectedPeerSessionId = sid;
+                }
+              }
             }
             continue;
           }
@@ -251,43 +346,111 @@ export class DirectPhotoSession {
             const prev = this.processedSignalVersions.get(docSnap.id);
             if (prev === data.updatedAtIso) continue;
             this.processedSignalVersions.set(docSnap.id, data.updatedAtIso);
-            this.resetPeerConnection();
+            if (Number.isFinite(ts) && ts >= this.sessionStartedAtMs - 5_000) {
+              this.peerSessionId = null;
+              this.resetPeerConnection();
+            }
             continue;
           }
 
           const prevVer = this.processedSignalVersions.get(docSnap.id);
           if (prevVer === data.updatedAtIso) continue;
-          this.processedSignalVersions.set(docSnap.id, data.updatedAtIso);
 
-          if (data.kind === 'offer' && !this.isOfferer) {
-            void this.handleIncomingOffer(data.payload);
-          } else if (data.kind === 'answer' && this.isOfferer) {
-            void this.handleIncomingAnswer(data.payload);
-          } else if (data.kind === 'ice') {
-            void this.handleIncomingIce(data.payload);
+          // Ignore leftover signals from dead/prior sessions before we started
+          if (Number.isFinite(ts) && ts < this.sessionStartedAtMs - 15_000) {
+            this.processedSignalVersions.set(docSnap.id, data.updatedAtIso);
+            continue;
           }
+
+          const recordWithId = { ...data, id: docSnap.id };
+          if (data.kind === 'offer') pendingOffers.push(recordWithId);
+          else if (data.kind === 'answer') pendingAnswers.push(recordWithId);
+          else if (data.kind === 'ice') pendingIce.push(recordWithId);
+        }
+
+        // If peer restarted with a new sessionId, reset our local connection cleanly
+        if (
+          detectedPeerSessionId &&
+          this.peerSessionId &&
+          detectedPeerSessionId !== this.peerSessionId
+        ) {
+          this.peerSessionId = detectedPeerSessionId;
+          this.resetPeerConnection();
+        } else if (detectedPeerSessionId) {
+          this.peerSessionId = detectedPeerSessionId;
         }
 
         if (foundFreshPeerReady !== this.peerReady) {
           this.peerReady = foundFreshPeerReady;
           this.callbacks.onPeerReadyChange(foundFreshPeerReady);
           if (!foundFreshPeerReady) {
+            this.peerSessionId = null;
+            this.clearWatchdog();
+            this.clearDisconnectGrace();
             this.resetPeerConnection();
             this.callbacks.onStateChange(
               'waiting_peer',
-              `Waiting for ${this.peerName} to open this chat and turn on Ready...`
+              `Waiting for ${this.peerName} to open this chat and turn on P2P...`
             );
           }
         }
 
-        if (foundFreshPeerReady && this.isOfferer && !this.offerSent && this.active) {
+        if (!foundFreshPeerReady) return;
+
+        // If we are offerer and haven't sent an offer yet, initiate first
+        if (this.isOfferer && !this.offerSent && this.active) {
           void this.initiateOffer();
-        } else if (foundFreshPeerReady && !this.isOfferer && (!this.dc || this.dc.readyState !== 'open')) {
+        } else if (!this.isOfferer && !this.isConnected && !this.answerSent) {
           this.callbacks.onStateChange('connecting', 'Connecting directly to peer...');
+          this.scheduleConnectWatchdog();
+        }
+
+        const matchesSession = (rawPayload: string, kind: 'offer' | 'answer' | 'ice'): boolean => {
+          try {
+            const parsed = JSON.parse(rawPayload) as { sessionId?: string; targetSessionId?: string };
+            if (this.peerSessionId && parsed.sessionId && parsed.sessionId !== this.peerSessionId) {
+              return false;
+            }
+            if (
+              (kind === 'answer' || kind === 'ice') &&
+              parsed.targetSessionId &&
+              parsed.targetSessionId !== this.sessionId
+            ) {
+              return false;
+            }
+          } catch {
+            // allow legacy format
+          }
+          return true;
+        };
+
+        // Process offers (answerer) before ICE
+        if (!this.isOfferer) {
+          for (const rec of pendingOffers) {
+            if (!rec.id) continue;
+            this.processedSignalVersions.set(rec.id, rec.updatedAtIso);
+            if (!matchesSession(rec.payload, 'offer')) continue;
+            void this.handleIncomingOffer(rec.payload);
+          }
+        } else {
+          for (const rec of pendingAnswers) {
+            if (!rec.id) continue;
+            this.processedSignalVersions.set(rec.id, rec.updatedAtIso);
+            if (!matchesSession(rec.payload, 'answer')) continue;
+            void this.handleIncomingAnswer(rec.payload);
+          }
+        }
+
+        for (const rec of pendingIce) {
+          if (!rec.id) continue;
+          this.processedSignalVersions.set(rec.id, rec.updatedAtIso);
+          if (!matchesSession(rec.payload, 'ice')) continue;
+          void this.handleIncomingIce(rec.payload);
         }
       },
       () => {
         if (this.active) {
+          this.clearWatchdog();
           this.callbacks.onStateChange('failed', 'Signaling channel disconnected.');
         }
       }
@@ -302,23 +465,89 @@ export class DirectPhotoSession {
     pc.onicecandidate = (ev) => {
       if (ev.candidate && this.active) {
         const rand = Math.random().toString(36).slice(2, 7);
-        void this.writeSignal('ice', JSON.stringify(ev.candidate.toJSON()), rand).catch(() => {
+        void this.writeSignal(
+          'ice',
+          JSON.stringify({
+            candidate: ev.candidate.toJSON(),
+            sessionId: this.sessionId,
+            targetSessionId: this.peerSessionId || undefined,
+          }),
+          rand
+        ).catch(() => {
           // ignore
         });
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (!this.active) return;
+      const st = pc.iceConnectionState;
+      if (st === 'connected' || st === 'completed') {
+        this.clearDisconnectGrace();
+        if (this.dc?.readyState === 'open') {
+          this.clearWatchdog();
+          this.retryCount = 0;
+          this.callbacks.onStateChange(
+            'connected',
+            'Direct P2P link open · Photos & direct messages skip the server'
+          );
+        }
+      } else if (st === 'disconnected') {
+        this.clearDisconnectGrace();
+        this.disconnectGraceTimer = window.setTimeout(() => {
+          if (!this.active || !this.pc) return;
+          if (this.pc.iceConnectionState === 'disconnected' || this.pc.iceConnectionState === 'failed') {
+            this.callbacks.onStateChange('connecting', 'Reconnecting direct peer link...');
+            this.scheduleConnectWatchdog();
+          }
+        }, 2_500);
+      } else if (st === 'failed') {
+        this.clearDisconnectGrace();
+        if (this.peerReady && this.retryCount < 3) {
+          this.retryCount += 1;
+          window.setTimeout(() => {
+            if (this.active && this.peerReady && !this.isConnected) {
+              void this.performReconnect();
+            }
+          }, 1_200);
+        } else {
+          this.clearWatchdog();
+          this.callbacks.onStateChange(
+            'failed',
+            'Direct peer link blocked or dropped. Check network and retry.'
+          );
+        }
       }
     };
 
     pc.onconnectionstatechange = () => {
       if (!this.active) return;
       if (pc.connectionState === 'connected') {
+        this.clearDisconnectGrace();
         if (this.dc?.readyState === 'open') {
-          this.callbacks.onStateChange('connected', 'Direct P2P link open · Photos & direct messages skip the server');
+          this.clearWatchdog();
+          this.retryCount = 0;
+          this.callbacks.onStateChange(
+            'connected',
+            'Direct P2P link open · Photos & direct messages skip the server'
+          );
         }
-      } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-        this.callbacks.onStateChange(
-          'failed',
-          'Direct peer link blocked or dropped. Check network and retry.'
-        );
+      } else if (pc.connectionState === 'failed') {
+        this.clearDisconnectGrace();
+        if (this.peerReady && this.retryCount < 3) {
+          this.retryCount += 1;
+          window.setTimeout(() => {
+            if (this.active && this.peerReady && !this.isConnected) {
+              void this.performReconnect();
+            }
+          }, 1_200);
+        } else {
+          this.clearWatchdog();
+          this.callbacks.onStateChange(
+            'failed',
+            'Direct peer link blocked or dropped. Check network and retry.'
+          );
+        }
       }
     };
 
@@ -335,7 +564,13 @@ export class DirectPhotoSession {
 
     channel.onopen = () => {
       if (!this.active) return;
-      this.callbacks.onStateChange('connected', 'Direct P2P link open · Photos & direct messages skip the server');
+      this.clearWatchdog();
+      this.clearDisconnectGrace();
+      this.retryCount = 0;
+      this.callbacks.onStateChange(
+        'connected',
+        'Direct P2P link open · Photos & direct messages skip the server'
+      );
     };
 
     channel.onclose = () => {
@@ -344,8 +579,9 @@ export class DirectPhotoSession {
         this.peerReady ? 'connecting' : 'waiting_peer',
         this.peerReady
           ? 'Direct link closed — reconnecting...'
-          : `Waiting for ${this.peerName} to turn on Ready...`
+          : `Waiting for ${this.peerName} to turn on P2P...`
       );
+      if (this.peerReady) this.scheduleConnectWatchdog();
     };
 
     channel.onerror = () => {
@@ -362,6 +598,7 @@ export class DirectPhotoSession {
     if (this.offerSent || !this.active) return;
     this.offerSent = true;
     this.callbacks.onStateChange('connecting', 'Establishing direct link...');
+    this.scheduleConnectWatchdog();
     try {
       const pc = this.ensurePeerConnection();
       const channel = pc.createDataChannel('civic-direct-photo', { ordered: true });
@@ -369,7 +606,14 @@ export class DirectPhotoSession {
 
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      await this.writeSignal('offer', JSON.stringify(offer));
+      await this.writeSignal(
+        'offer',
+        JSON.stringify({
+          sdp: offer,
+          sessionId: this.sessionId,
+          targetSessionId: this.peerSessionId || undefined,
+        })
+      );
     } catch {
       this.offerSent = false;
       this.callbacks.onStateChange('failed', 'Could not create direct connection offer.');
@@ -377,11 +621,21 @@ export class DirectPhotoSession {
   }
 
   private async handleIncomingOffer(rawPayload: string) {
-    if (this.answerSent || !this.active) return;
-    this.answerSent = true;
-    this.callbacks.onStateChange('connecting', 'Establishing direct link...');
+    if (!this.active) return;
     try {
-      const offer = JSON.parse(rawPayload) as RTCSessionDescriptionInit;
+      const parsed = JSON.parse(rawPayload) as
+        | { sdp: RTCSessionDescriptionInit; sessionId?: string }
+        | RTCSessionDescriptionInit;
+      const offer = 'sdp' in parsed && typeof parsed.sdp === 'object' ? parsed.sdp : (parsed as RTCSessionDescriptionInit);
+      const senderSid = 'sessionId' in parsed && typeof parsed.sessionId === 'string' ? parsed.sessionId : undefined;
+      // If we already answered a different offer, reset cleanly to accept the new one
+      if (this.answerSent) {
+        this.resetPeerConnection();
+      }
+      this.answerSent = true;
+      if (senderSid) this.peerSessionId = senderSid;
+      this.callbacks.onStateChange('connecting', 'Establishing direct link...');
+      this.scheduleConnectWatchdog();
       const pc = this.ensurePeerConnection();
       await pc.setRemoteDescription(new RTCSessionDescription(offer));
 
@@ -392,7 +646,14 @@ export class DirectPhotoSession {
 
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
-      await this.writeSignal('answer', JSON.stringify(answer));
+      await this.writeSignal(
+        'answer',
+        JSON.stringify({
+          sdp: answer,
+          sessionId: this.sessionId,
+          targetSessionId: this.peerSessionId || undefined,
+        })
+      );
     } catch {
       this.answerSent = false;
       this.callbacks.onStateChange('failed', 'Could not accept direct connection.');
@@ -402,7 +663,10 @@ export class DirectPhotoSession {
   private async handleIncomingAnswer(rawPayload: string) {
     if (!this.pc) return;
     try {
-      const answer = JSON.parse(rawPayload) as RTCSessionDescriptionInit;
+      const parsed = JSON.parse(rawPayload) as
+        | { sdp: RTCSessionDescriptionInit }
+        | RTCSessionDescriptionInit;
+      const answer = 'sdp' in parsed && typeof parsed.sdp === 'object' ? parsed.sdp : (parsed as RTCSessionDescriptionInit);
       if (this.pc.signalingState === 'have-local-offer') {
         await this.pc.setRemoteDescription(new RTCSessionDescription(answer));
         for (const c of this.pendingRemoteCandidates) {
@@ -417,7 +681,12 @@ export class DirectPhotoSession {
 
   private async handleIncomingIce(rawPayload: string) {
     try {
-      const cand = JSON.parse(rawPayload) as RTCIceCandidateInit;
+      const parsed = JSON.parse(rawPayload) as
+        | { candidate: RTCIceCandidateInit }
+        | RTCIceCandidateInit;
+      const cand = 'candidate' in parsed && typeof parsed.candidate === 'object'
+        ? parsed.candidate
+        : (parsed as RTCIceCandidateInit);
       if (!this.pc || !this.pc.remoteDescription) {
         this.pendingRemoteCandidates.push(cand);
         return;
@@ -634,6 +903,8 @@ export class DirectPhotoSession {
   }
 
   private resetPeerConnection() {
+    this.clearWatchdog();
+    this.clearDisconnectGrace();
     this.offerSent = false;
     this.answerSent = false;
     this.pendingRemoteCandidates = [];

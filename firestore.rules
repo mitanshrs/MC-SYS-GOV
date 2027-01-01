@@ -2054,6 +2054,17 @@ service cloud.firestore {
           && (
             existing().senderCitizenDocId == activeChatCz(registryId)
             || (
+              existing().get('threadType', 'dm') == 'dm'
+              && activeChatCz(registryId) in existing().participants
+            )
+            || (
+              existing().get('threadType', 'dm') == 'group'
+              && 'groupId' in existing()
+              && existing().groupId is string
+              && exists(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(existing().groupId))
+              && activeChatCz(registryId) in get(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(existing().groupId)).data.adminCitizenDocIds
+            )
+            || (
               activeChatCz(registryId) in existing().participants
               && existing().get('deletedForCitizenDocIds', []).size() >= 1
               && existing().get('deletedForCitizenDocIds', []).concat(existing().get('archivedLocallyByCitizenDocIds', [])).hasAll(existing().participants)
