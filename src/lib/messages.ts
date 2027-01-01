@@ -7,8 +7,8 @@ import type {
   CivicMessageShareType,
   CivicMessageTx,
 } from '../types/civic';
-import { encryptMessageEnvelope, loadLocalPreferredEncMode } from './chatCrypto';
-import { preProvisionCzPublicKeyForRecipient } from './chatKeyBootstrap';
+import { encryptMessageEnvelope } from './chatCrypto';
+import { fetchChatThreadKeyOnce } from './chatThreadKeys';
 
 export const SHARE_TYPE_META: Record<
   CivicMessageShareType,
@@ -432,69 +432,46 @@ export async function sendPlayerTxMessage(
     : `Paid ${amountSummary} (${txInfo.txId})`;
 
   let encryptedEnv: Awaited<ReturnType<typeof encryptMessageEnvelope>> = null;
-  if (params.citizens && params.citizens.length > 0) {
+  const threadId = makeMessageThreadId(fromUpper, toUpper);
+  const threadKeyRec = await fetchChatThreadKeyOnce(threadId);
+  if (
+    threadKeyRec &&
+    (threadKeyRec.mode === 'cz' || threadKeyRec.mode === 'device') &&
+    threadKeyRec.wrappedChatKeys &&
+    Object.keys(threadKeyRec.wrappedChatKeys).length > 0 &&
+    params.citizens &&
+    params.citizens.length > 0
+  ) {
     const senderObj = params.citizens.find((c) => c.docId.trim().toUpperCase() === fromUpper);
     const recipientObj = params.citizens.find((c) => c.docId.trim().toUpperCase() === toUpper);
     if (senderObj && recipientObj) {
-      const senderMode =
-        loadLocalPreferredEncMode(fromUpper) || senderObj.chatEncryptionMode || 'cz';
-      if (senderMode !== 'none') {
-        let senderCzPub = senderObj.chatCzPublicKeyJwk;
-        let recipientCzPub = recipientObj.chatCzPublicKeyJwk;
-        if (!senderCzPub) {
-          senderCzPub =
-            (await preProvisionCzPublicKeyForRecipient({
-              targetCitizen: senderObj,
-              upsertDoc: params.upsertDoc,
-            })) || undefined;
+      try {
+        encryptedEnv = await encryptMessageEnvelope({
+          payload: { text: noteText, txInfo },
+          senderMode: threadKeyRec.mode,
+          forceDeviceOnly: threadKeyRec.mode === 'device',
+          recipients: [
+            {
+              czDocId: fromUpper,
+              czPublicKeyJwk: senderObj.chatCzPublicKeyJwk,
+              devicePublicKeyJwk: senderObj.chatDevicePublicKeyJwk,
+              deviceKeys: senderObj.chatDeviceKeys,
+              preferredMode: threadKeyRec.mode,
+            },
+            {
+              czDocId: toUpper,
+              czPublicKeyJwk: recipientObj.chatCzPublicKeyJwk,
+              devicePublicKeyJwk: recipientObj.chatDevicePublicKeyJwk,
+              deviceKeys: recipientObj.chatDeviceKeys,
+              preferredMode: threadKeyRec.mode,
+            },
+          ],
+        });
+        if (encryptedEnv && encryptedEnv.skippedCitizenDocIds.length > 0) {
+          encryptedEnv = null;
         }
-        if (!recipientCzPub) {
-          recipientCzPub =
-            (await preProvisionCzPublicKeyForRecipient({
-              targetCitizen: recipientObj,
-              upsertDoc: params.upsertDoc,
-            })) || undefined;
-        }
-        const canEncryptBoth =
-          Boolean(
-            senderCzPub ||
-              senderObj.chatDevicePublicKeyJwk ||
-              (senderObj.chatDeviceKeys && senderObj.chatDeviceKeys.length > 0)
-          ) &&
-          Boolean(
-            recipientCzPub ||
-              recipientObj.chatDevicePublicKeyJwk ||
-              (recipientObj.chatDeviceKeys && recipientObj.chatDeviceKeys.length > 0)
-          );
-        if (canEncryptBoth) {
-          try {
-            encryptedEnv = await encryptMessageEnvelope({
-              payload: { text: noteText, txInfo },
-              senderMode,
-              recipients: [
-                {
-                  czDocId: fromUpper,
-                  czPublicKeyJwk: senderCzPub,
-                  devicePublicKeyJwk: senderObj.chatDevicePublicKeyJwk,
-                  deviceKeys: senderObj.chatDeviceKeys,
-                  preferredMode: senderMode,
-                },
-                {
-                  czDocId: toUpper,
-                  czPublicKeyJwk: recipientCzPub,
-                  devicePublicKeyJwk: recipientObj.chatDevicePublicKeyJwk,
-                  deviceKeys: recipientObj.chatDeviceKeys,
-                  preferredMode: recipientObj.chatEncryptionMode || 'cz',
-                },
-              ],
-            });
-            if (encryptedEnv && encryptedEnv.skippedCitizenDocIds.length > 0) {
-              encryptedEnv = null;
-            }
-          } catch {
-            encryptedEnv = null;
-          }
-        }
+      } catch {
+        encryptedEnv = null;
       }
     }
   }

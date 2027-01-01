@@ -47,6 +47,7 @@ import { db } from '../lib/firebase';
 import { useCivic } from '../context/CivicContext';
 import type {
   ChatEncryptionMode,
+  ChatThreadKeyRecord,
   Citizen,
   CitizenDeviceKeyEntry,
   CivicMessage,
@@ -91,6 +92,17 @@ import {
   ensureCzEncryptionKey,
   preProvisionCzPublicKeyForRecipient,
 } from '../lib/chatKeyBootstrap';
+import {
+  deleteChatThreadKeyDoc,
+  encryptPayloadWithChatKey,
+  formatChatCodeForDisplay,
+  saveChatThreadKeySetup,
+  setChatThreadModeNone,
+  subscribeChatThreadKeys,
+  tryDecryptWithChatKey,
+  unwrapChatThreadKey,
+  UnwrappedChatThreadKey,
+} from '../lib/chatThreadKeys';
 import {
   ChatOpenPresence,
   clearTypingSignal,
@@ -226,6 +238,9 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   const [threadEncModes, setThreadEncModes] = useState<Record<string, ChatEncryptionMode>>(
     () => loadLocalThreadEncModes(citizen.docId)
   );
+  const [chatThreadKeyRecords, setChatThreadKeyRecords] = useState<Record<string, ChatThreadKeyRecord>>({});
+  const [unwrappedChatKeys, setUnwrappedChatKeys] = useState<Record<string, UnwrappedChatThreadKey>>({});
+  const [settingUpModeByThread, setSettingUpModeByThread] = useState<Record<string, 'cz' | 'device' | null>>({});
   const activeThreadIdRef = useRef<string | null>(null);
   const [czKeyPair, setCzKeyPair] = useState<StoredChatKeyPair | null>(null);
   const [czPrivateKeyObj, setCzPrivateKeyObj] = useState<CryptoKey | null>(null);
@@ -507,28 +522,66 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       }
     };
 
-    const loadOrCreateCzKey = async (attempt = 0) => {
+    // Only load an EXISTING CZ key if the user already has one (do NOT auto-create default encryption for new users/chats)
+    const loadExistingCzKey = async () => {
+      if (!citizen.chatCzPublicKeyJwk) return;
       const res = await ensureCzEncryptionKey({ citizen, upsertDoc });
-      if (cancelled) return;
-      if (res) {
+      if (!cancelled && res) {
         setCzKeyPair(res.keyPair);
         setCzPrivateKeyObj(res.privateKey);
-        return;
-      }
-      if (attempt < 2 && !cancelled) {
-        window.setTimeout(() => {
-          if (!cancelled) void loadOrCreateCzKey(attempt + 1);
-        }, 700);
       }
     };
 
     void loadDeviceKey();
-    void loadOrCreateCzKey();
+    void loadExistingCzKey();
 
     return () => {
       cancelled = true;
     };
-  }, [myCz, citizen.id, myDeviceId, buildDeviceEntry]);
+  }, [myCz, citizen.id, citizen.chatCzPublicKeyJwk, myDeviceId, buildDeviceEntry]);
+
+  // Live subscription to per-chat encryption codes for all chats involving myCz
+  useEffect(() => {
+    if (!myCz) return;
+    return subscribeChatThreadKeys(myCz, (records) => {
+      setChatThreadKeyRecords(records);
+    });
+  }, [myCz]);
+
+  // Unwrap active per-chat encryption codes in memory as keys/records become available
+  useEffect(() => {
+    const records = Object.values(chatThreadKeyRecords);
+    if (records.length === 0) return;
+    let cancelled = false;
+    const activeDevId = deviceKeyPair?.deviceId || myDeviceId;
+
+    void (async () => {
+      const updates: Record<string, UnwrappedChatThreadKey> = {};
+      for (const rec of records) {
+        if (rec.mode === 'none') continue;
+        const cacheKey = `${rec.threadId}::v${rec.keyVersion || 1}::${rec.mode}`;
+        if (unwrappedChatKeys[cacheKey]) continue;
+        const unwrapped = await unwrapChatThreadKey({
+          record: rec,
+          myCzDocId: myCz,
+          myDeviceId: activeDevId,
+          myCzPrivateKey: czPrivateKeyObj,
+          myDevicePrivateKey: devicePrivateKeyObj,
+        });
+        if (cancelled) return;
+        if (unwrapped) {
+          updates[cacheKey] = unwrapped;
+        }
+      }
+      if (!cancelled && Object.keys(updates).length > 0) {
+        setUnwrappedChatKeys((prev) => ({ ...prev, ...updates }));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [chatThreadKeyRecords, unwrappedChatKeys, myCz, myDeviceId, deviceKeyPair?.deviceId, czPrivateKeyObj, devicePrivateKeyObj]);
 
   const ensureCzKeyReady = useCallback(async () => {
     if (czKeyPair && czPrivateKeyObj) return czKeyPair;
@@ -583,9 +636,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         },
         false
       );
-      if (activeThreadIdRef.current) {
-        setThreadEncMode(activeThreadIdRef.current, 'device');
-      }
       notify('Device Encryption+ key registered on this device.', 'success');
       return pair;
     } catch {
@@ -594,7 +644,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     } finally {
       setKeyBusy(false);
     }
-  }, [myCz, myDeviceId, citizen.id, citizen.chatDeviceKeys, buildDeviceEntry, setThreadEncMode, upsertDoc, notify]);
+  }, [myCz, myDeviceId, citizen.id, citizen.chatDeviceKeys, buildDeviceEntry, upsertDoc, notify]);
 
   const handleRenameDevice = useCallback(
     async (newLabel: string) => {
@@ -662,32 +712,205 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
 
   const handleSelectEncMode = useCallback(
     async (mode: ChatEncryptionMode) => {
-      const tid = activeThreadIdRef.current;
-      if (!tid) {
+      const thread = activeThreadRef.current;
+      const tid = thread?.threadId || activeThreadIdRef.current;
+      if (!thread || !tid) {
         notify('Open a chat to change its encryption mode.', 'info');
         return;
       }
-      manualThreadModeRef.current[tid] = mode;
-      if (mode === 'device' && !deviceKeyPair) {
-        await handleGenerateDeviceKey();
+
+      const isGroup = thread.kind === 'group';
+      // Rule 2: Encryption+ is NOT supported in group chats
+      if (isGroup && mode === 'device') {
+        notify('Encryption+ is not supported in group chats. Use None or Encryption.', 'error');
         return;
       }
-      setKeyBusy(true);
+
+      const existingRec = chatThreadKeyRecords[tid] || null;
+      const participants =
+        isGroup && thread.group
+          ? normalizeCzList(
+              messageGroups.find((g) => g.groupId === thread.group?.groupId)?.memberCitizenDocIds ||
+                thread.group.memberCitizenDocIds,
+              30
+            )
+          : thread.peerCzDocId
+            ? [myCz, thread.peerCzDocId.trim().toUpperCase()].sort()
+            : [];
+
+      if (mode === 'none') {
+        manualThreadModeRef.current[tid] = 'none';
+        setThreadEncMode(tid, 'none');
+        if (existingRec) {
+          void setChatThreadModeNone({
+            threadId: tid,
+            threadType: thread.kind,
+            groupId: isGroup ? thread.group?.groupId : undefined,
+            participants,
+            updatedByCz: myCz,
+            existingRecord: existingRec,
+          });
+        }
+        notify('This chat is now None (Plain Text).', 'info');
+        return;
+      }
+
+      // Rule 3: Keep current completed mode active while setting up Encryption or Encryption+
+      manualThreadModeRef.current[tid] = mode;
+      setSettingUpModeByThread((prev) => ({ ...prev, [tid]: mode }));
+      notify(
+        mode === 'device'
+          ? 'Setting up Encryption+ for this chat… current mode stays active until ready.'
+          : 'Setting up Encryption for this chat… current mode stays active until ready.',
+        'info'
+      );
+
       try {
-        setThreadEncMode(tid, mode);
-        notify(
-          mode === 'none'
-            ? 'This chat is now Plain Text (other chats unchanged).'
-            : mode === 'device'
-              ? 'This chat is now Encryption+ — unread-safe CZ first, upgrades to device-only once read.'
-              : 'This chat is now Normal Encryption (CZ ID key, multi-device).',
-          'success'
-        );
+        if (mode === 'cz') {
+          const resolvedRecipients: RecipientKeyInfo[] = await Promise.all(
+            participants.map(async (czId) => {
+              const upper = czId.trim().toUpperCase();
+              if (upper === myCz) {
+                const selfRes = await ensureCzKeyReady();
+                return {
+                  czDocId: upper,
+                  czPublicKeyJwk: selfRes?.publicKeyJwk || czKeyPair?.publicKeyJwk || citizen.chatCzPublicKeyJwk,
+                };
+              }
+              const targetObj = citizens.find((c) => c.docId.trim().toUpperCase() === upper);
+              if (!targetObj) return { czDocId: upper };
+              let pub = targetObj.chatCzPublicKeyJwk;
+              if (!pub) {
+                pub =
+                  (await preProvisionCzPublicKeyForRecipient({
+                    targetCitizen: targetObj,
+                    upsertDoc,
+                  })) || undefined;
+              }
+              return { czDocId: upper, czPublicKeyJwk: pub };
+            })
+          );
+
+          const res = await saveChatThreadKeySetup({
+            threadId: tid,
+            threadType: thread.kind,
+            groupId: isGroup ? thread.group?.groupId : undefined,
+            participants,
+            mode: 'cz',
+            recipients: resolvedRecipients,
+            updatedByCz: myCz,
+            existingRecord: existingRec,
+            rotateKey: !existingRec || existingRec.mode !== 'cz',
+          });
+
+          if (!res.ok) {
+            notify(`${res.error} Continuing with current mode.`, 'error');
+            return;
+          }
+
+          setChatThreadKeyRecords((prev) => ({ ...prev, [tid]: res.record }));
+          setUnwrappedChatKeys((prev) => ({
+            ...prev,
+            [`${tid}::v${res.record.keyVersion}::cz`]: res.unwrapped,
+          }));
+          setThreadEncMode(tid, 'cz');
+          notify(`Encryption ready for this chat (code ${res.unwrapped.codeFingerprint}).`, 'success');
+          return;
+        }
+
+        // DM Encryption+ setup (strictly device-only chat code for BOTH members)
+        let myPair = deviceKeyPair;
+        if (!myPair) {
+          const base = await generateChatRsaKeyPair(myCz);
+          myPair = {
+            ...base,
+            deviceId: myDeviceId,
+            deviceLabel: getDefaultDeviceLabel(myDeviceId),
+          };
+          saveDeviceKeyPair(myPair);
+          const priv = await importRsaPrivateKey(myPair.privateKeyJwk);
+          setDeviceKeyPair(myPair);
+          setDevicePrivateKeyObj(priv);
+          const mergedDevices = mergeCitizenDeviceKeyEntry(
+            citizen.chatDeviceKeys,
+            buildDeviceEntry(myPair)
+          );
+          await upsertDoc(
+            'citizens',
+            citizen.id,
+            {
+              chatDeviceKeys: mergedDevices,
+              chatDevicePublicKeyJwk: myPair.publicKeyJwk,
+              chatKeyUpdatedAt: new Date().toISOString(),
+            },
+            false
+          ).catch(() => {});
+        }
+
+        const resolvedRecipients: RecipientKeyInfo[] = participants.map((czId) => {
+          const upper = czId.trim().toUpperCase();
+          if (upper === myCz && myPair) {
+            return {
+              czDocId: upper,
+              deviceKeys: mergeCitizenDeviceKeyEntry(
+                citizen.chatDeviceKeys,
+                buildDeviceEntry(myPair)
+              ),
+              devicePublicKeyJwk: myPair.publicKeyJwk,
+            };
+          }
+          const found = citizens.find((c) => c.docId.trim().toUpperCase() === upper);
+          return {
+            czDocId: upper,
+            deviceKeys: found?.chatDeviceKeys,
+            devicePublicKeyJwk: found?.chatDevicePublicKeyJwk,
+          };
+        });
+
+        const res = await saveChatThreadKeySetup({
+          threadId: tid,
+          threadType: 'dm',
+          participants,
+          mode: 'device',
+          recipients: resolvedRecipients,
+          updatedByCz: myCz,
+          existingRecord: existingRec,
+          rotateKey: true,
+        });
+
+        if (!res.ok) {
+          notify(`${res.error} Continuing with current mode until both devices are ready.`, 'info');
+          return;
+        }
+
+        setChatThreadKeyRecords((prev) => ({ ...prev, [tid]: res.record }));
+        setUnwrappedChatKeys((prev) => ({
+          ...prev,
+          [`${tid}::v${res.record.keyVersion}::device`]: res.unwrapped,
+        }));
+        setThreadEncMode(tid, 'device');
+        notify(`Encryption+ ready for this chat (code ${res.unwrapped.codeFingerprint}).`, 'success');
       } finally {
-        setKeyBusy(false);
+        setSettingUpModeByThread((prev) => ({ ...prev, [tid]: null }));
       }
     },
-    [deviceKeyPair, handleGenerateDeviceKey, setThreadEncMode, notify]
+    [
+      chatThreadKeyRecords,
+      messageGroups,
+      citizens,
+      myCz,
+      ensureCzKeyReady,
+      czKeyPair?.publicKeyJwk,
+      citizen.chatCzPublicKeyJwk,
+      citizen.chatDeviceKeys,
+      citizen.id,
+      deviceKeyPair,
+      myDeviceId,
+      buildDeviceEntry,
+      setThreadEncMode,
+      upsertDoc,
+      notify,
+    ]
   );
 
   const handleImportBundle = useCallback(
@@ -918,13 +1141,28 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     void (async () => {
       const updates: Record<string, DecryptResult> = {};
       for (const m of pending) {
-        const res = await decryptMessageEnvelope({
-          message: m,
-          myCzDocId: myCz,
-          myDeviceId: activeDevId,
-          myCzPrivateKey: czPrivateKeyObj,
-          myDevicePrivateKey: devicePrivateKeyObj,
-        });
+        const rec = chatThreadKeyRecords[m.threadId];
+        const cachedChat = rec ? unwrappedChatKeys[`${m.threadId}::v${rec.keyVersion || 1}::${rec.mode}`] : undefined;
+        let res: DecryptResult | null = null;
+        if (cachedChat && m.ciphertext && m.iv) {
+          const fastPayload = await tryDecryptWithChatKey({
+            ciphertext: m.ciphertext,
+            iv: m.iv,
+            chatKey: cachedChat.key,
+          });
+          if (fastPayload) {
+            res = { ok: true, payload: fastPayload };
+          }
+        }
+        if (!res) {
+          res = await decryptMessageEnvelope({
+            message: m,
+            myCzDocId: myCz,
+            myDeviceId: activeDevId,
+            myCzPrivateKey: czPrivateKeyObj,
+            myDevicePrivateKey: devicePrivateKeyObj,
+          });
+        }
         if (cancelled) return;
         updates[m.id] = res;
         if (
@@ -945,7 +1183,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [mergedMyMessages, myCz, myDeviceId, deviceKeyPair?.deviceId, czPrivateKeyObj, devicePrivateKeyObj, czKeyPair?.fingerprint, deviceKeyPair?.fingerprint]);
+  }, [mergedMyMessages, chatThreadKeyRecords, unwrappedChatKeys, myCz, myDeviceId, deviceKeyPair?.deviceId, czPrivateKeyObj, devicePrivateKeyObj, czKeyPair?.fingerprint, deviceKeyPair?.fingerprint]);
 
   const getMessageContent = useCallback(
     (
@@ -1121,28 +1359,51 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     };
   }, [activeSelection, citizen.docId, threads, citizenLookup]);
 
+  const activeThreadRef = useRef(activeThread);
+  activeThreadRef.current = activeThread;
   activeThreadIdRef.current = activeThread?.threadId || null;
 
   const getThreadEncMode = useCallback(
-    (threadId: string, threadMessages?: CivicMessage[]): ChatEncryptionMode => {
+    (threadId: string, threadMessages?: CivicMessage[], isGroup?: boolean): ChatEncryptionMode => {
+      const rec = chatThreadKeyRecords[threadId];
+      if (rec) {
+        // Rule 2: Group chats NEVER use Encryption+
+        if ((isGroup || rec.threadType === 'group') && rec.mode === 'device') {
+          return 'cz';
+        }
+        return rec.mode;
+      }
       const explicit = threadEncModes[threadId];
-      if (explicit) return explicit;
+      if (explicit) {
+        if (isGroup && explicit === 'device') return 'cz';
+        return explicit;
+      }
       if (
         threadMessages &&
         threadMessages.some(
           (m) => m.encrypted && (m.encryptionMode === 'device' || m.upgradeToPlusPending === true)
         )
       ) {
-        return 'device';
+        return isGroup ? 'cz' : 'device';
       }
-      return 'cz';
+      if (threadMessages && threadMessages.some((m) => m.encrypted)) {
+        return 'cz';
+      }
+      // Rule 3: New chats start as 'none' (NO default encryption)
+      return 'none';
     },
-    [threadEncModes]
+    [chatThreadKeyRecords, threadEncModes]
   );
 
   const activeEncMode: ChatEncryptionMode = activeThread
-    ? getThreadEncMode(activeThread.threadId, activeThread.messages)
-    : 'cz';
+    ? getThreadEncMode(activeThread.threadId, activeThread.messages, activeThread.kind === 'group')
+    : 'none';
+  const activeChatKeyRecord = activeThread ? chatThreadKeyRecords[activeThread.threadId] || null : null;
+  const activeUnwrappedChatKey =
+    activeChatKeyRecord && activeChatKeyRecord.mode !== 'none'
+      ? unwrappedChatKeys[`${activeChatKeyRecord.threadId}::v${activeChatKeyRecord.keyVersion || 1}::${activeChatKeyRecord.mode}`] || null
+      : null;
+  const activeSettingUpMode = activeThread ? settingUpModeByThread[activeThread.threadId] || null : null;
 
   const activeGroup =
     activeThread?.kind === 'group' && activeThread.group
@@ -1321,7 +1582,8 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     };
   }, [activeThread?.threadId, activeThread?.kind, activeThread?.peerCzDocId, myCz]);
 
-  // Automatically create Device Encryption+ key & upgrade ONLY THIS chat to Plus when BOTH users have it open
+  // Automatically create device key & set up Encryption+ chat code when BOTH users open a DM simultaneously.
+  // Rule 3: While setting up, the DM keeps using its current completed mode ('none' or 'cz') until complete!
   useEffect(() => {
     if (
       !peerChatOpen ||
@@ -1333,31 +1595,22 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     }
     const threadId = activeThread.threadId;
     const threadTitle = activeThread.title;
+    const peerCz = activeThread.peerCzDocId.trim().toUpperCase();
 
     // Respect explicit manual selection of None (plain text) or Normal (CZ) for THIS chat
     const manualChoice = manualThreadModeRef.current[threadId];
-    if (manualChoice === 'none' || manualChoice === 'cz' || threadEncModes[threadId] === 'none') {
+    if (manualChoice === 'none' || manualChoice === 'cz') {
+      return;
+    }
+
+    const existingRec = chatThreadKeyRecords[threadId] || null;
+    if (existingRec?.mode === 'device') {
+      autoUpgradedThreadsRef.current.add(threadId);
       return;
     }
 
     if (autoUpgradedThreadsRef.current.has(threadId)) return;
     if (autoDeviceKeyInFlightRef.current) return;
-
-    const needsNewKey = !deviceKeyPair;
-    const needsRegistration = Boolean(
-      deviceKeyPair &&
-        !(citizen.chatDeviceKeys || []).some(
-          (d) =>
-            d.deviceId === (deviceKeyPair.deviceId || myDeviceId) &&
-            d.publicKeyJwk === deviceKeyPair.publicKeyJwk
-        )
-    );
-    const needsModeSwitch = threadEncModes[threadId] !== 'device';
-
-    if (!needsNewKey && !needsRegistration && !needsModeSwitch) {
-      autoUpgradedThreadsRef.current.add(threadId);
-      return;
-    }
 
     autoDeviceKeyInFlightRef.current = true;
     void (async () => {
@@ -1377,33 +1630,77 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           setDevicePrivateKeyObj(priv);
           createdNew = true;
         }
-        if (needsNewKey || needsRegistration) {
-          const mergedDevices = mergeCitizenDeviceKeyEntry(
-            citizen.chatDeviceKeys,
-            buildDeviceEntry(pair)
-          );
+        const myDevices = mergeCitizenDeviceKeyEntry(
+          citizen.chatDeviceKeys,
+          buildDeviceEntry(pair)
+        );
+        const alreadyRegistered = (citizen.chatDeviceKeys || []).some(
+          (d) =>
+            d.deviceId === (pair!.deviceId || myDeviceId) &&
+            d.publicKeyJwk === pair!.publicKeyJwk
+        );
+        if (createdNew || !alreadyRegistered) {
           await upsertDoc(
             'citizens',
             citizen.id,
             {
-              chatDeviceKeys: mergedDevices,
+              chatDeviceKeys: myDevices,
               chatDevicePublicKeyJwk: pair.publicKeyJwk,
               chatKeyUpdatedAt: new Date().toISOString(),
             },
             false
           ).catch(() => {});
         }
-        setThreadEncMode(threadId, 'device');
-        autoUpgradedThreadsRef.current.add(threadId);
-        notifyRef.current(
-          createdNew
-            ? `Both open — "${threadTitle}" upgraded to Encryption+ and device key created.`
-            : `Both open — "${threadTitle}" upgraded to Encryption+.`,
-          'success'
-        );
+
+        // Wait until peer's device key is registered too before finalizing Encryption+ chat code
+        const peerObj = citizenLookup.get(peerCz);
+        const peerDevices = getEffectiveDeviceKeys({
+          deviceKeys: peerObj?.chatDeviceKeys,
+          devicePublicKeyJwk: peerObj?.chatDevicePublicKeyJwk,
+        });
+        if (peerDevices.length === 0) {
+          return;
+        }
+
+        setSettingUpModeByThread((prev) => ({ ...prev, [threadId]: 'device' }));
+        const res = await saveChatThreadKeySetup({
+          threadId,
+          threadType: 'dm',
+          participants: [myCz, peerCz].sort(),
+          mode: 'device',
+          recipients: [
+            {
+              czDocId: myCz,
+              deviceKeys: myDevices,
+              devicePublicKeyJwk: pair.publicKeyJwk,
+            },
+            {
+              czDocId: peerCz,
+              deviceKeys: peerObj?.chatDeviceKeys,
+              devicePublicKeyJwk: peerObj?.chatDevicePublicKeyJwk,
+            },
+          ],
+          updatedByCz: myCz,
+          existingRecord: existingRec,
+          rotateKey: true,
+        });
+        if (res.ok) {
+          setChatThreadKeyRecords((prev) => ({ ...prev, [threadId]: res.record }));
+          setUnwrappedChatKeys((prev) => ({
+            ...prev,
+            [`${threadId}::v${res.record.keyVersion}::device`]: res.unwrapped,
+          }));
+          setThreadEncMode(threadId, 'device');
+          autoUpgradedThreadsRef.current.add(threadId);
+          notifyRef.current(
+            `Both open — "${threadTitle}" switched to Encryption+ (code ${res.unwrapped.codeFingerprint}).`,
+            'success'
+          );
+        }
       } catch {
-        // non-fatal; this chat stays on Normal CZ Encryption
+        // non-fatal; chat continues on its current completed mode
       } finally {
+        setSettingUpModeByThread((prev) => ({ ...prev, [threadId]: null }));
         autoDeviceKeyInFlightRef.current = false;
       }
     })();
@@ -1414,7 +1711,8 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     activeThread?.peerCzDocId,
     activeThread?.title,
     deviceKeyPair,
-    threadEncModes,
+    chatThreadKeyRecords,
+    citizenLookup,
     citizen.id,
     citizen.chatDeviceKeys,
     myCz,
@@ -1901,46 +2199,59 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     const nowIso = opts.createdAtIsoOverride || new Date().toISOString();
 
     const isPlain = activeEncMode === 'none';
-    let resolvedRecipients = activeParticipantKeyInfos;
-    if (!isPlain) {
-      resolvedRecipients = await Promise.all(
-        activeParticipantKeyInfos.map(async (info) => {
-          if (info.czPublicKeyJwk) return info;
-          const upper = info.czDocId.trim().toUpperCase();
-          if (upper === myCz) {
-            const selfRes = await ensureCzKeyReady();
-            if (selfRes?.publicKeyJwk) {
-              return { ...info, czPublicKeyJwk: selfRes.publicKeyJwk };
-            }
-            return info;
-          }
-          const targetObj = citizenLookup.get(upper);
-          if (!targetObj) return info;
-          const provisionedPub = await preProvisionCzPublicKeyForRecipient({
-            targetCitizen: targetObj,
-            upsertDoc,
-          });
-          if (provisionedPub) {
-            return { ...info, czPublicKeyJwk: provisionedPub };
-          }
-          return info;
-        })
-      );
-    }
+    let encrypted = null;
 
-    const encrypted = isPlain
-      ? null
-      : await encryptMessageEnvelope({
+    if (!isPlain) {
+      // Primary path: encrypt using THIS chat's own completed AES-256-GCM encryption code
+      if (activeChatKeyRecord && activeChatKeyRecord.mode === activeEncMode && activeUnwrappedChatKey) {
+        encrypted = await encryptPayloadWithChatKey({
           payload: {
             text: opts.text,
             sharedItem: opts.sharedItem,
             photoInfo: opts.photoInfo,
           },
-          senderMode: activeEncMode,
+          chatKey: activeUnwrappedChatKey.key,
+          record: activeChatKeyRecord,
+        });
+      }
+
+      // Fallback for legacy threads that already had encrypted messages before chatThreadKeys
+      if (!encrypted) {
+        let resolvedRecipients = activeParticipantKeyInfos;
+        resolvedRecipients = await Promise.all(
+          activeParticipantKeyInfos.map(async (info) => {
+            if (info.czPublicKeyJwk) return info;
+            const upper = info.czDocId.trim().toUpperCase();
+            if (upper === myCz) {
+              const selfRes = await ensureCzKeyReady();
+              if (selfRes?.publicKeyJwk) {
+                return { ...info, czPublicKeyJwk: selfRes.publicKeyJwk };
+              }
+              return info;
+            }
+            const targetObj = citizenLookup.get(upper);
+            if (!targetObj) return info;
+            const provisionedPub = await preProvisionCzPublicKeyForRecipient({
+              targetCitizen: targetObj,
+              upsertDoc,
+            });
+            if (provisionedPub) {
+              return { ...info, czPublicKeyJwk: provisionedPub };
+            }
+            return info;
+          })
+        );
+        encrypted = await encryptMessageEnvelope({
+          payload: {
+            text: opts.text,
+            sharedItem: opts.sharedItem,
+            photoInfo: opts.photoInfo,
+          },
+          senderMode: activeThread.kind === 'group' && activeEncMode === 'device' ? 'cz' : activeEncMode,
           recipients: resolvedRecipients,
         });
+      }
 
-    if (!isPlain) {
       const hasMyWrapped = Boolean(
         encrypted &&
           Object.keys(encrypted.wrappedKeys).some(
@@ -1949,7 +2260,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       );
       if (!encrypted || !hasMyWrapped) {
         notify(
-          'Encryption keys are still initializing — wait a second and try again.',
+          'Encryption code is still initializing — try again in a second.',
           'error'
         );
         return false;
@@ -2397,6 +2708,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       if (isGroup && activeGroup) {
         if (isActiveGroupCreator) {
           try {
+            await deleteChatThreadKeyDoc(activeGroup.groupId);
             await removeDoc('messageGroups', activeGroup.groupId);
           } catch {
             // handled by removeDoc
@@ -2409,6 +2721,8 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
             false
           ).catch(() => {});
         }
+      } else {
+        await deleteChatThreadKeyDoc(threadId);
       }
 
       setArchiveMessages((prev) => {
@@ -2502,8 +2816,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     }
     setCreatingGroup(true);
     try {
-      // Ensure creator's CZ ID stored encryption key exists automatically when making a group chat
-      await ensureCzKeyReady();
+      // Rule 3: New group chats start as None (Plain Text) — no default encryption key creation
       const groupId = makeGroupDocId();
       const memberNames: Record<string, string> = {};
       for (const cz of members) {
@@ -2586,6 +2899,41 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         { memberCitizenDocIds: nextMembers, memberNames: nextNames },
         false
       );
+      // Rule 1: Share the group's existing encryption code with the newly added member
+      const grpKeyRec = chatThreadKeyRecords[activeGroup.groupId];
+      if (grpKeyRec && grpKeyRec.mode === 'cz') {
+        const cached = unwrappedChatKeys[`${activeGroup.groupId}::v${grpKeyRec.keyVersion || 1}::cz`];
+        const recipients = await Promise.all(
+          nextMembers.map(async (czId) => {
+            const c = czId === myCz ? citizen : citizenLookup.get(czId);
+            if (!c) return { czDocId: czId };
+            let pub = c.chatCzPublicKeyJwk;
+            if (!pub && czId !== myCz) {
+              pub = (await preProvisionCzPublicKeyForRecipient({ targetCitizen: c, upsertDoc })) || undefined;
+            }
+            return { czDocId: czId, czPublicKeyJwk: pub };
+          })
+        );
+        const shared = await saveChatThreadKeySetup({
+          threadId: activeGroup.groupId,
+          threadType: 'group',
+          groupId: activeGroup.groupId,
+          participants: nextMembers,
+          mode: 'cz',
+          recipients,
+          updatedByCz: myCz,
+          existingRecord: grpKeyRec,
+          reuseRawKeyBytes: cached?.rawBytes || null,
+          rotateKey: !cached,
+        });
+        if (shared.ok) {
+          setChatThreadKeyRecords((prev) => ({ ...prev, [activeGroup.groupId]: shared.record }));
+          setUnwrappedChatKeys((prev) => ({
+            ...prev,
+            [`${activeGroup.groupId}::v${shared.record.keyVersion}::cz`]: shared.unwrapped,
+          }));
+        }
+      }
       setAddMemberSearch('');
       notify(`Added ${targetCz.username} to the group.`, 'success');
     } catch {
@@ -2661,6 +3009,32 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         },
         false
       );
+      // Rotate group's encryption code when a member is removed so they no longer share the active code
+      const grpKeyRec = chatThreadKeyRecords[activeGroup.groupId];
+      if (grpKeyRec && grpKeyRec.mode === 'cz') {
+        const recipients = nextMembers.map((czId) => {
+          const c = czId === myCz ? citizen : citizenLookup.get(czId);
+          return { czDocId: czId, czPublicKeyJwk: c?.chatCzPublicKeyJwk };
+        });
+        const rotated = await saveChatThreadKeySetup({
+          threadId: activeGroup.groupId,
+          threadType: 'group',
+          groupId: activeGroup.groupId,
+          participants: nextMembers,
+          mode: 'cz',
+          recipients,
+          updatedByCz: myCz,
+          existingRecord: grpKeyRec,
+          rotateKey: true,
+        });
+        if (rotated.ok) {
+          setChatThreadKeyRecords((prev) => ({ ...prev, [activeGroup.groupId]: rotated.record }));
+          setUnwrappedChatKeys((prev) => ({
+            ...prev,
+            [`${activeGroup.groupId}::v${rotated.record.keyVersion}::cz`]: rotated.unwrapped,
+          }));
+        }
+      }
       notify('Member removed from group.', 'info');
     } catch {
       // handled by upsertDoc
@@ -2729,6 +3103,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       for (const msg of cloudInGroup) {
         await deleteDoc(doc(db, 'registries', 'main', 'messages', msg.id)).catch(() => {});
       }
+      await deleteChatThreadKeyDoc(gid);
       await removeDoc('messageGroups', gid);
       setArchiveMessages((prev) => {
         const next = prev.filter((m) => m.threadId !== gid);
@@ -3317,7 +3692,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                       : activeEncMode === 'none'
                         ? 'This chat · Plain Text'
                         : 'This chat · Encrypted'
-                    : 'Per-chat · Encrypted default'}
+                    : 'Per-chat · Starts as None'}
                 </span>
               </button>
             </div>
@@ -3454,7 +3829,8 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                   Boolean(directTypingByThread[t.threadId]);
                 const peerWaiting =
                   t.kind === 'dm' && Boolean(liveSignals.waitingP2pByThread[t.threadId]);
-                const threadMode = getThreadEncMode(t.threadId, t.messages);
+                const threadMode = getThreadEncMode(t.threadId, t.messages, t.kind === 'group');
+                const threadSettingUp = settingUpModeByThread[t.threadId];
                 return (
                   <button
                     key={t.key}
@@ -3486,17 +3862,21 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                       </div>
                       <p className="text-[10px] font-mono text-slate-400 truncate flex items-center gap-1">
                         <span className="truncate">{t.subtitle}</span>
-                        {threadMode === 'device' ? (
+                        {threadSettingUp ? (
+                          <span className="inline-flex items-center gap-0.5 text-amber-700 shrink-0" title="Setting up encryption...">
+                            <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                          </span>
+                        ) : threadMode === 'device' ? (
                           <span className="inline-flex items-center gap-0.5 text-indigo-700 shrink-0" title="Encryption+">
                             <ShieldCheck className="w-2.5 h-2.5" />
                             <span className="text-[9px] font-sans font-semibold">+</span>
                           </span>
                         ) : threadMode === 'none' ? (
-                          <span className="inline-flex items-center gap-0.5 text-slate-500 shrink-0" title="Plain Text">
+                          <span className="inline-flex items-center gap-0.5 text-slate-500 shrink-0" title="None (Plain Text)">
                             <ShieldOff className="w-2.5 h-2.5" />
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-0.5 text-emerald-700 shrink-0" title="Encrypted (CZ ID)">
+                          <span className="inline-flex items-center gap-0.5 text-emerald-700 shrink-0" title="Encrypted (per-chat code)">
                             <Lock className="w-2.5 h-2.5" />
                           </span>
                         )}
@@ -3698,7 +4078,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                 </div>
               )}
 
-              {/* 3-Way Encryption Mode Toggle Bar (None / Normal / Plus) */}
+              {/* Per-Chat Encryption Mode Toggle Bar (Groups: None / Encryption only; DMs: None / Encryption / Plus) */}
               <div className="px-3 sm:px-4 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <div
                   className="inline-flex items-center rounded-lg border border-slate-300 bg-white p-0.5"
@@ -3706,25 +4086,35 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                   aria-label="Encryption mode"
                 >
                   {(
-                    [
-                      { id: 'none', label: 'None', icon: ShieldOff, activeClass: 'bg-slate-800 text-white' },
-                      { id: 'cz', label: 'Normal', icon: Lock, activeClass: 'bg-emerald-700 text-white' },
-                      { id: 'device', label: 'Plus', icon: ShieldCheck, activeClass: 'bg-indigo-700 text-white' },
-                    ] as const
+                    activeThread.kind === 'group'
+                      ? ([
+                          { id: 'none', label: 'None', icon: ShieldOff, activeClass: 'bg-slate-800 text-white' },
+                          { id: 'cz', label: 'Encryption', icon: Lock, activeClass: 'bg-emerald-700 text-white' },
+                        ] as const)
+                      : ([
+                          { id: 'none', label: 'None', icon: ShieldOff, activeClass: 'bg-slate-800 text-white' },
+                          { id: 'cz', label: 'Encryption', icon: Lock, activeClass: 'bg-emerald-700 text-white' },
+                          { id: 'device', label: 'Plus', icon: ShieldCheck, activeClass: 'bg-indigo-700 text-white' },
+                        ] as const)
                   ).map((opt) => {
                     const Icon = opt.icon;
                     const active = activeEncMode === opt.id;
+                    const settingThis = activeSettingUpMode === opt.id;
                     return (
                       <button
                         key={opt.id}
                         type="button"
-                        disabled={keyBusy}
+                        disabled={keyBusy || settingThis}
                         onClick={() => void handleSelectEncMode(opt.id)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-60 ${
                           active ? opt.activeClass : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                         }`}
                       >
-                        <Icon className="w-3 h-3 shrink-0" />
+                        {settingThis ? (
+                          <RefreshCw className="w-3 h-3 shrink-0 animate-spin" />
+                        ) : (
+                          <Icon className="w-3 h-3 shrink-0" />
+                        )}
                         <span>{opt.label}</span>
                       </button>
                     );
@@ -3735,11 +4125,17 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                   onClick={() => setShowEncryptionModal(true)}
                   className="text-[10px] font-medium text-slate-600 hover:text-slate-900 truncate cursor-pointer text-left"
                 >
-                  {activeEncMode === 'none'
-                    ? 'This chat: plain text stored in database'
-                    : activeEncMode === 'cz'
-                      ? 'This chat: Encrypted · upgrades to + when both open'
-                      : 'This chat: Encryption+ (device-only after read)'}
+                  {activeSettingUpMode === 'device'
+                    ? `Setting up Encryption+… using ${activeEncMode === 'cz' ? 'Encryption' : 'None'} until ready`
+                    : activeSettingUpMode === 'cz'
+                      ? 'Setting up Encryption… using None until ready'
+                      : activeEncMode === 'none'
+                        ? activeThread.kind === 'group'
+                          ? 'Group chat: None (Encryption+ not supported in groups)'
+                          : 'This chat: None (plain text)'
+                        : activeEncMode === 'cz'
+                          ? `Encrypted${activeChatKeyRecord?.codeFingerprint ? ` · Code ${activeChatKeyRecord.codeFingerprint}` : ''}`
+                          : `Encryption+${activeChatKeyRecord?.codeFingerprint ? ` · Code ${activeChatKeyRecord.codeFingerprint}` : ''}`}
                 </button>
               </div>
 
@@ -4495,6 +4891,11 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           citizenDocId={myCz}
           citizenUsername={citizen.username}
           activeMode={activeEncMode}
+          isGroup={activeThread?.kind === 'group'}
+          settingUpMode={activeSettingUpMode}
+          chatCodeFingerprint={activeChatKeyRecord?.codeFingerprint || ''}
+          chatCodeVersion={activeChatKeyRecord?.keyVersion || 0}
+          chatCodeValue={activeUnwrappedChatKey ? formatChatCodeForDisplay(activeUnwrappedChatKey.rawBytes) : ''}
           currentDeviceId={myDeviceId}
           registeredDevices={registeredDevices}
           czKeyReady={Boolean(czKeyPair)}
@@ -4532,7 +4933,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Start Private Chat</h3>
                 <p className="text-[11px] text-slate-500">
-                  CZ Encryption auto-created by default · Encryption+ turns on when both open
+                  Starts as None (Plain Text) · Set up Encryption or Encryption+ inside the chat
                 </p>
               </div>
               <button
@@ -4571,7 +4972,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                       key={c.id}
                       type="button"
                       onClick={() => {
-                        void ensureCzKeyReady();
                         setActiveSelection({ kind: 'dm', peerCzDocId: c.docId.trim().toUpperCase() });
                         setShowNewChat(false);
                         setNewChatSearch('');
@@ -4622,10 +5022,10 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
               <div className="min-w-0">
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                   <Users className="w-4 h-4 text-indigo-700 shrink-0" />
-                  <span>Create Encrypted Group Chat</span>
+                  <span>Create Group Chat</span>
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Up to 30 members · CZ Encryption auto-created by default
+                  Up to 30 members · Starts as None · Encryption+ not supported in groups
                 </p>
               </div>
               <button

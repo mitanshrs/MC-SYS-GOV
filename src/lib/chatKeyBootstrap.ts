@@ -4,7 +4,6 @@ import {
   computeKeyFingerprint,
   generateChatRsaKeyPair,
   importRsaPrivateKey,
-  loadLocalPreferredEncMode,
   StoredChatKeyPair,
 } from './chatCrypto';
 import type { Citizen } from '../types/civic';
@@ -54,16 +53,13 @@ export function ensureCzEncryptionKey(params: {
         if (data.publicKeyJwk && data.privateKeyJwk) {
           const fingerprint = await computeKeyFingerprint(data.publicKeyJwk);
           const privateKey = await importRsaPrivateKey(data.privateKeyJwk);
-          const preferred = loadLocalPreferredEncMode(myCz) || citizen.chatEncryptionMode || 'cz';
           const needsPubSync = citizen.chatCzPublicKeyJwk !== data.publicKeyJwk;
-          const needsModeSync = !citizen.chatEncryptionMode;
-          if (needsPubSync || needsModeSync) {
+          if (needsPubSync) {
             void upsertDoc(
               'citizens',
               citizen.id,
               {
-                ...(needsPubSync ? { chatCzPublicKeyJwk: data.publicKeyJwk } : {}),
-                ...(needsModeSync ? { chatEncryptionMode: preferred } : {}),
+                chatCzPublicKeyJwk: data.publicKeyJwk,
                 chatKeyUpdatedAt: new Date().toISOString(),
               },
               false
@@ -93,13 +89,11 @@ export function ensureCzEncryptionKey(params: {
         updatedAt: serverTimestamp(),
       });
       const privateKey = await importRsaPrivateKey(createdPair.privateKeyJwk);
-      const preferred = loadLocalPreferredEncMode(myCz) || citizen.chatEncryptionMode || 'cz';
       void upsertDoc(
         'citizens',
         citizen.id,
         {
           chatCzPublicKeyJwk: createdPair.publicKeyJwk,
-          chatEncryptionMode: preferred,
           chatKeyUpdatedAt: new Date().toISOString(),
         },
         false

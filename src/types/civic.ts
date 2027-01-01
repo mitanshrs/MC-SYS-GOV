@@ -1424,3 +1424,21 @@ export interface ChatBackupRecord {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+export interface ChatThreadKeyRecord {
+  id: string;
+  threadId: string;
+  threadType: CivicMessageThreadType;
+  groupId?: string;
+  participants: string[];
+  mode: ChatEncryptionMode;
+  keyVersion: number;
+  codeFingerprint?: string;
+  /** Map of czDocId (for 'cz') or czDocId#deviceId (for 'device') -> RSA-OAEP wrapped AES-256-GCM chat code. Never plaintext. */
+  wrappedChatKeys: Record<string, string>;
+  updatedByCitizenDocId: string;
+  createdAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+

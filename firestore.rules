@@ -682,6 +682,37 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidChatThreadKey(data) {
+      return data.keys().hasAll([
+          'threadId', 'threadType', 'participants', 'mode', 'keyVersion',
+          'wrappedChatKeys', 'updatedByCitizenDocId', 'createdAtIso', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'threadId', 'threadType', 'groupId', 'participants', 'mode', 'keyVersion',
+          'codeFingerprint', 'wrappedChatKeys', 'updatedByCitizenDocId',
+          'createdAtIso', 'createdAt', 'updatedAt'
+        ])
+        && data.threadId is string && data.threadId.size() >= 3 && data.threadId.size() <= 90
+        && data.threadType in ['dm', 'group']
+        && isValidOptionalString(data, 'groupId', 40)
+        && data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 30
+        && data.mode in ['none', 'cz', 'device']
+        // Rule 2: Encryption+ ('device') is NOT supported in group chats
+        && (data.threadType == 'dm' || data.mode != 'device')
+        && (
+          (data.threadType == 'dm' && data.participants.size() == 2)
+          || (data.threadType == 'group' && 'groupId' in data && data.groupId is string && data.groupId.size() >= 4 && data.groupId.size() <= 40)
+        )
+        && data.keyVersion is number && data.keyVersion >= 1 && data.keyVersion <= 10000
+        && isValidOptionalString(data, 'codeFingerprint', 40)
+        && data.wrappedChatKeys is map && data.wrappedChatKeys.size() <= 300
+        && (data.mode == 'none' || data.wrappedChatKeys.size() >= 1)
+        && data.updatedByCitizenDocId is string && data.updatedByCitizenDocId.size() >= 1 && data.updatedByCitizenDocId.size() <= 40
+        && data.createdAtIso is string && data.createdAtIso.size() >= 1 && data.createdAtIso.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidChatBackup(data) {
       return data.keys().hasAll([
           'backupId', 'citizenDocId', 'messageCount', 'includesDeviceKey',
@@ -1858,6 +1889,63 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(czDocId)
           && activeChatCz(registryId) != ''
           && activeChatCz(registryId) == czDocId;
+      }
+
+      // Per-chat wrapped symmetric encryption codes shared by all members (participants only; Encryption+ forbidden in groups)
+      match /chatThreadKeys/{threadId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(threadId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) in resource.data.participants;
+        allow list: if isSignedIn() && isValidId(registryId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) in resource.data.participants;
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(threadId)
+          && activeChatCz(registryId) != ''
+          && isValidChatThreadKey(incoming())
+          && incoming().threadId == threadId
+          && incoming().updatedByCitizenDocId == activeChatCz(registryId)
+          && activeChatCz(registryId) in incoming().participants
+          && (
+            incoming().threadType == 'dm'
+            || (
+              exists(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(incoming().groupId))
+              && activeChatCz(registryId) in get(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(incoming().groupId)).data.memberCitizenDocIds
+            )
+          )
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(threadId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) in existing().participants
+          && isValidChatThreadKey(incoming())
+          && incoming().threadId == existing().threadId
+          && incoming().threadType == existing().threadType
+          && incoming().createdAtIso == existing().createdAtIso
+          && incoming().updatedByCitizenDocId == activeChatCz(registryId)
+          && isValidImmutableCreatedAt()
+          && incoming().updatedAt == request.time
+          && (
+            (
+              existing().threadType == 'dm'
+              && incoming().participants == existing().participants
+            )
+            || (
+              existing().threadType == 'group'
+              && activeChatCz(registryId) in incoming().participants
+              && exists(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(existing().groupId))
+              && activeChatCz(registryId) in get(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(existing().groupId)).data.memberCitizenDocIds
+            )
+          );
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(threadId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) in existing().participants
+          && (
+            existing().threadType == 'dm'
+            || (
+              exists(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(existing().groupId))
+              && activeChatCz(registryId) in get(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(existing().groupId)).data.adminCitizenDocIds
+            )
+          );
       }
 
       // Encrypted (unreadable) cloud backups of Encryption+ messages (strictly owning citizen session; no admin/gov bypass)

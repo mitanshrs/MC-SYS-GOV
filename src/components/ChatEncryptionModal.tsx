@@ -3,7 +3,10 @@ import {
   CheckCircle2,
   Cloud,
   CloudUpload,
+  Copy,
   Download,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   Pencil,
@@ -43,6 +46,11 @@ interface ChatEncryptionModalProps {
   citizenDocId: string;
   citizenUsername: string;
   activeMode: ChatEncryptionMode;
+  isGroup?: boolean;
+  settingUpMode?: 'cz' | 'device' | null;
+  chatCodeFingerprint?: string;
+  chatCodeVersion?: number;
+  chatCodeValue?: string;
   currentDeviceId: string;
   registeredDevices: CitizenDeviceKeyEntry[];
   czKeyReady: boolean;
@@ -80,6 +88,11 @@ export function ChatEncryptionModal({
   citizenDocId,
   citizenUsername,
   activeMode,
+  isGroup = false,
+  settingUpMode = null,
+  chatCodeFingerprint = '',
+  chatCodeVersion = 0,
+  chatCodeValue = '',
   currentDeviceId,
   registeredDevices,
   czKeyReady,
@@ -136,6 +149,8 @@ export function ChatEncryptionModal({
   const [delDeviceKey, setDelDeviceKey] = useState(false);
   const [delCloudBackups, setDelCloudBackups] = useState(false);
   const [deletingAllData, setDeletingAllData] = useState(false);
+  const [revealChatCode, setRevealChatCode] = useState(false);
+  const [copiedChatCode, setCopiedChatCode] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -396,7 +411,7 @@ export function ChatEncryptionModal({
             <div>
               <h4 className="text-xs font-bold text-slate-900">Choose Encryption Type (This Chat)</h4>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Each chat has its own encryption setting. New chats start on Normal and automatically upgrade to Plus when both people open the chat at the same time.
+                Every chat starts as <strong>None</strong> and uses its own shared encryption code. While Encryption or Encryption+ is being set up, this chat keeps using its current mode until finished.
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -421,7 +436,7 @@ export function ChatEncryptionModal({
                   )}
                 </div>
                 <p className="text-[11px] text-slate-600 leading-snug">
-                  Shows <strong>Plain Text</strong>. Sends unencrypted messages directly to the database.
+                  <strong>Default for new chats.</strong> Sends plain text until encryption setup finishes.
                 </p>
                 <p className="text-[10px] font-mono text-slate-500">Encryption inactive</p>
               </button>
@@ -429,9 +444,9 @@ export function ChatEncryptionModal({
               {/* Normal (CZ Encryption) */}
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || settingUpMode === 'cz'}
                 onClick={() => void onSelectMode('cz')}
-                className={`text-left p-3 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${
+                className={`text-left p-3 rounded-xl border transition-colors cursor-pointer space-y-1.5 disabled:opacity-70 ${
                   activeMode === 'cz'
                     ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-400'
                     : 'bg-white border-slate-200 hover:bg-slate-50'
@@ -440,50 +455,123 @@ export function ChatEncryptionModal({
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
                     <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                    <span>Normal</span>
+                    <span>Encryption</span>
                   </span>
                   {activeMode === 'cz' && (
                     <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
                   )}
                 </div>
                 <p className="text-[11px] text-slate-600 leading-snug">
-                  <strong>CZ ID (Database)</strong>. Readable on every device signed into your CZ ID.
+                  <strong>Per-chat code (CZ IDs)</strong>. Given to all members; readable on every device signed into their CZ ID.
                 </p>
                 <p className="text-[10px] font-mono text-slate-500 break-all">
-                  {czKeyReady ? `Active · ${czFingerprint}` : 'Initializing key...'}
+                  {settingUpMode === 'cz'
+                    ? 'Setting up chat code…'
+                    : activeMode === 'cz' && chatCodeFingerprint
+                      ? `Active · ${chatCodeFingerprint}`
+                      : czKeyReady
+                        ? `CZ key · ${czFingerprint}`
+                        : 'Created when you turn this on'}
                 </p>
               </button>
 
-              {/* Plus (Device Encryption+) */}
+              {/* Plus (Device Encryption+) — DMs ONLY */}
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || isGroup || settingUpMode === 'device'}
                 onClick={() => void onSelectMode('device')}
-                className={`text-left p-3 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${
-                  activeMode === 'device'
-                    ? 'bg-indigo-50 border-indigo-400 ring-1 ring-indigo-400'
-                    : 'bg-white border-slate-200 hover:bg-slate-50'
-                }`}
+                className={`text-left p-3 rounded-xl border transition-colors space-y-1.5 ${
+                  isGroup
+                    ? 'bg-slate-50 border-slate-200 opacity-60 cursor-not-allowed'
+                    : activeMode === 'device'
+                      ? 'bg-indigo-50 border-indigo-400 ring-1 ring-indigo-400 cursor-pointer'
+                      : 'bg-white border-slate-200 hover:bg-slate-50 cursor-pointer'
+                } disabled:opacity-70`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
                     <ShieldCheck className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
-                    <span>Plus</span>
+                    <span>Encryption+</span>
                   </span>
-                  {activeMode === 'device' && (
+                  {!isGroup && activeMode === 'device' && (
                     <CheckCircle2 className="w-4 h-4 text-indigo-700 shrink-0" />
                   )}
                 </div>
                 <p className="text-[11px] text-slate-600 leading-snug">
-                  <strong>Device (Local)</strong>. Sends via CZ first (unread-safe), then converts to device-only Encryption+ once read.
+                  {isGroup ? (
+                    <span>Not supported in group chats (1-to-1 chats only).</span>
+                  ) : (
+                    <>
+                      <strong>Per-chat code (Device-only)</strong>. Stays on current mode until both device keys finish setup.
+                    </>
+                  )}
                 </p>
                 <p className="text-[10px] font-mono text-slate-500 break-all">
-                  {deviceKeyPair
-                    ? `On device · ${deviceKeyPair.fingerprint}`
-                    : 'Auto-created when both open chat'}
+                  {isGroup
+                    ? 'Groups use None or Encryption'
+                    : settingUpMode === 'device'
+                      ? 'Setting up device code…'
+                      : activeMode === 'device' && chatCodeFingerprint
+                        ? `Active · ${chatCodeFingerprint}`
+                        : deviceKeyPair
+                          ? `Device ready · ${deviceKeyPair.fingerprint}`
+                          : 'Device key created on setup'}
                 </p>
               </button>
             </div>
+
+            {/* Per-Chat Shared Encryption Code Panel */}
+            {chatCodeFingerprint && activeMode !== 'none' && (
+              <div
+                className={`rounded-xl border p-3 space-y-2 ${
+                  activeMode === 'device'
+                    ? 'bg-indigo-50/70 border-indigo-200'
+                    : 'bg-emerald-50/70 border-emerald-200'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold text-slate-900 truncate">
+                      This Chat&apos;s Encryption Code (v{chatCodeVersion || 1})
+                    </p>
+                    <p className="text-[10px] font-mono text-slate-600 truncate">
+                      Fingerprint: {chatCodeFingerprint}
+                    </p>
+                  </div>
+                  {chatCodeValue && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setRevealChatCode((v) => !v)}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold bg-white border border-slate-200 text-slate-700 rounded-md hover:bg-slate-50 cursor-pointer"
+                      >
+                        {revealChatCode ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                        <span>{revealChatCode ? 'Hide' : 'View'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(chatCodeValue).then(() => {
+                            setCopiedChatCode(true);
+                            notify('Copied chat encryption code.', 'info');
+                            window.setTimeout(() => setCopiedChatCode(false), 1800);
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold bg-white border border-slate-200 text-slate-700 rounded-md hover:bg-slate-50 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>{copiedChatCode ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {chatCodeValue && revealChatCode && (
+                  <p className="text-[10px] font-mono bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 break-all text-slate-800 select-all">
+                    {chatCodeValue}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Registered Devices (Multi-Device Support for Encryption+) */}

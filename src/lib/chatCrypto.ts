@@ -892,11 +892,11 @@ export function getThreadEncryptionPreview(
     return {
       label: myMode === 'device' ? 'Using Encryption+' : 'Using Encryption',
       tier: myMode === 'device' ? 'cz' : myMode,
-      ready: true,
+      ready: false,
       detail:
         myMode === 'device'
-          ? `Ready — auto-creates ${missingCount} CZ key${missingCount === 1 ? '' : 's'} on send; upgrades to Encryption+ once read`
-          : `Ready — auto-creates ${missingCount} CZ ID key${missingCount === 1 ? '' : 's'} on send`,
+          ? `Waiting for ${missingCount} device key${missingCount === 1 ? '' : 's'} to finish Encryption+ setup`
+          : `Waiting for ${missingCount} CZ ID key${missingCount === 1 ? '' : 's'} to finish Encryption setup`,
     };
   }
 
@@ -905,7 +905,7 @@ export function getThreadEncryptionPreview(
       label: 'Using Encryption+',
       tier: 'device',
       ready: true,
-      detail: 'Sent via CZ key first, auto-converts to multi-device Encryption+ once read',
+      detail: 'Dedicated per-chat Encryption+ code active on verified devices',
     };
   }
 
@@ -914,7 +914,7 @@ export function getThreadEncryptionPreview(
       label: 'Using Encryption',
       tier: 'cz',
       ready: true,
-      detail: 'Starts with CZ key (unread-safe), auto-converts to Encryption+ when devices are ready & read',
+      detail: 'Using per-chat Encryption while Encryption+ device keys finish setup',
     };
   }
 
@@ -922,6 +922,6 @@ export function getThreadEncryptionPreview(
     label: 'Using Encryption',
     tier: 'cz',
     ready: true,
-    detail: 'CZ ID keys active (readable on all devices signed into your CZ ID)',
+    detail: 'Dedicated per-chat Encryption code shared with chat members',
   };
 }

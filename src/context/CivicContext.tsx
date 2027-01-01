@@ -98,7 +98,6 @@ import {
   registerCitizenPasskey,
   registerWorkerPasskey,
 } from '../lib/deviceAuth';
-import { ensureCzEncryptionKey } from '../lib/chatKeyBootstrap';
 
 const REGISTRY_ID = 'main';
 const ADMIN_OWNER_EMAIL = 'mitanshrs@gmail.com';
@@ -1094,22 +1093,6 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
     const attachListeners = () => {
       if (cancelled) return;
-
-      // Auto-create CZ ID stored encryption key by default once chat session is active
-      const activeCzObj = citizensRef.current.find(
-        (c) => c.docId.trim().toUpperCase() === activeCitizenDocId
-      );
-      if (activeCzObj) {
-        void ensureCzEncryptionKey({
-          citizen: activeCzObj,
-          upsertDoc: async (subcollection, id, data) => {
-            await updateDoc(doc(db, 'registries', REGISTRY_ID, subcollection, id), {
-              ...data,
-              updatedAt: serverTimestamp(),
-            });
-          },
-        });
-      }
 
       const messagesPath = `registries/${REGISTRY_ID}/messages`;
       const messagesQuery = query(
