@@ -7,8 +7,6 @@ import type {
   CivicMessageShareType,
   CivicMessageTx,
 } from '../types/civic';
-import { encryptMessageEnvelope } from './chatCrypto';
-import { fetchChatThreadKeyOnce } from './chatThreadKeys';
 
 export const SHARE_TYPE_META: Record<
   CivicMessageShareType,
@@ -326,35 +324,18 @@ export function sanitizeMessageForFirestore(
     payload.groupId = groupId;
   }
 
-  if (input.encrypted && input.ciphertext && input.iv && input.wrappedKeys) {
-    payload.encrypted = true;
-    payload.encryptionMode = input.encryptionMode || 'cz';
-    payload.encryptionLabel = input.encryptionLabel || 'Using Encryption';
-    payload.ciphertext = input.ciphertext.slice(0, 12000);
-    payload.iv = input.iv.slice(0, 64);
-    payload.wrappedKeys = input.wrappedKeys;
-    if (input.upgradeToPlusPending !== undefined) {
-      payload.upgradeToPlusPending = Boolean(input.upgradeToPlusPending);
-    }
-    if (input.convertedToPlusAtIso && input.convertedToPlusAtIso.trim()) {
-      payload.convertedToPlusAtIso = input.convertedToPlusAtIso.trim().slice(0, 40);
-    }
-  } else {
-    payload.encrypted = false;
-    payload.encryptionMode = 'none';
-    payload.encryptionLabel = 'Plain Text';
-    if (input.text && input.text.trim()) {
-      payload.text = input.text.trim().slice(0, 1500);
-    }
-    if (input.sharedItem) {
-      payload.sharedItem = sanitizeSharedItem(input.sharedItem);
-    }
-    if (input.txInfo) {
-      payload.txInfo = sanitizeTxInfo(input.txInfo);
-    }
-    if (input.photoInfo) {
-      payload.photoInfo = sanitizePhotoInfo(input.photoInfo);
-    }
+  payload.encrypted = false;
+  if (input.text && input.text.trim()) {
+    payload.text = input.text.trim().slice(0, 1500);
+  }
+  if (input.sharedItem) {
+    payload.sharedItem = sanitizeSharedItem(input.sharedItem);
+  }
+  if (input.txInfo) {
+    payload.txInfo = sanitizeTxInfo(input.txInfo);
+  }
+  if (input.photoInfo) {
+    payload.photoInfo = sanitizePhotoInfo(input.photoInfo);
   }
 
   if (input.readAt && input.readAt.trim()) {
@@ -431,92 +412,22 @@ export async function sendPlayerTxMessage(
     ? params.note.trim().slice(0, 180)
     : `Paid ${amountSummary} (${txInfo.txId})`;
 
-  let encryptedEnv: Awaited<ReturnType<typeof encryptMessageEnvelope>> = null;
-  const threadId = makeMessageThreadId(fromUpper, toUpper);
-  const threadKeyRec = await fetchChatThreadKeyOnce(threadId);
-  if (
-    threadKeyRec &&
-    (threadKeyRec.mode === 'cz' || threadKeyRec.mode === 'device') &&
-    threadKeyRec.wrappedChatKeys &&
-    Object.keys(threadKeyRec.wrappedChatKeys).length > 0 &&
-    params.citizens &&
-    params.citizens.length > 0
-  ) {
-    const senderObj = params.citizens.find((c) => c.docId.trim().toUpperCase() === fromUpper);
-    const recipientObj = params.citizens.find((c) => c.docId.trim().toUpperCase() === toUpper);
-    if (senderObj && recipientObj) {
-      try {
-        encryptedEnv = await encryptMessageEnvelope({
-          payload: { text: noteText, txInfo },
-          senderMode: threadKeyRec.mode,
-          forceDeviceOnly: threadKeyRec.mode === 'device',
-          recipients: [
-            {
-              czDocId: fromUpper,
-              czPublicKeyJwk: senderObj.chatCzPublicKeyJwk,
-              devicePublicKeyJwk: senderObj.chatDevicePublicKeyJwk,
-              deviceKeys: senderObj.chatDeviceKeys,
-              preferredMode: threadKeyRec.mode,
-            },
-            {
-              czDocId: toUpper,
-              czPublicKeyJwk: recipientObj.chatCzPublicKeyJwk,
-              devicePublicKeyJwk: recipientObj.chatDevicePublicKeyJwk,
-              deviceKeys: recipientObj.chatDeviceKeys,
-              preferredMode: threadKeyRec.mode,
-            },
-          ],
-        });
-        if (encryptedEnv && encryptedEnv.skippedCitizenDocIds.length > 0) {
-          encryptedEnv = null;
-        }
-      } catch {
-        encryptedEnv = null;
-      }
-    }
-  }
-
-  const payload = sanitizeMessageForFirestore(
-    encryptedEnv
-      ? {
-          threadId: makeMessageThreadId(fromUpper, toUpper),
-          threadType: 'dm',
-          participants: [fromUpper, toUpper].sort(),
-          senderCitizenDocId: fromUpper,
-          senderUsername: params.senderUsername || fromUpper,
-          recipientCitizenDocId: toUpper,
-          recipientUsername: params.recipientUsername || toUpper,
-          kind: 'tx_receipt',
-          encrypted: true,
-          encryptionMode: encryptedEnv.encryptionMode,
-          encryptionLabel: encryptedEnv.encryptionLabel,
-          ciphertext: encryptedEnv.ciphertext,
-          iv: encryptedEnv.iv,
-          wrappedKeys: encryptedEnv.wrappedKeys,
-          upgradeToPlusPending: encryptedEnv.upgradeToPlusPending,
-          readByRecipient: false,
-          readByCitizenDocIds: [fromUpper],
-          createdAtIso,
-        }
-      : {
-          threadId: makeMessageThreadId(fromUpper, toUpper),
-          threadType: 'dm',
-          participants: [fromUpper, toUpper].sort(),
-          senderCitizenDocId: fromUpper,
-          senderUsername: params.senderUsername || fromUpper,
-          recipientCitizenDocId: toUpper,
-          recipientUsername: params.recipientUsername || toUpper,
-          kind: 'tx_receipt',
-          encrypted: false,
-          encryptionMode: 'none',
-          encryptionLabel: 'Plain Text',
-          text: noteText,
-          txInfo,
-          readByRecipient: false,
-          readByCitizenDocIds: [fromUpper],
-          createdAtIso,
-        }
-  );
+  const payload = sanitizeMessageForFirestore({
+    threadId: makeMessageThreadId(fromUpper, toUpper),
+    threadType: 'dm',
+    participants: [fromUpper, toUpper].sort(),
+    senderCitizenDocId: fromUpper,
+    senderUsername: params.senderUsername || fromUpper,
+    recipientCitizenDocId: toUpper,
+    recipientUsername: params.recipientUsername || toUpper,
+    kind: 'tx_receipt',
+    encrypted: false,
+    text: noteText,
+    txInfo,
+    readByRecipient: false,
+    readByCitizenDocIds: [fromUpper],
+    createdAtIso,
+  });
 
   try {
     await params.upsertDoc('messages', makeMessageDocId(), payload, true);

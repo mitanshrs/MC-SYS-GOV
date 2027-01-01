@@ -1577,19 +1577,14 @@ service cloud.firestore {
           && incoming().docId == existing().docId
           && (
             (
+              // One-time cleanup: owner may only delete legacy encryption metadata fields (no new encryption writes)
               incoming().diff(existing()).affectedKeys().hasOnly(['chatEncryptionMode', 'chatCzPublicKeyJwk', 'chatDevicePublicKeyJwk', 'chatDeviceKeys', 'chatKeyUpdatedAt', 'updatedAt'])
-              && (!('chatEncryptionMode' in incoming()) || incoming().chatEncryptionMode == null || incoming().chatEncryptionMode in ['none', 'cz', 'device'])
-              && isValidOptionalString(incoming(), 'chatCzPublicKeyJwk', 2000)
-              && isValidOptionalString(incoming(), 'chatDevicePublicKeyJwk', 2000)
-              && isValidBoundedList(incoming(), 'chatDeviceKeys', 10)
-              && isValidOptionalString(incoming(), 'chatKeyUpdatedAt', 40)
-              && (
-                activeChatCz(registryId) == existing().docId.upper()
-                || (
-                  existing().get('chatCzPublicKeyJwk', '') in ['', null]
-                  && incoming().diff(existing()).affectedKeys().hasOnly(['chatCzPublicKeyJwk', 'chatKeyUpdatedAt', 'updatedAt'])
-                )
-              )
+              && activeChatCz(registryId) == existing().docId.upper()
+              && !('chatEncryptionMode' in incoming())
+              && !('chatCzPublicKeyJwk' in incoming())
+              && !('chatDevicePublicKeyJwk' in incoming())
+              && !('chatDeviceKeys' in incoming())
+              && !('chatKeyUpdatedAt' in incoming())
             )
             || (
               isValidCitizen(incoming())
@@ -1873,39 +1868,20 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(sessionUid) && request.auth.uid == sessionUid;
       }
 
-      // CZ-linked encryption key vault (read/update/delete strictly owning citizen session; create-only pre-provision allowed for missing recipient keys so Normal encryption works immediately)
+      // Legacy CZ encryption key vault — read/delete only for one-time migration cleanup
       match /chatKeys/{czDocId} {
         allow get: if isSignedIn() && isValidId(registryId) && isValidId(czDocId)
           && activeChatCz(registryId) != ''
           && activeChatCz(registryId) == czDocId;
         allow list: if false;
-        allow create: if isSignedIn() && isValidId(registryId) && isValidId(czDocId)
-          && activeChatCz(registryId) != ''
-          && isValidChatKey(incoming())
-          && incoming().citizenDocId == czDocId
-          && incoming().updatedAt == request.time
-          && (
-            (
-              activeChatCz(registryId) == czDocId
-              && incoming().get('provisionedByOther', false) == false
-            )
-            || (
-              (isRegistryMember(registryId) || isAdmin())
-              && incoming().get('provisionedByOther', false) == true
-            )
-          );
-        allow update: if isSignedIn() && isValidId(registryId) && isValidId(czDocId)
-          && activeChatCz(registryId) != ''
-          && activeChatCz(registryId) == czDocId
-          && isValidChatKey(incoming())
-          && incoming().citizenDocId == existing().citizenDocId
-          && incoming().updatedAt == request.time;
+        allow create: if false;
+        allow update: if false;
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(czDocId)
           && activeChatCz(registryId) != ''
           && activeChatCz(registryId) == czDocId;
       }
 
-      // Per-chat wrapped symmetric encryption codes shared by all members (participants only; Encryption+ forbidden in groups)
+      // Legacy per-chat wrapped keys — read/delete only for one-time migration cleanup
       match /chatThreadKeys/{threadId} {
         allow get: if isSignedIn() && isValidId(registryId) && isValidId(threadId)
           && activeChatCz(registryId) != ''
@@ -1913,56 +1889,14 @@ service cloud.firestore {
         allow list: if isSignedIn() && isValidId(registryId)
           && activeChatCz(registryId) != ''
           && activeChatCz(registryId) in resource.data.participants;
-        allow create: if isSignedIn() && isValidId(registryId) && isValidId(threadId)
-          && activeChatCz(registryId) != ''
-          && isValidChatThreadKey(incoming())
-          && incoming().threadId == threadId
-          && incoming().updatedByCitizenDocId == activeChatCz(registryId)
-          && activeChatCz(registryId) in incoming().participants
-          && (
-            incoming().threadType == 'dm'
-            || (
-              exists(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(incoming().groupId))
-              && activeChatCz(registryId) in get(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(incoming().groupId)).data.memberCitizenDocIds
-            )
-          )
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time;
-        allow update: if isSignedIn() && isValidId(registryId) && isValidId(threadId)
-          && activeChatCz(registryId) != ''
-          && activeChatCz(registryId) in existing().participants
-          && isValidChatThreadKey(incoming())
-          && incoming().threadId == existing().threadId
-          && incoming().threadType == existing().threadType
-          && incoming().createdAtIso == existing().createdAtIso
-          && incoming().updatedByCitizenDocId == activeChatCz(registryId)
-          && isValidImmutableCreatedAt()
-          && incoming().updatedAt == request.time
-          && (
-            (
-              existing().threadType == 'dm'
-              && incoming().participants == existing().participants
-            )
-            || (
-              existing().threadType == 'group'
-              && activeChatCz(registryId) in incoming().participants
-              && exists(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(existing().groupId))
-              && activeChatCz(registryId) in get(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(existing().groupId)).data.memberCitizenDocIds
-            )
-          );
+        allow create: if false;
+        allow update: if false;
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(threadId)
           && activeChatCz(registryId) != ''
-          && activeChatCz(registryId) in existing().participants
-          && (
-            existing().threadType == 'dm'
-            || (
-              exists(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(existing().groupId))
-              && activeChatCz(registryId) in get(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(existing().groupId)).data.adminCitizenDocIds
-            )
-          );
+          && activeChatCz(registryId) in existing().participants;
       }
 
-      // Encrypted (unreadable) cloud backups of Encryption+ messages (strictly owning citizen session; no admin/gov bypass)
+      // Legacy encrypted cloud backups — read/delete only for one-time migration cleanup
       match /chatBackups/{backupId} {
         allow get: if isSignedIn() && isValidId(registryId) && isValidId(backupId)
           && activeChatCz(registryId) != ''
@@ -1970,13 +1904,7 @@ service cloud.firestore {
         allow list: if isSignedIn() && isValidId(registryId)
           && activeChatCz(registryId) != ''
           && resource.data.citizenDocId == activeChatCz(registryId);
-        allow create: if isSignedIn() && isValidId(registryId) && isValidId(backupId)
-          && activeChatCz(registryId) != ''
-          && isValidChatBackup(incoming())
-          && incoming().backupId == backupId
-          && incoming().citizenDocId == activeChatCz(registryId)
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time;
+        allow create: if false;
         allow update: if false;
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(backupId)
           && activeChatCz(registryId) != ''
@@ -2081,6 +2009,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(registryId) && isValidId(messageId)
           && activeChatCz(registryId) != ''
           && isValidMessage(incoming())
+          && incoming().get('encrypted', false) == false
           && incoming().senderCitizenDocId == activeChatCz(registryId)
           && activeChatCz(registryId) in incoming().participants
           && (
@@ -2130,22 +2059,14 @@ service cloud.firestore {
                   'readByRecipient', 'readAt', 'readByCitizenDocIds', 'createdAt', 'updatedAt'
                 ])
                 || (
-                  // One-way upgrade from CZ Encryption -> Device Encryption+ after message is read
+                  // One-time cleanup: convert legacy encrypted message to plain text and remove encryption fields
                   existing().get('encrypted', false) == true
-                  && existing().get('encryptionMode', '') == 'cz'
-                  && existing().get('upgradeToPlusPending', false) == true
-                  && incoming().encrypted == true
-                  && incoming().encryptionMode == 'device'
-                  && incoming().encryptionLabel == 'Using Encryption+'
-                  && incoming().upgradeToPlusPending == false
-                  && (
-                    (existing().get('threadType', 'dm') == 'dm' && incoming().readByRecipient == true)
-                    || (existing().get('threadType', 'dm') == 'group' && incoming().get('readByCitizenDocIds', []).size() >= existing().participants.size())
-                  )
+                  && incoming().get('encrypted', false) == false
                   && incoming().diff(existing()).affectedKeys().hasOnly([
-                    'encryptionMode', 'encryptionLabel', 'ciphertext', 'iv', 'wrappedKeys',
+                    'encrypted', 'encryptionMode', 'encryptionLabel', 'encryptionKeyId',
+                    'ciphertext', 'iv', 'wrappedKeys',
                     'upgradeToPlusPending', 'convertedToPlusAtIso',
-                    'readByRecipient', 'readAt', 'readByCitizenDocIds', 'updatedAt'
+                    'text', 'sharedItem', 'txInfo', 'photoInfo', 'updatedAt'
                   ])
                 )
                 || (
