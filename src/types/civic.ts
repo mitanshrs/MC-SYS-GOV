@@ -1298,7 +1298,7 @@ export interface P2pSignalRecord {
   participants: string[];
   senderCitizenDocId: string;
   recipientCitizenDocId: string;
-  kind: 'ready' | 'offer' | 'answer' | 'ice' | 'photo_meta' | 'bye';
+  kind: 'ready' | 'offer' | 'answer' | 'ice' | 'photo_meta' | 'bye' | 'typing';
   payload: string;
   updatedAtIso: string;
   createdAt?: unknown;
@@ -1388,6 +1388,16 @@ export interface CivicMessage {
   readByRecipient: boolean;
   readByCitizenDocIds?: string[];
   readAt?: string;
+  /** Map of citizenDocId (uppercase) -> emoji reaction (max 30 participants). */
+  reactions?: Record<string, string>;
+  /** Citizens who chose "Delete for me" — message stays in DB until remaining participants save it locally. */
+  deletedForCitizenDocIds?: string[];
+  /** Citizens who have archived this message locally after another participant deleted it for themselves. */
+  archivedLocallyByCitizenDocIds?: string[];
+  /** True when sent directly over WebRTC P2P DataChannel (never stored on server). */
+  p2pDirect?: boolean;
+  /** True when preserved strictly in local device archive after peer deleted from DB. */
+  savedLocallyAfterPeerDelete?: boolean;
   createdAtIso: string;
   createdAt?: unknown;
   updatedAt?: unknown;

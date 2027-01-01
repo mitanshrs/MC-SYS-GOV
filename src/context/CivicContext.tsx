@@ -12,6 +12,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -472,6 +473,7 @@ export interface CivicContextValue {
   declineRequest: (req: ApprovalRequest, approverMark: string, note: string) => Promise<void>;
   exportRegistryJson: () => string;
   importRegistryJson: (raw: string) => Promise<void>;
+  refreshMessagesNow: () => Promise<void>;
 }
 
 const CivicContext = createContext<CivicContextValue | null>(null);
@@ -1007,9 +1009,66 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     citizensRef.current = citizens;
   }, [citizens]);
 
+  const chatSessionEstablishedRef = useRef<string>('');
+
+  const refreshMessagesNow = useCallback(async () => {
+    if (!authReady || !user || !registryReady || !activeCitizenDocId) return;
+    try {
+      const [msgSnap, grpSnap] = await Promise.all([
+        getDocs(
+          query(
+            collection(db, 'registries', REGISTRY_ID, 'messages'),
+            where('participants', 'array-contains', activeCitizenDocId),
+            limit(250)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, 'registries', REGISTRY_ID, 'messageGroups'),
+            where('memberCitizenDocIds', 'array-contains', activeCitizenDocId),
+            limit(100)
+          )
+        ),
+      ]);
+      setMessages(
+        msgSnap.docs.map((d) => ({
+          ...(d.data() as Omit<CivicMessage, 'id'>),
+          id: d.id,
+        })) as CivicMessage[]
+      );
+      setMessageGroups(
+        grpSnap.docs.map((d) => ({
+          ...(d.data() as Omit<CivicMessageGroup, 'id'>),
+          id: d.id,
+        })) as CivicMessageGroup[]
+      );
+    } catch {
+      // keep existing live snapshot data on transient failure
+    }
+  }, [authReady, user, registryReady, activeCitizenDocId]);
+
+  // Fast foreground / focus / reconnect refresh for both web tabs and installed PWA apps
+  useEffect(() => {
+    if (!authReady || !user || !registryReady || !activeCitizenDocId) return;
+    const handleWake = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshMessagesNow();
+      }
+    };
+    window.addEventListener('focus', handleWake);
+    window.addEventListener('online', handleWake);
+    document.addEventListener('visibilitychange', handleWake);
+    return () => {
+      window.removeEventListener('focus', handleWake);
+      window.removeEventListener('online', handleWake);
+      document.removeEventListener('visibilitychange', handleWake);
+    };
+  }, [authReady, user, registryReady, activeCitizenDocId, refreshMessagesNow]);
+
   // Private messages & group chats: bind ONLY for the currently signed-in citizen (no global fetch)
   useEffect(() => {
     if (!authReady || !user || !registryReady || !activeCitizenDocId) {
+      chatSessionEstablishedRef.current = '';
       setMessages([]);
       setMessageGroups([]);
       if (authReady && user && registryReady && !activeCitizenDocId) {
@@ -1024,6 +1083,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
 
     let cancelled = false;
     const unsubs: (() => void)[] = [];
+    const sessionKey = `${user.uid}::${activeCitizenDocId}`;
     const sessionRef = doc(
       db,
       'registries',
@@ -1032,84 +1092,93 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       user.uid
     );
 
-    void setDoc(sessionRef, {
-      citizenDocId: activeCitizenDocId,
-      updatedAt: serverTimestamp(),
-    })
-      .then(() => {
-        if (cancelled) return;
+    const attachListeners = () => {
+      if (cancelled) return;
 
-        // Auto-create CZ ID stored encryption key by default once chat session is active
-        const activeCzObj = citizensRef.current.find(
-          (c) => c.docId.trim().toUpperCase() === activeCitizenDocId
-        );
-        if (activeCzObj) {
-          void ensureCzEncryptionKey({
-            citizen: activeCzObj,
-            upsertDoc: async (subcollection, id, data) => {
-              await updateDoc(doc(db, 'registries', REGISTRY_ID, subcollection, id), {
-                ...data,
-                updatedAt: serverTimestamp(),
-              });
-            },
-          });
-        }
+      // Auto-create CZ ID stored encryption key by default once chat session is active
+      const activeCzObj = citizensRef.current.find(
+        (c) => c.docId.trim().toUpperCase() === activeCitizenDocId
+      );
+      if (activeCzObj) {
+        void ensureCzEncryptionKey({
+          citizen: activeCzObj,
+          upsertDoc: async (subcollection, id, data) => {
+            await updateDoc(doc(db, 'registries', REGISTRY_ID, subcollection, id), {
+              ...data,
+              updatedAt: serverTimestamp(),
+            });
+          },
+        });
+      }
 
-        const messagesPath = `registries/${REGISTRY_ID}/messages`;
-        const messagesQuery = query(
-          collection(db, 'registries', REGISTRY_ID, 'messages'),
-          where('participants', 'array-contains', activeCitizenDocId),
-          limit(250)
-        );
-        unsubs.push(
-          onSnapshot(
-            messagesQuery,
-            (snap) => {
-              const list = snap.docs.map((d) => ({
-                ...(d.data() as Omit<CivicMessage, 'id'>),
-                id: d.id,
-              })) as CivicMessage[];
-              setMessages(list);
-            },
-            (err) => {
-              if (!cancelled) {
-                console.warn('Private messages listener error:', messagesPath, err);
-              }
+      const messagesPath = `registries/${REGISTRY_ID}/messages`;
+      const messagesQuery = query(
+        collection(db, 'registries', REGISTRY_ID, 'messages'),
+        where('participants', 'array-contains', activeCitizenDocId),
+        limit(250)
+      );
+      unsubs.push(
+        onSnapshot(
+          messagesQuery,
+          (snap) => {
+            const list = snap.docs.map((d) => ({
+              ...(d.data() as Omit<CivicMessage, 'id'>),
+              id: d.id,
+            })) as CivicMessage[];
+            setMessages(list);
+          },
+          (err) => {
+            if (!cancelled) {
+              console.warn('Private messages listener error:', messagesPath, err);
             }
-          )
-        );
+          }
+        )
+      );
 
-        const groupsPath = `registries/${REGISTRY_ID}/messageGroups`;
-        const groupsQuery = query(
-          collection(db, 'registries', REGISTRY_ID, 'messageGroups'),
-          where('memberCitizenDocIds', 'array-contains', activeCitizenDocId),
-          limit(100)
-        );
-        unsubs.push(
-          onSnapshot(
-            groupsQuery,
-            (snap) => {
-              const list = snap.docs.map((d) => ({
-                ...(d.data() as Omit<CivicMessageGroup, 'id'>),
-                id: d.id,
-              })) as CivicMessageGroup[];
-              setMessageGroups(list);
-            },
-            (err) => {
-              if (!cancelled) {
-                console.warn('Private messageGroups listener error:', groupsPath, err);
-              }
+      const groupsPath = `registries/${REGISTRY_ID}/messageGroups`;
+      const groupsQuery = query(
+        collection(db, 'registries', REGISTRY_ID, 'messageGroups'),
+        where('memberCitizenDocIds', 'array-contains', activeCitizenDocId),
+        limit(100)
+      );
+      unsubs.push(
+        onSnapshot(
+          groupsQuery,
+          (snap) => {
+            const list = snap.docs.map((d) => ({
+              ...(d.data() as Omit<CivicMessageGroup, 'id'>),
+              id: d.id,
+            })) as CivicMessageGroup[];
+            setMessageGroups(list);
+          },
+          (err) => {
+            if (!cancelled) {
+              console.warn('Private messageGroups listener error:', groupsPath, err);
             }
-          )
-        );
+          }
+        )
+      );
+    };
+
+    if (chatSessionEstablishedRef.current === sessionKey) {
+      attachListeners();
+    } else {
+      void setDoc(sessionRef, {
+        citizenDocId: activeCitizenDocId,
+        updatedAt: serverTimestamp(),
       })
-      .catch((err) => {
-        if (!cancelled) {
-          console.warn('Failed to establish private chat session:', err);
-          setMessages([]);
-          setMessageGroups([]);
-        }
-      });
+        .then(() => {
+          chatSessionEstablishedRef.current = sessionKey;
+          attachListeners();
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            console.warn('Failed to establish private chat session:', err);
+            setMessages([]);
+            setMessageGroups([]);
+          }
+        });
+    }
 
     return () => {
       cancelled = true;
@@ -3603,6 +3672,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         declineRequest,
         exportRegistryJson,
         importRegistryJson,
+        refreshMessagesNow,
       }}
     >
       {children}

@@ -10,7 +10,8 @@ export type PushAlertCategory =
   | 'requests_codes'
   | 'bills_taxes'
   | 'security_account'
-  | 'transit_gov';
+  | 'transit_gov'
+  | 'messages';
 
 export interface PushCategoryMeta {
   id: PushAlertCategory;
@@ -64,6 +65,11 @@ export const PUSH_CATEGORY_META: PushCategoryMeta[] = [
     label: 'Transit, Plots & Civic Records',
     description: 'Passes, approvals, plot claims, bans, clearances & payouts',
   },
+  {
+    id: 'messages',
+    label: 'Direct & Group Messages',
+    description: 'In-app & web alerts for new chats, encrypted messages, and photos',
+  },
 ];
 
 export interface PushNotificationPrefs {
@@ -90,6 +96,7 @@ export function getDefaultPushPrefs(): PushNotificationPrefs {
       bills_taxes: true,
       security_account: true,
       transit_gov: true,
+      messages: true,
     },
   };
 }

@@ -12,6 +12,7 @@ import {
   Crown,
   Download,
   FileText,
+  HardDrive,
   Image as ImageIcon,
   KeyRound,
   Landmark,
@@ -22,6 +23,7 @@ import {
   MessageSquarePlus,
   Radio,
   Receipt,
+  RefreshCw,
   Scale,
   Search,
   Send,
@@ -30,6 +32,7 @@ import {
   Shield,
   ShieldCheck,
   ShieldOff,
+  SmilePlus,
   Store,
   Trash2,
   UserCheck,
@@ -37,8 +40,9 @@ import {
   UserPlus,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
-import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useCivic } from '../context/CivicContext';
 import type {
@@ -86,10 +90,14 @@ import {
 } from '../lib/chatKeyBootstrap';
 import {
   ChatOpenPresence,
+  clearTypingSignal,
   DirectLinkState,
   DirectPhotoSession,
+  LiveChatSignalsSnapshot,
   MAX_P2P_PHOTO_BYTES,
   ReceivedDirectPhoto,
+  subscribeLiveChatSignals,
+  writeTypingSignal,
 } from '../lib/p2pPhoto';
 import {
   containsDisallowedMediaPayload,
@@ -198,6 +206,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     upsertDoc,
     removeDoc,
     notify,
+    refreshMessagesNow,
   } = useCivic();
 
   const myCz = citizen.docId.trim().toUpperCase();
@@ -206,6 +215,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   const [activeSelection, setActiveSelection] = useState<ActiveSelection | null>(null);
   const [draftText, setDraftText] = useState('');
   const [sending, setSending] = useState(false);
+  const [refreshingMessages, setRefreshingMessages] = useState(false);
 
   // Encryption Keys, Multi-Device & Local Archive State
   const myDeviceId = useMemo(() => getOrCreateLocalDeviceId(), []);
@@ -225,9 +235,10 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   const decCacheKeyRef = useRef<Record<string, string>>({});
   const convertingMsgIdsRef = useRef<Set<string>>(new Set());
 
-  // Direct P2P Photo Transfer & Mutual Open Presence State (ZERO server storage — local IndexedDB only)
+  // Direct P2P Transfer & Mutual Open Presence State (ZERO server storage — local IndexedDB only)
   const [peerChatOpen, setPeerChatOpen] = useState(false);
   const [directReady, setDirectReady] = useState(false);
+  const [directMessagesOnly, setDirectMessagesOnly] = useState(false);
   const [peerDirectReady, setPeerDirectReady] = useState(false);
   const [directLinkState, setDirectLinkState] = useState<DirectLinkState>('off');
   const [directLinkDetail, setDirectLinkDetail] = useState('');
@@ -239,6 +250,14 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   const [directPhotosByThread, setDirectPhotosByThread] = useState<
     Record<string, ReceivedDirectPhoto[]>
   >({});
+  const [liveSignals, setLiveSignals] = useState<LiveChatSignalsSnapshot>({
+    waitingP2pByThread: {},
+    typingByThread: {},
+  });
+  const [directTypingByThread, setDirectTypingByThread] = useState<Record<string, boolean>>({});
+  const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
+  const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
+  const [deletingChat, setDeletingChat] = useState(false);
   const presenceRef = useRef<ChatOpenPresence | null>(null);
   const autoUpgradedThreadsRef = useRef<Set<string>>(new Set());
   const manualModeChoiceRef = useRef<ChatEncryptionMode | null>(null);
@@ -246,6 +265,10 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   const p2pSessionRef = useRef<DirectPhotoSession | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const objectUrlsRef = useRef<Set<string>>(new Set());
+  const lastTypingSentAtRef = useRef<number>(0);
+  const typingStopTimerRef = useRef<number | null>(null);
+  const activeTypingThreadRef = useRef<string | null>(null);
+  const archivingPendingIdsRef = useRef<Set<string>>(new Set());
 
   // New DM Modal
   const [showNewChat, setShowNewChat] = useState(false);
@@ -346,10 +369,14 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     void p2pSessionRef.current?.stop();
     p2pSessionRef.current = null;
     setDirectReady(false);
+    setDirectMessagesOnly(false);
     setPeerDirectReady(false);
     setDirectLinkState('off');
     setDirectLinkDetail('');
     setTransferProgress(null);
+    setDirectTypingByThread({});
+    setReactionPickerMsgId(null);
+    setConfirmDeleteChat(false);
     revokeAllObjectUrls();
     setDirectPhotosByThread({});
 
@@ -738,8 +765,35 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   const mergedMyMessages = useMemo(() => {
     const cloudMine = getMessagesForCitizen(messages, citizen.docId);
     const archiveMine = getMessagesForCitizen(archiveMessages, citizen.docId);
-    return mergeMessagesWithArchive(cloudMine, archiveMine);
-  }, [messages, archiveMessages, citizen.docId]);
+    return mergeMessagesWithArchive(cloudMine, archiveMine).filter((m) => {
+      const deletedFor = (m.deletedForCitizenDocIds || []).map((id) =>
+        (id || '').trim().toUpperCase()
+      );
+      return !deletedFor.includes(myCz);
+    });
+  }, [messages, archiveMessages, citizen.docId, myCz]);
+
+  // Subscribe once to ephemeral live signals (typing bubbles + peers waiting for P2P)
+  useEffect(() => {
+    if (!myCz) return;
+    return subscribeLiveChatSignals(myCz, (snap) => {
+      setLiveSignals(snap);
+    });
+  }, [myCz]);
+
+  // Clean up typing stop timer and ephemeral typing doc on unmount
+  useEffect(() => {
+    return () => {
+      if (typingStopTimerRef.current !== null) {
+        window.clearTimeout(typingStopTimerRef.current);
+        typingStopTimerRef.current = null;
+      }
+      if (activeTypingThreadRef.current) {
+        void clearTypingSignal(activeTypingThreadRef.current, myCz);
+        activeTypingThreadRef.current = null;
+      }
+    };
+  }, [myCz]);
 
   // Decrypt all visible encrypted messages in memory whenever messages, keys, or upgraded ciphertexts change
   useEffect(() => {
@@ -1030,13 +1084,88 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   useEffect(() => {
     void p2pSessionRef.current?.stop();
     p2pSessionRef.current = null;
+    if (typingStopTimerRef.current !== null) {
+      window.clearTimeout(typingStopTimerRef.current);
+      typingStopTimerRef.current = null;
+    }
+    if (activeTypingThreadRef.current && activeTypingThreadRef.current !== activeThread?.threadId) {
+      void clearTypingSignal(activeTypingThreadRef.current, myCz);
+      activeTypingThreadRef.current = null;
+    }
     setPeerChatOpen(false);
     setDirectReady(false);
+    setDirectMessagesOnly(false);
     setPeerDirectReady(false);
     setDirectLinkState('off');
     setDirectLinkDetail('');
     setTransferProgress(null);
-  }, [activeThread?.key]);
+    setReactionPickerMsgId(null);
+    setConfirmDeleteMsgId(null);
+    setConfirmDeleteChat(false);
+    if (activeThread?.threadId) {
+      void refreshMessagesNow();
+    }
+  }, [activeThread?.key, activeThread?.threadId, myCz, refreshMessagesNow]);
+
+  // Cooperative "Delete for me": when another participant deletes a message for themselves,
+  // it stays in Firestore until every remaining participant opens the chat, saves it locally
+  // on their device, acknowledges, and then removes it permanently from the database.
+  useEffect(() => {
+    if (!activeThread) return;
+    const myUpper = myCz.trim().toUpperCase();
+    const candidates = messages.filter((m) => {
+      if (m.threadId !== activeThread.threadId) return false;
+      const deletedFor = (m.deletedForCitizenDocIds || []).map((x) => (x || '').trim().toUpperCase());
+      if (deletedFor.length === 0) return false;
+      if (deletedFor.includes(myUpper)) return false;
+      const archivedBy = (m.archivedLocallyByCitizenDocIds || []).map((x) => (x || '').trim().toUpperCase());
+      const participants = (m.participants || []).map((x) => (x || '').trim().toUpperCase());
+      const needsArchiveAck = !archivedBy.includes(myUpper);
+      const allCoveredNow = participants.length > 0 && participants.every((p) => deletedFor.includes(p) || archivedBy.includes(p));
+      return (needsArchiveAck || allCoveredNow) && !archivingPendingIdsRef.current.has(m.id);
+    });
+    if (candidates.length === 0) return;
+
+    for (const msg of candidates) {
+      archivingPendingIdsRef.current.add(msg.id);
+      const localCopy: CivicMessage = {
+        ...msg,
+        savedLocallyAfterPeerDelete: true,
+        createdAt: undefined,
+        updatedAt: undefined,
+      };
+      setArchiveMessages((prev) => {
+        const merged = mergeMessagesWithArchive([localCopy], prev);
+        saveLocalMessageArchive(myUpper, merged);
+        return merged;
+      });
+
+      void (async () => {
+        try {
+          const prevDeleted = normalizeCzList(msg.deletedForCitizenDocIds || [], 30);
+          const prevArchived = normalizeCzList(msg.archivedLocallyByCitizenDocIds || [], 30);
+          const nextArchived = normalizeCzList([...prevArchived, myUpper], 30);
+          const msgRef = doc(db, 'registries', 'main', 'messages', msg.id);
+
+          if (!prevArchived.includes(myUpper)) {
+            await updateDoc(msgRef, {
+              archivedLocallyByCitizenDocIds: nextArchived,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const covered = new Set([...prevDeleted, ...nextArchived]);
+          const allParticipants = normalizeCzList(msg.participants || [], 30);
+          if (allParticipants.length > 0 && allParticipants.every((p) => covered.has(p))) {
+            await deleteDoc(msgRef);
+          }
+        } catch {
+          // Will retry safely on next open if offline or transient error
+          archivingPendingIdsRef.current.delete(msg.id);
+        }
+      })();
+    }
+  }, [activeThread, messages, myCz]);
 
   // Announce open DM presence so both sides automatically detect mutual open and upgrade to Encryption+
   useEffect(() => {
@@ -1222,6 +1351,54 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
             .catch(() => {});
           notify(`Received direct photo "${photo.fileName}" (saved locally on device).`, 'success');
         },
+        onDirectMessageReceived: (incoming) => {
+          const localMsg: CivicMessage = {
+            id: incoming.id,
+            threadId,
+            threadType: 'dm',
+            participants: [myCz, peerCz].sort(),
+            senderCitizenDocId: incoming.senderCitizenDocId,
+            senderUsername: incoming.senderUsername,
+            recipientCitizenDocId: myCz,
+            recipientUsername: citizen.username,
+            kind: incoming.photoInfo ? 'photo' : 'text',
+            text: incoming.text,
+            photoInfo: incoming.photoInfo,
+            encrypted: false,
+            encryptionMode: 'none',
+            encryptionLabel: 'Plain Text',
+            readByRecipient: true,
+            readByCitizenDocIds: [incoming.senderCitizenDocId, myCz],
+            p2pDirect: true,
+            createdAtIso: incoming.createdAtIso,
+          };
+          setArchiveMessages((prev) => {
+            const merged = mergeMessagesWithArchive([localMsg], prev);
+            saveLocalMessageArchive(myCz, merged);
+            return merged;
+          });
+        },
+        onDirectTypingChange: (isTyping) => {
+          setDirectTypingByThread((prev) =>
+            prev[threadId] === isTyping ? prev : { ...prev, [threadId]: isTyping }
+          );
+        },
+        onDirectReactionReceived: ({ msgId, emoji, senderCitizenDocId }) => {
+          const reactor = senderCitizenDocId.trim().toUpperCase();
+          setArchiveMessages((prev) => {
+            let changed = false;
+            const next = prev.map((m) => {
+              if (m.id !== msgId) return m;
+              changed = true;
+              const nextReactions = { ...(m.reactions || {}) };
+              if (emoji) nextReactions[reactor] = emoji;
+              else delete nextReactions[reactor];
+              return { ...m, reactions: nextReactions };
+            });
+            if (changed) saveLocalMessageArchive(myCz, next);
+            return changed ? next : prev;
+          });
+        },
         onError: (msg) => notify(msg, 'error'),
       },
     });
@@ -1270,17 +1447,53 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         isMine: true,
         blob: file,
       });
+      const photoInfo: CivicMessagePhoto = {
+        photoId: sent.id,
+        fileName: sent.fileName.slice(0, 120),
+        mimeType: (file.type || sent.mimeType || 'image/jpeg').slice(0, 80),
+        sizeBytes: file.size,
+        sentAtIso: sent.receivedAtIso,
+      };
+      if (directMessagesOnly && p2pSessionRef.current?.isConnected && activeThread.peerCzDocId) {
+        const peerCz = activeThread.peerCzDocId.trim().toUpperCase();
+        const directId = `p2pmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        p2pSessionRef.current.sendDirectMessage({
+          id: directId,
+          photoInfo,
+          createdAtIso: sent.receivedAtIso,
+        });
+        const localPhotoMsg: CivicMessage = {
+          id: directId,
+          threadId: activeThread.threadId,
+          threadType: 'dm',
+          participants: [myCz, peerCz].sort(),
+          senderCitizenDocId: myCz,
+          senderUsername: citizen.username,
+          recipientCitizenDocId: peerCz,
+          recipientUsername: activeThread.title,
+          kind: 'photo',
+          photoInfo,
+          encrypted: false,
+          encryptionMode: 'none',
+          encryptionLabel: 'Plain Text',
+          readByRecipient: true,
+          readByCitizenDocIds: [myCz, peerCz],
+          p2pDirect: true,
+          createdAtIso: sent.receivedAtIso,
+        };
+        setArchiveMessages((prev) => {
+          const merged = mergeMessagesWithArchive([localPhotoMsg], prev);
+          saveLocalMessageArchive(myCz, merged);
+          return merged;
+        });
+        notify(`Sent photo "${sent.fileName}" directly via P2P (skipped server).`, 'success');
+        return;
+      }
       // Record as a normal message containing ONLY the photo ID & metadata (zero image bytes in DB)
       try {
         await postMessage({
           kind: 'photo',
-          photoInfo: {
-            photoId: sent.id,
-            fileName: sent.fileName.slice(0, 120),
-            mimeType: (file.type || sent.mimeType || 'image/jpeg').slice(0, 80),
-            sizeBytes: file.size,
-            sentAtIso: sent.receivedAtIso,
-          },
+          photoInfo,
           createdAtIsoOverride: sent.receivedAtIso,
         });
       } catch {
@@ -1692,6 +1905,79 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     return true;
   };
 
+  const handleDraftChange = (val: string) => {
+    setDraftText(val);
+    if (!activeThread) return;
+    const threadId = activeThread.threadId;
+    const hasText = val.trim().length > 0;
+
+    if (typingStopTimerRef.current !== null) {
+      window.clearTimeout(typingStopTimerRef.current);
+      typingStopTimerRef.current = null;
+    }
+
+    if (!hasText) {
+      if (p2pSessionRef.current?.isConnected) {
+        p2pSessionRef.current.sendDirectTyping(false);
+      }
+      if (activeTypingThreadRef.current === threadId) {
+        activeTypingThreadRef.current = null;
+        void clearTypingSignal(threadId, myCz);
+      }
+      return;
+    }
+
+    const now = Date.now();
+    if (p2pSessionRef.current?.isConnected) {
+      p2pSessionRef.current.sendDirectTyping(true);
+    } else if (now - lastTypingSentAtRef.current >= 3_500) {
+      lastTypingSentAtRef.current = now;
+      activeTypingThreadRef.current = threadId;
+      const participants =
+        activeThread.kind === 'group' && activeGroup
+          ? normalizeCzList(activeGroup.memberCitizenDocIds, 30)
+          : [myCz, (activeThread.peerCzDocId || '').trim().toUpperCase()].sort();
+      const recipientId =
+        activeThread.kind === 'group' && activeGroup
+          ? activeGroup.groupId
+          : (activeThread.peerCzDocId || '').trim().toUpperCase();
+      void writeTypingSignal({
+        threadId,
+        participants,
+        myCz,
+        myName: citizen.username,
+        recipientId,
+        typing: true,
+      });
+    }
+
+    typingStopTimerRef.current = window.setTimeout(() => {
+      if (p2pSessionRef.current?.isConnected) {
+        p2pSessionRef.current.sendDirectTyping(false);
+      }
+      if (activeTypingThreadRef.current === threadId) {
+        activeTypingThreadRef.current = null;
+        void clearTypingSignal(threadId, myCz);
+      }
+      typingStopTimerRef.current = null;
+    }, 4_500);
+  };
+
+  const stopMyTypingNow = () => {
+    if (typingStopTimerRef.current !== null) {
+      window.clearTimeout(typingStopTimerRef.current);
+      typingStopTimerRef.current = null;
+    }
+    if (p2pSessionRef.current?.isConnected) {
+      p2pSessionRef.current.sendDirectTyping(false);
+    }
+    if (activeTypingThreadRef.current) {
+      const tid = activeTypingThreadRef.current;
+      activeTypingThreadRef.current = null;
+      void clearTypingSignal(tid, myCz);
+    }
+  };
+
   const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeThread || sending) return;
@@ -1705,10 +1991,61 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       notify('Keep message text under 1,500 characters.', 'error');
       return;
     }
+
+    // Direct P2P-only message mode: skip server completely & store locally on both devices
+    if (activeThread.kind === 'dm' && directMessagesOnly) {
+      if (!p2pSessionRef.current?.isConnected || !activeThread.peerCzDocId) {
+        notify(`Waiting for ${activeThread.title} for P2P before sending direct messages.`, 'error');
+        return;
+      }
+      const peerCz = activeThread.peerCzDocId.trim().toUpperCase();
+      const createdAtIso = new Date().toISOString();
+      const directId = `p2pmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const ok = p2pSessionRef.current.sendDirectMessage({
+        id: directId,
+        text: trimmed,
+        createdAtIso,
+      });
+      if (!ok) {
+        notify('Direct P2P link dropped — message not sent.', 'error');
+        return;
+      }
+      const localMsg: CivicMessage = {
+        id: directId,
+        threadId: activeThread.threadId,
+        threadType: 'dm',
+        participants: [myCz, peerCz].sort(),
+        senderCitizenDocId: myCz,
+        senderUsername: citizen.username,
+        recipientCitizenDocId: peerCz,
+        recipientUsername: activeThread.title,
+        kind: 'text',
+        text: trimmed,
+        encrypted: false,
+        encryptionMode: 'none',
+        encryptionLabel: 'Plain Text',
+        readByRecipient: true,
+        readByCitizenDocIds: [myCz, peerCz],
+        p2pDirect: true,
+        createdAtIso,
+      };
+      setArchiveMessages((prev) => {
+        const merged = mergeMessagesWithArchive([localMsg], prev);
+        saveLocalMessageArchive(myCz, merged);
+        return merged;
+      });
+      setDraftText('');
+      stopMyTypingNow();
+      return;
+    }
+
     setSending(true);
     try {
       const ok = await postMessage({ kind: 'text', text: trimmed });
-      if (ok) setDraftText('');
+      if (ok) {
+        setDraftText('');
+        stopMyTypingNow();
+      }
     } catch {
       // notify handled by upsertDoc
     } finally {
@@ -1745,14 +2082,129 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     }
   };
 
-  const handleDeleteMessage = async (msg: CivicMessage) => {
+  const handleToggleReaction = async (msg: CivicMessage, emoji: string) => {
+    setReactionPickerMsgId(null);
+    const current = msg.reactions?.[myCz];
+    const nextEmoji = current === emoji ? null : emoji;
+    const nextReactions: Record<string, string> = { ...(msg.reactions || {}) };
+    if (nextEmoji) nextReactions[myCz] = nextEmoji;
+    else delete nextReactions[myCz];
+
+    // Direct P2P or locally archived message
+    if (msg.p2pDirect || !messages.some((c) => c.id === msg.id)) {
+      setArchiveMessages((prev) => {
+        const next = prev.map((m) => (m.id === msg.id ? { ...m, reactions: nextReactions } : m));
+        saveLocalMessageArchive(myCz, next);
+        return next;
+      });
+      if (msg.p2pDirect && p2pSessionRef.current?.isConnected) {
+        p2pSessionRef.current.sendDirectReaction(msg.id, nextEmoji);
+      }
+      return;
+    }
+
+    try {
+      await updateDoc(doc(db, 'registries', 'main', 'messages', msg.id), {
+        reactions: nextReactions,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      notify('Could not update reaction.', 'error');
+    }
+  };
+
+  const handleDeleteMessageForEveryone = async (msg: CivicMessage) => {
     if (msg.senderCitizenDocId.trim().toUpperCase() !== myCz) return;
     try {
-      await removeDoc('messages', msg.id);
+      if (messages.some((c) => c.id === msg.id)) {
+        await removeDoc('messages', msg.id);
+      }
+      setArchiveMessages((prev) => {
+        const next = prev.filter((m) => m.id !== msg.id);
+        saveLocalMessageArchive(myCz, next);
+        return next;
+      });
       setConfirmDeleteMsgId(null);
-      notify('Message deleted.', 'info');
+      notify('Message deleted for everyone.', 'info');
     } catch {
       // handled by removeDoc
+    }
+  };
+
+  const handleDeleteMessageForMe = async (msg: CivicMessage, silent = false) => {
+    // Always remove from my own local archive immediately
+    setArchiveMessages((prev) => {
+      const next = prev.filter((m) => m.id !== msg.id);
+      saveLocalMessageArchive(myCz, next);
+      return next;
+    });
+
+    const cloudDoc = messages.find((c) => c.id === msg.id);
+    if (!cloudDoc || msg.p2pDirect) {
+      if (!silent) {
+        setConfirmDeleteMsgId(null);
+        notify('Message deleted from this device.', 'info');
+      }
+      return;
+    }
+
+    try {
+      const prevDeleted = normalizeCzList(cloudDoc.deletedForCitizenDocIds || [], 30);
+      const prevArchived = normalizeCzList(cloudDoc.archivedLocallyByCitizenDocIds || [], 30);
+      const nextDeleted = normalizeCzList([...prevDeleted, myCz], 30);
+      const msgRef = doc(db, 'registries', 'main', 'messages', cloudDoc.id);
+
+      if (!prevDeleted.includes(myCz)) {
+        await updateDoc(msgRef, {
+          deletedForCitizenDocIds: nextDeleted,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const covered = new Set([...nextDeleted, ...prevArchived]);
+      const participants = normalizeCzList(cloudDoc.participants || [], 30);
+      if (participants.length > 0 && participants.every((p) => covered.has(p))) {
+        await deleteDoc(msgRef);
+        if (!silent) notify('Message deleted from database.', 'info');
+      } else if (!silent) {
+        notify('Deleted for you. Other person keeps it locally until they open the chat.', 'info');
+      }
+      if (!silent) setConfirmDeleteMsgId(null);
+    } catch {
+      if (!silent) notify('Could not delete message right now.', 'error');
+    }
+  };
+
+  const handleDeleteChat = async () => {
+    if (!activeThread || deletingChat) return;
+    setDeletingChat(true);
+    try {
+      const threadId = activeThread.threadId;
+      const cloudInThread = messages.filter((m) => m.threadId === threadId);
+
+      // Apply delete-for-me lifecycle to every cloud message in this thread
+      for (const msg of cloudInThread) {
+        await handleDeleteMessageForMe(msg, true);
+      }
+
+      // Remove local archive messages & local P2P photos for this thread
+      setArchiveMessages((prev) => {
+        const next = prev.filter((m) => m.threadId !== threadId);
+        saveLocalMessageArchive(myCz, next);
+        return next;
+      });
+      handleClearThreadDirectPhotos(threadId);
+      stopMyTypingNow();
+      setConfirmDeleteChat(false);
+      setActiveSelection(null);
+      notify(
+        activeThread.kind === 'group'
+          ? 'Group chat cleared for you.'
+          : 'Chat deleted for you. The other person keeps messages locally until they open the chat.',
+        'info'
+      );
+    } finally {
+      setDeletingChat(false);
     }
   };
 
@@ -2275,6 +2727,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   };
 
   const renderReadTicks = (m: CivicMessage) => {
+    if (m.p2pDirect) return null;
     if (m.threadType === 'group') {
       const readCount = (m.readByCitizenDocIds || []).length;
       return readCount > 1 ? (
@@ -2289,6 +2742,196 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       <Check className="w-3.5 h-3.5 shrink-0" />
     );
   };
+
+  const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥'];
+
+  const renderReactionControls = (m: CivicMessage, isMine: boolean) => {
+    const reactions = m.reactions || {};
+    const grouped = new Map<string, string[]>();
+    for (const [cz, emoji] of Object.entries(reactions)) {
+      if (!emoji) continue;
+      const list = grouped.get(emoji) || [];
+      list.push(cz.toUpperCase());
+      grouped.set(emoji, list);
+    }
+    const pickerOpen = reactionPickerMsgId === m.id;
+    if (grouped.size === 0 && !pickerOpen) return null;
+
+    return (
+      <div
+        className={`flex flex-wrap items-center gap-1 mt-1 ${
+          isMine ? 'justify-end' : 'justify-start'
+        }`}
+      >
+        {Array.from(grouped.entries()).map(([emoji, users]) => {
+          const reactedByMe = users.includes(myCz);
+          const names = users
+            .map((u) => (u === myCz ? 'You' : citizenLookup.get(u)?.username || u))
+            .join(', ');
+          return (
+            <button
+              key={emoji}
+              type="button"
+              onClick={() => void handleToggleReaction(m, emoji)}
+              title={names}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] rounded-full border cursor-pointer transition-colors ${
+                reactedByMe
+                  ? 'bg-emerald-50 border-emerald-400 text-emerald-900 font-semibold'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <span>{emoji}</span>
+              <span className="font-mono text-[10px]">{users.length}</span>
+            </button>
+          );
+        })}
+        {pickerOpen && (
+          <div className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-full bg-white border border-slate-300 shadow-sm">
+            {QUICK_REACTIONS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                onClick={() => void handleToggleReaction(m, emoji)}
+                className={`w-6 h-6 rounded-full flex items-center justify-center text-sm hover:bg-slate-100 cursor-pointer ${
+                  reactions[myCz] === emoji ? 'bg-emerald-100' : ''
+                }`}
+                aria-label={`React with ${emoji}`}
+              >
+                {emoji}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setReactionPickerMsgId(null)}
+              className="w-5 h-5 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
+              aria-label="Close reactions"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderMessageFooter = (
+    m: CivicMessage,
+    isMine: boolean,
+    encTag: string,
+    timeStr: string,
+    extraClass = ''
+  ) => {
+    const isConfirmingDelete = confirmDeleteMsgId === m.id;
+    const isCloud = !m.p2pDirect && messages.some((c) => c.id === m.id);
+    const canDeleteEveryone = isMine && isCloud;
+
+    return (
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono ${
+          isMine ? 'text-emerald-100' : 'text-slate-400'
+        } ${extraClass}`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          {isConfirmingDelete ? (
+            <span className="inline-flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleDeleteMessageForMe(m)}
+                className={`underline font-bold cursor-pointer ${
+                  isMine ? 'text-white' : 'text-red-700'
+                }`}
+              >
+                For me
+              </button>
+              {canDeleteEveryone && (
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteMessageForEveryone(m)}
+                  className="underline font-bold text-red-200 hover:text-white cursor-pointer"
+                >
+                  Everyone
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteMsgId(null)}
+                className="opacity-80 hover:opacity-100 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </span>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  setReactionPickerMsgId((prev) => (prev === m.id ? null : m.id))
+                }
+                className="opacity-70 hover:opacity-100 cursor-pointer"
+                title="React to message"
+                aria-label="React to message"
+              >
+                <SmilePlus className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteMsgId(m.id)}
+                className="opacity-70 hover:opacity-100 cursor-pointer"
+                title="Delete message"
+                aria-label="Delete message"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+              {m.p2pDirect ? (
+                <span className="inline-flex items-center gap-0.5 truncate">
+                  <Zap className="w-2.5 h-2.5 shrink-0" />
+                  <span>P2P</span>
+                </span>
+              ) : m.savedLocallyAfterPeerDelete ? (
+                <span className="inline-flex items-center gap-0.5 truncate">
+                  <HardDrive className="w-2.5 h-2.5 shrink-0" />
+                  <span>Local</span>
+                </span>
+              ) : (
+                !isMine && <span className="truncate">{encTag}</span>
+              )}
+            </>
+          )}
+        </div>
+        <span className="inline-flex items-center gap-1 shrink-0">
+          {isMine && !m.p2pDirect && encTag && <span className="opacity-80">{encTag}</span>}
+          <span>{timeStr}</span>
+          {isMine && renderReadTicks(m)}
+        </span>
+      </div>
+    );
+  };
+
+  const activeTypingUsers = useMemo(() => {
+    if (!activeThread) return [] as Array<{ czDocId: string; name: string }>;
+    const list: Array<{ czDocId: string; name: string }> = [
+      ...(liveSignals.typingByThread[activeThread.threadId] || []).map((u) => ({
+        czDocId: u.czDocId,
+        name: u.name,
+      })),
+    ];
+    if (
+      activeThread.kind === 'dm' &&
+      activeThread.peerCzDocId &&
+      directTypingByThread[activeThread.threadId]
+    ) {
+      const peerUpper = activeThread.peerCzDocId.trim().toUpperCase();
+      if (!list.some((u) => u.czDocId === peerUpper)) {
+        list.push({ czDocId: peerUpper, name: activeThread.title });
+      }
+    }
+    return list;
+  }, [activeThread, liveSignals.typingByThread, directTypingByThread]);
+
+  const activePeerWaitingP2p = useMemo(() => {
+    if (!activeThread || activeThread.kind !== 'dm') return null;
+    return liveSignals.waitingP2pByThread[activeThread.threadId] || null;
+  }, [activeThread, liveSignals.waitingP2pByThread]);
 
   const resolveMemberLabel = (czId: string): string => {
     const upper = czId.trim().toUpperCase();
@@ -2347,6 +2990,21 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
               </button>
             </div>
             <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={refreshingMessages}
+                onClick={() => {
+                  setRefreshingMessages(true);
+                  void refreshMessagesNow().finally(() => {
+                    window.setTimeout(() => setRefreshingMessages(false), 300);
+                  });
+                }}
+                className="p-1.5 text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer disabled:opacity-60"
+                title="Refresh messages now"
+                aria-label="Refresh messages"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingMessages ? 'animate-spin text-emerald-700' : ''}`} />
+              </button>
               <button
                 type="button"
                 onClick={() => setShowEncryptionModal(true)}
@@ -2459,6 +3117,11 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
               filteredThreads.map((t) => {
                 const selected = activeThread?.key === t.key;
                 const initial = (t.title || '?').slice(0, 1).toUpperCase();
+                const threadTyping =
+                  (liveSignals.typingByThread[t.threadId] || []).length > 0 ||
+                  Boolean(directTypingByThread[t.threadId]);
+                const peerWaiting =
+                  t.kind === 'dm' && Boolean(liveSignals.waitingP2pByThread[t.threadId]);
                 return (
                   <button
                     key={t.key}
@@ -2493,10 +3156,20 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                         {t.lastMessage?.encryptionLabel === 'Using Encryption+' && (
                           <ShieldCheck className="w-2.5 h-2.5 text-indigo-600 shrink-0" />
                         )}
+                        {peerWaiting && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-sans font-semibold rounded bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
+                            <Radio className="w-2.5 h-2.5" />
+                            <span>Waiting for P2P</span>
+                          </span>
+                        )}
                       </p>
                       <div className="flex items-center justify-between gap-2 mt-0.5">
-                        <p className="text-[11px] text-slate-600 truncate">
-                          {renderThreadPreview(t)}
+                        <p
+                          className={`text-[11px] truncate ${
+                            threadTyping ? 'text-emerald-700 font-semibold italic' : 'text-slate-600'
+                          }`}
+                        >
+                          {threadTyping ? 'Typing…' : renderThreadPreview(t)}
                         </p>
                         {t.unreadCount > 0 && (
                           <span className="min-w-4 h-4 px-1 rounded-full bg-emerald-600 text-white text-[10px] font-mono font-bold flex items-center justify-center shrink-0">
@@ -2626,8 +3299,48 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                       <span>Pay</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteChat((v) => !v)}
+                    className={`p-1.5 rounded-lg border cursor-pointer shrink-0 transition-colors ${
+                      confirmDeleteChat
+                        ? 'bg-red-600 text-white border-red-700'
+                        : 'text-slate-500 bg-white border-slate-200 hover:text-red-700 hover:border-red-200 hover:bg-red-50'
+                    }`}
+                    title={activeThread.kind === 'group' ? 'Clear chat' : 'Delete chat'}
+                    aria-label="Delete chat"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
+
+              {confirmDeleteChat && (
+                <div className="px-4 py-2 bg-red-50 border-b border-red-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-red-900">
+                  <p className="min-w-0">
+                    {activeThread.kind === 'group'
+                      ? 'Clear this group chat for you? Other members keep messages locally until they open the chat.'
+                      : 'Delete this chat for you? Messages stay in the database only until the other person opens the chat and saves them locally.'}
+                  </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={deletingChat}
+                      onClick={() => void handleDeleteChat()}
+                      className="px-2.5 py-1 rounded-md bg-red-700 text-white font-semibold hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      {deletingChat ? 'Deleting…' : 'Delete for me'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteChat(false)}
+                      className="px-2 py-1 rounded-md bg-white border border-red-200 text-red-800 font-semibold hover:bg-red-100 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* 3-Way Encryption Mode Toggle Bar (None / Normal / Plus) */}
               <div className="px-3 sm:px-4 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
@@ -2762,15 +3475,16 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                       const isMine = m.senderCitizenDocId.trim().toUpperCase() === myCz;
                       const timeStr = formatMessageTime(m.createdAtIso);
                       const isGroupMsg = activeThread.kind === 'group';
-                      const isConfirmingDelete = confirmDeleteMsgId === m.id;
                       const decoded = getMessageContent(m);
-                      const encTag = !m.encrypted
-                        ? 'Plain Text'
-                        : m.encryptionLabel === 'Using Encryption+'
-                          ? 'Encryption+'
-                          : m.upgradeToPlusPending
-                            ? 'Upgrades to +'
-                            : 'Encrypted';
+                      const encTag = m.p2pDirect
+                        ? 'P2P · Direct'
+                        : !m.encrypted
+                          ? 'Plain Text'
+                          : m.encryptionLabel === 'Using Encryption+'
+                            ? 'Encryption+'
+                            : m.upgradeToPlusPending
+                              ? 'Upgrades to +'
+                              : 'Encrypted';
 
                       // Locked / undecryptable message card (e.g. Device Encryption+ key not yet transferred)
                       if (decoded.locked) {
@@ -2909,51 +3623,8 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                                   </p>
                                 </div>
                               )}
-                              <div
-                                className={`px-1 flex items-center justify-between gap-2 text-[10px] font-mono ${
-                                  isMine ? 'text-emerald-100' : 'text-slate-400'
-                                }`}
-                              >
-                                {isMine ? (
-                                  isConfirmingDelete ? (
-                                    <span className="inline-flex items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() => void handleDeleteMessage(m)}
-                                        className="underline font-bold text-white cursor-pointer"
-                                      >
-                                        Delete
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setConfirmDeleteMsgId(null)}
-                                        className="opacity-80 hover:opacity-100 cursor-pointer"
-                                      >
-                                        Cancel
-                                      </button>
-                                    </span>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteMsgId(m.id)}
-                                      className="opacity-65 hover:opacity-100 cursor-pointer"
-                                      title="Delete message"
-                                      aria-label="Delete message"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                    </button>
-                                  )
-                                ) : (
-                                  <span className="truncate">{encTag}</span>
-                                )}
-                                <span className="inline-flex items-center gap-1 shrink-0">
-                                  {isMine && encTag && (
-                                    <span className="opacity-80">{encTag}</span>
-                                  )}
-                                  <span>{timeStr}</span>
-                                  {isMine && renderReadTicks(m)}
-                                </span>
-                              </div>
+                              {renderMessageFooter(m, isMine, encTag, timeStr, 'px-1')}
+                              {renderReactionControls(m, isMine)}
                             </div>
                           </div>
                         );
@@ -3030,10 +3701,56 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                                       {copiedKey === `${m.id}_tx` ? 'Copied!' : tx.txId}
                                     </span>
                                   </button>
-                                  <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                                    {timeStr}
+                                  <span className="inline-flex items-center gap-1.5 text-[10px] font-mono text-slate-400 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setReactionPickerMsgId((prev) => (prev === m.id ? null : m.id))
+                                      }
+                                      className="hover:text-slate-700 cursor-pointer"
+                                      aria-label="React to message"
+                                    >
+                                      <SmilePlus className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteMsgId(m.id)}
+                                      className="hover:text-red-700 cursor-pointer"
+                                      aria-label="Delete message"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                    <span>{timeStr}</span>
                                   </span>
                                 </div>
+                                {confirmDeleteMsgId === m.id && (
+                                  <div className="pt-1 flex items-center justify-end gap-2 text-[10px] font-mono">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteMessageForMe(m)}
+                                      className="underline font-bold text-red-700 cursor-pointer"
+                                    >
+                                      Delete for me
+                                    </button>
+                                    {isMine && !m.p2pDirect && messages.some((c) => c.id === m.id) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleDeleteMessageForEveryone(m)}
+                                        className="underline font-bold text-red-900 cursor-pointer"
+                                      >
+                                        Everyone
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteMsgId(null)}
+                                      className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                )}
+                                {renderReactionControls(m, false)}
                               </div>
                             </div>
                           </div>
@@ -3105,51 +3822,8 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                                   {decoded.text}
                                 </p>
                               )}
-                              <div
-                                className={`px-1 flex items-center justify-between gap-2 text-[10px] font-mono ${
-                                  isMine ? 'text-emerald-100' : 'text-slate-400'
-                                }`}
-                              >
-                                {isMine ? (
-                                  isConfirmingDelete ? (
-                                    <span className="inline-flex items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() => void handleDeleteMessage(m)}
-                                        className="underline font-bold text-white cursor-pointer"
-                                      >
-                                        Delete
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setConfirmDeleteMsgId(null)}
-                                        className="opacity-80 hover:opacity-100 cursor-pointer"
-                                      >
-                                        Cancel
-                                      </button>
-                                    </span>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteMsgId(m.id)}
-                                      className="opacity-65 hover:opacity-100 cursor-pointer"
-                                      title="Delete message"
-                                      aria-label="Delete message"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                    </button>
-                                  )
-                                ) : (
-                                  <span className="truncate">{encTag}</span>
-                                )}
-                                <span className="inline-flex items-center gap-1 shrink-0">
-                                  {isMine && encTag && (
-                                    <span className="opacity-80">{encTag}</span>
-                                  )}
-                                  <span>{timeStr}</span>
-                                  {isMine && renderReadTicks(m)}
-                                </span>
-                              </div>
+                              {renderMessageFooter(m, isMine, encTag, timeStr, 'px-1')}
+                              {renderReactionControls(m, isMine)}
                             </div>
                           </div>
                         );
@@ -3180,65 +3854,72 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                             <p className="text-xs leading-relaxed whitespace-pre-wrap break-words">
                               {decoded.text}
                             </p>
-                            <div
-                              className={`mt-1 flex items-center justify-between gap-3 text-[10px] font-mono ${
-                                isMine ? 'text-emerald-100' : 'text-slate-400'
-                              }`}
-                            >
-                              {isMine ? (
-                                isConfirmingDelete ? (
-                                  <span className="inline-flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleDeleteMessage(m)}
-                                      className="underline font-bold text-white cursor-pointer"
-                                    >
-                                      Delete
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteMsgId(null)}
-                                      className="opacity-80 hover:opacity-100 cursor-pointer"
-                                    >
-                                      Cancel
-                                    </button>
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteMsgId(m.id)}
-                                    className="opacity-65 hover:opacity-100 cursor-pointer"
-                                    title="Delete message"
-                                    aria-label="Delete message"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                                )
-                              ) : (
-                                <span className="truncate">{encTag}</span>
-                              )}
-                              <span className="inline-flex items-center gap-1 shrink-0">
-                                {isMine && encTag && <span className="opacity-80">{encTag}</span>}
-                                <span>{timeStr}</span>
-                                {isMine && renderReadTicks(m)}
-                              </span>
-                            </div>
+                            {renderMessageFooter(m, isMine, encTag, timeStr, 'mt-1 gap-3')}
+                            {renderReactionControls(m, isMine)}
                           </div>
                         </div>
                       );
                     })}
                   </>
                 )}
+
+                {/* Animated Typing Bubbles */}
+                {activeTypingUsers.length > 0 && (
+                  <div className="flex justify-start">
+                    <div className="inline-flex items-center gap-2 rounded-2xl rounded-bl-sm px-3.5 py-2 bg-white border border-slate-200 shadow-xs text-[11px] text-slate-600">
+                      <span className="inline-flex items-center gap-1" aria-hidden="true">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce [animation-delay:0ms]" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce [animation-delay:150ms]" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce [animation-delay:300ms]" />
+                      </span>
+                      <span className="font-medium truncate max-w-[220px]">
+                        {activeTypingUsers.length === 1
+                          ? `${activeTypingUsers[0].name} is typing…`
+                          : `${activeTypingUsers.map((u) => u.name).slice(0, 2).join(', ')} ${
+                              activeTypingUsers.length > 2
+                                ? `+${activeTypingUsers.length - 2} `
+                                : ''
+                            }typing…`}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 <div ref={endRef} />
               </div>
 
-              {/* Direct P2P Photo Transfer Status Bar (DM chats only — zero server storage) */}
+              {/* Peer Waiting for P2P Banner (shown automatically when peer has P2P open) */}
+              {activeThread.kind === 'dm' && activePeerWaitingP2p && !directReady && (
+                <div className="px-3 py-2 bg-amber-50 border-t border-amber-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[11px] text-amber-900 min-w-0">
+                    <Radio className="w-3.5 h-3.5 text-amber-700 animate-pulse shrink-0" />
+                    <span className="font-semibold truncate">
+                      {activeThread.title} is waiting for P2P connection
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDirectReady(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-amber-700 text-white hover:bg-amber-800 cursor-pointer shrink-0"
+                  >
+                    <Radio className="w-3 h-3" />
+                    <span>Join P2P</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Direct P2P Transfer Status & Direct-Message Toggle Bar (DM chats only — zero server storage) */}
               {activeThread.kind === 'dm' && (
                 <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <button
                       type="button"
-                      onClick={() => setDirectReady((v) => !v)}
+                      onClick={() => {
+                        setDirectReady((v) => {
+                          if (v) setDirectMessagesOnly(false);
+                          return !v;
+                        });
+                      }}
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer shrink-0 transition-colors ${
                         directReady
                           ? directLinkState === 'connected'
@@ -3251,17 +3932,38 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                       <span>
                         {directReady
                           ? directLinkState === 'connected'
-                            ? 'Direct Link Ready'
+                            ? 'P2P Connected'
                             : peerDirectReady
-                              ? 'Connecting...'
-                              : 'Ready (Waiting)'
-                          : 'Ready for Photo'}
+                              ? 'Connecting…'
+                              : `Waiting for ${activeThread.title}`
+                          : 'Start P2P'}
                       </span>
                     </button>
+                    {directReady && (
+                      <button
+                        type="button"
+                        onClick={() => setDirectMessagesOnly((v) => !v)}
+                        className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer shrink-0 transition-colors ${
+                          directMessagesOnly
+                            ? 'bg-indigo-700 text-white border-indigo-800'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                        title="When enabled, messages and photos go directly over P2P and skip the server completely"
+                      >
+                        <Zap className="w-3 h-3 shrink-0" />
+                        <span>Direct messages {directMessagesOnly ? 'ON' : 'OFF'}</span>
+                      </button>
+                    )}
                     <p className="text-[10px] text-slate-600 truncate">
                       {directReady
-                        ? directLinkDetail || 'Waiting for peer...'
-                        : 'Direct P2P photo transfer (off — never stored on server)'}
+                        ? directMessagesOnly
+                          ? directLinkState === 'connected'
+                            ? 'Skipping server · messages & photos go P2P only'
+                            : `Waiting for ${activeThread.title} for P2P…`
+                          : directLinkDetail || 'Waiting for peer…'
+                        : activePeerWaitingP2p
+                          ? `${activeThread.title} is waiting for P2P`
+                          : 'Direct P2P (photos & optional server-free messages)'}
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -3305,7 +4007,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                       title={
                         directLinkState === 'connected'
                           ? 'Send photo directly to peer (max 5 MB, never stored on server)'
-                          : 'Both users must open this chat and turn on Ready for Photo first'
+                          : 'Both users must open this chat and turn on P2P first'
                       }
                       aria-label="Send direct photo"
                       className={`p-2.5 rounded-xl shrink-0 border transition-colors ${
@@ -3331,19 +4033,31 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                   rows={1}
                   maxLength={1500}
                   value={draftText}
-                  onChange={(e) => setDraftText(e.target.value)}
+                  onChange={(e) => handleDraftChange(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
                       void handleSendText(e);
                     }
                   }}
-                  placeholder={`Message ${activeThread.title} (${encryptionPreview.label})...`}
+                  placeholder={
+                    activeThread.kind === 'dm' && directMessagesOnly
+                      ? directLinkState === 'connected'
+                        ? `Direct P2P message to ${activeThread.title} (skips server)…`
+                        : `Waiting for ${activeThread.title} for P2P…`
+                      : `Message ${activeThread.title} (${encryptionPreview.label})...`
+                  }
                   className="flex-1 min-w-0 max-h-28 resize-none px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
                 />
                 <button
                   type="submit"
-                  disabled={sending || !draftText.trim()}
+                  disabled={
+                    sending ||
+                    !draftText.trim() ||
+                    (activeThread.kind === 'dm' &&
+                      directMessagesOnly &&
+                      directLinkState !== 'connected')
+                  }
                   className="p-2.5 text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl disabled:opacity-45 cursor-pointer shrink-0"
                   aria-label="Send message"
                 >

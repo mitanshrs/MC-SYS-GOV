@@ -8,6 +8,7 @@ import {
   CreditCard,
   KeyRound,
   Landmark,
+  MessageSquare,
   Receipt,
   ShieldAlert,
   ShieldCheck,
@@ -38,6 +39,7 @@ const CATEGORY_STYLE: Record<
   bills_taxes: { badge: 'bg-teal-700 text-white', icon: Receipt },
   security_account: { badge: 'bg-slate-800 text-white', icon: ShieldCheck },
   transit_gov: { badge: 'bg-sky-700 text-white', icon: Train },
+  messages: { badge: 'bg-emerald-700 text-white', icon: MessageSquare },
 };
 
 export function PushNotificationManager() {
@@ -51,6 +53,8 @@ export function PushNotificationManager() {
     passes,
     approvals,
     plots,
+    messages,
+    messageGroups,
   } = useCivic();
 
   const [banners, setBanners] = useState<InAppPushBannerItem[]>([]);
@@ -108,6 +112,7 @@ export function PushNotificationManager() {
   const seenApprovalSigRef = useRef<Map<string, string>>(new Map());
   const seenPlotSigRef = useRef<Map<string, string>>(new Map());
   const seenCivicRecordCountRef = useRef<number>(0);
+  const seenMessageIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!myCitizenId || !activeCitizen) {
@@ -151,6 +156,7 @@ export function PushNotificationManager() {
         myPlots.map((p) => [p.id, `${p.approvalStatus || ''}|${p.citizenDocId || ''}`])
       );
       seenCivicRecordCountRef.current = myCivicRecords.length;
+      seenMessageIdsRef.current = new Set(messages.map((m) => m.id));
       return;
     }
 
@@ -350,6 +356,60 @@ export function PushNotificationManager() {
         });
       }
     }
+
+    // 10. Direct & Group Messages (App Message Banner + Web/OS Notification)
+    const myCzUpper = myCitizenId.trim().toUpperCase();
+    for (const m of messages) {
+      if (seenMessageIdsRef.current.has(m.id)) continue;
+      seenMessageIdsRef.current.add(m.id);
+      const senderUpper = (m.senderCitizenDocId || '').trim().toUpperCase();
+      if (!senderUpper || senderUpper === myCzUpper) continue;
+      const deletedFor = (m.deletedForCitizenDocIds || []).map((x) =>
+        (x || '').trim().toUpperCase()
+      );
+      if (deletedFor.includes(myCzUpper)) continue;
+      const readBy = (m.readByCitizenDocIds || []).map((x) =>
+        (x || '').trim().toUpperCase()
+      );
+      if (m.threadType === 'group' ? readBy.includes(myCzUpper) : m.readByRecipient) {
+        continue;
+      }
+      const group =
+        m.threadType === 'group' && m.groupId
+          ? messageGroups.find((g) => g.groupId === m.groupId)
+          : undefined;
+      const senderLabel = m.senderUsername || m.senderCitizenDocId || 'Citizen';
+      const title = group ? `${senderLabel} · ${group.name}` : `Message from ${senderLabel}`;
+      let body = 'New message';
+      if (m.encrypted) {
+        body =
+          m.kind === 'photo'
+            ? m.encryptionLabel === 'Using Encryption+'
+              ? 'Sent an encrypted+ photo'
+              : 'Sent an encrypted photo'
+            : m.encryptionLabel === 'Using Encryption+'
+              ? 'New encrypted+ message'
+              : 'New encrypted message';
+      } else if (m.kind === 'photo') {
+        body = m.photoInfo?.fileName ? `Sent photo: ${m.photoInfo.fileName}` : 'Sent a photo';
+      } else if (m.kind === 'share' && m.sharedItem) {
+        body = `Shared ${m.sharedItem.docId}${m.sharedItem.title ? ` · ${m.sharedItem.title}` : ''}`;
+      } else if (m.kind === 'tx_receipt' && m.txInfo) {
+        body =
+          m.txInfo.currency === 'MAT'
+            ? `Payment receipt: ${(m.txInfo.amountIon ?? 0).toFixed(1)} ION`
+            : `Payment receipt: ${(m.txInfo.amountEmr ?? 0).toLocaleString()} EMR`;
+      } else if (m.text) {
+        body = m.text.slice(0, 140);
+      }
+      dispatchPushAlert({
+        dedupeKey: `msg:${m.id}`,
+        category: 'messages',
+        severity: 'info',
+        title,
+        message: body,
+      });
+    }
   }, [
     myCitizenId,
     activeCitizen,
@@ -361,6 +421,8 @@ export function PushNotificationManager() {
     passes,
     approvals,
     plots,
+    messages,
+    messageGroups,
     myBankIds,
   ]);
 

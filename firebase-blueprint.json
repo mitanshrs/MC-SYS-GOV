@@ -789,10 +789,10 @@
       "type": "object",
       "properties": {
         "threadId": { "type": "string", "minLength": 3, "maxLength": 90 },
-        "participants": { "type": "array", "minItems": 2, "maxItems": 2 },
+        "participants": { "type": "array", "minItems": 2, "maxItems": 30 },
         "senderCitizenDocId": { "type": "string", "minLength": 1, "maxLength": 40 },
         "recipientCitizenDocId": { "type": "string", "minLength": 1, "maxLength": 40 },
-        "kind": { "type": "string", "enum": ["ready", "offer", "answer", "ice", "photo_meta", "bye"] },
+        "kind": { "type": "string", "enum": ["ready", "offer", "answer", "ice", "photo_meta", "bye", "typing"] },
         "payload": { "type": "string", "maxLength": 8000 },
         "updatedAtIso": { "type": "string", "minLength": 1, "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -829,6 +829,9 @@
         "readByRecipient": { "type": "boolean" },
         "readByCitizenDocIds": { "type": "array", "maxItems": 30 },
         "readAt": { "type": "string", "maxLength": 40 },
+        "reactions": { "type": "object" },
+        "deletedForCitizenDocIds": { "type": "array", "maxItems": 30 },
+        "archivedLocallyByCitizenDocIds": { "type": "array", "maxItems": 30 },
         "createdAtIso": { "type": "string", "minLength": 1, "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

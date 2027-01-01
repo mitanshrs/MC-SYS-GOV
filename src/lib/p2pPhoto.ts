@@ -9,7 +9,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from './firebase';
-import type { P2pSignalRecord } from '../types/civic';
+import type { CivicMessagePhoto, P2pSignalRecord } from '../types/civic';
 
 const REGISTRY_ID = 'main';
 const CHUNK_SIZE = 16 * 1024; // 16 KB chunks over WebRTC DataChannel
@@ -64,11 +64,42 @@ function makeSignalId(threadId: string, kind: string, senderCz: string, suffix =
   return base.slice(0, 120);
 }
 
+interface DirectChatMessagePacket {
+  type: 'chat_msg';
+  id: string;
+  text?: string;
+  photoInfo?: CivicMessagePhoto;
+  createdAtIso: string;
+}
+
+interface DirectTypingPacket {
+  type: 'chat_typing';
+  typing: boolean;
+}
+
+interface DirectReactPacket {
+  type: 'chat_react';
+  msgId: string;
+  emoji: string | null;
+}
+
+export interface DirectIncomingMessage {
+  id: string;
+  senderCitizenDocId: string;
+  senderUsername: string;
+  text?: string;
+  photoInfo?: CivicMessagePhoto;
+  createdAtIso: string;
+}
+
 export interface DirectPhotoSessionCallbacks {
   onStateChange: (state: DirectLinkState, detail?: string) => void;
   onPeerReadyChange: (ready: boolean) => void;
   onTransferProgress: (info: { direction: 'send' | 'receive'; fileName: string; pct: number } | null) => void;
   onPhotoReceived: (photo: ReceivedDirectPhoto) => void;
+  onDirectMessageReceived?: (msg: DirectIncomingMessage) => void;
+  onDirectTypingChange?: (typing: boolean) => void;
+  onDirectReactionReceived?: (info: { msgId: string; emoji: string | null; senderCitizenDocId: string }) => void;
   onError: (message: string) => void;
 }
 
@@ -258,7 +289,7 @@ export class DirectPhotoSession {
       if (!this.active) return;
       if (pc.connectionState === 'connected') {
         if (this.dc?.readyState === 'open') {
-          this.callbacks.onStateChange('connected', 'Direct P2P link open · Photos never touch the server');
+          this.callbacks.onStateChange('connected', 'Direct P2P link open · Photos & direct messages skip the server');
         }
       } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
         this.callbacks.onStateChange(
@@ -281,7 +312,7 @@ export class DirectPhotoSession {
 
     channel.onopen = () => {
       if (!this.active) return;
-      this.callbacks.onStateChange('connected', 'Direct P2P link open · Photos never touch the server');
+      this.callbacks.onStateChange('connected', 'Direct P2P link open · Photos & direct messages skip the server');
     };
 
     channel.onclose = () => {
@@ -377,7 +408,12 @@ export class DirectPhotoSession {
   private handleDataMessage(data: unknown) {
     if (typeof data === 'string') {
       try {
-        const packet = JSON.parse(data) as PhotoHeaderPacket | PhotoDonePacket;
+        const packet = JSON.parse(data) as
+          | PhotoHeaderPacket
+          | PhotoDonePacket
+          | DirectChatMessagePacket
+          | DirectTypingPacket
+          | DirectReactPacket;
         if (packet.type === 'photo_start') {
           if (!packet.mimeType.startsWith('image/') || packet.sizeBytes > MAX_P2P_PHOTO_BYTES) {
             this.callbacks.onError('Rejected unsupported or oversized photo transfer.');
@@ -409,6 +445,32 @@ export class DirectPhotoSession {
           this.incomingChunks = [];
           this.incomingBytes = 0;
           this.callbacks.onTransferProgress(null);
+        } else if (packet.type === 'chat_msg') {
+          if (!packet.id || (!packet.text && !packet.photoInfo)) return;
+          if (
+            typeof packet.text === 'string' &&
+            /data:(image|video|audio|application\/octet-stream)\//i.test(packet.text)
+          ) {
+            return;
+          }
+          this.callbacks.onDirectMessageReceived?.({
+            id: String(packet.id).slice(0, 80),
+            senderCitizenDocId: this.peerCz,
+            senderUsername: this.peerName,
+            text: typeof packet.text === 'string' ? packet.text.slice(0, 1500) : undefined,
+            photoInfo: packet.photoInfo,
+            createdAtIso: packet.createdAtIso || new Date().toISOString(),
+          });
+          this.callbacks.onDirectTypingChange?.(false);
+        } else if (packet.type === 'chat_typing') {
+          this.callbacks.onDirectTypingChange?.(Boolean(packet.typing));
+        } else if (packet.type === 'chat_react') {
+          if (!packet.msgId) return;
+          this.callbacks.onDirectReactionReceived?.({
+            msgId: String(packet.msgId).slice(0, 80),
+            emoji: typeof packet.emoji === 'string' ? packet.emoji.slice(0, 16) : null,
+            senderCitizenDocId: this.peerCz,
+          });
         }
       } catch {
         // ignore invalid control packet
@@ -433,6 +495,49 @@ export class DirectPhotoSession {
 
   get isConnected(): boolean {
     return Boolean(this.dc && this.dc.readyState === 'open');
+  }
+
+  sendDirectMessage(opts: {
+    id: string;
+    text?: string;
+    photoInfo?: CivicMessagePhoto;
+    createdAtIso: string;
+  }): boolean {
+    if (!this.dc || this.dc.readyState !== 'open') return false;
+    const packet: DirectChatMessagePacket = {
+      type: 'chat_msg',
+      id: opts.id,
+      text: opts.text,
+      photoInfo: opts.photoInfo,
+      createdAtIso: opts.createdAtIso,
+    };
+    try {
+      this.dc.send(JSON.stringify(packet));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  sendDirectTyping(typing: boolean): void {
+    if (!this.dc || this.dc.readyState !== 'open') return;
+    const packet: DirectTypingPacket = { type: 'chat_typing', typing };
+    try {
+      this.dc.send(JSON.stringify(packet));
+    } catch {
+      // ignore
+    }
+  }
+
+  sendDirectReaction(msgId: string, emoji: string | null): boolean {
+    if (!this.dc || this.dc.readyState !== 'open') return false;
+    const packet: DirectReactPacket = { type: 'chat_react', msgId, emoji };
+    try {
+      this.dc.send(JSON.stringify(packet));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async sendPhoto(file: File): Promise<ReceivedDirectPhoto | null> {
@@ -671,4 +776,183 @@ export class ChatOpenPresence {
     }
   }
 }
+
+export interface LiveTypingUser {
+  czDocId: string;
+  name: string;
+  updatedAtMs: number;
+}
+
+export interface LiveWaitingP2pPeer {
+  peerCz: string;
+  peerName: string;
+  updatedAtMs: number;
+}
+
+export interface LiveChatSignalsSnapshot {
+  waitingP2pByThread: Record<string, LiveWaitingP2pPeer>;
+  typingByThread: Record<string, LiveTypingUser[]>;
+}
+
+const TYPING_STALE_MS = 8_000;
+
+/**
+ * Single shared Firestore listener for ephemeral `p2pSignals` involving `myCz`.
+ * Surfaces:
+ * 1) Which DM peers currently have P2P enabled and are waiting for us (`waitingP2pByThread`).
+ * 2) Who is actively typing in any DM or Group thread (`typingByThread`).
+ */
+export function subscribeLiveChatSignals(
+  myCzRaw: string,
+  onChange: (snap: LiveChatSignalsSnapshot) => void
+): () => void {
+  const myCz = myCzRaw.trim().toUpperCase();
+  if (!myCz) return () => {};
+
+  let lastDocs: P2pSignalRecord[] = [];
+
+  const emit = () => {
+    const now = Date.now();
+    const waitingP2pByThread: Record<string, LiveWaitingP2pPeer> = {};
+    const typingByThread: Record<string, LiveTypingUser[]> = {};
+
+    for (const data of lastDocs) {
+      const sender = (data.senderCitizenDocId || '').trim().toUpperCase();
+      if (!sender || sender === myCz) continue;
+      const ts = Date.parse(data.updatedAtIso || '');
+      if (!Number.isFinite(ts)) continue;
+
+      if (data.kind === 'ready' && now - ts < READY_STALE_MS) {
+        let isPhotoReady = true;
+        let peerName = sender;
+        try {
+          const parsed = JSON.parse(data.payload || '{}') as {
+            photoReady?: boolean;
+            name?: string;
+          };
+          if (parsed.photoReady === false) isPhotoReady = false;
+          if (typeof parsed.name === 'string' && parsed.name.trim()) {
+            peerName = parsed.name.trim();
+          }
+        } catch {
+          // legacy plain ready counts as waiting
+        }
+        if (isPhotoReady) {
+          waitingP2pByThread[data.threadId] = {
+            peerCz: sender,
+            peerName,
+            updatedAtMs: ts,
+          };
+        }
+      } else if (data.kind === 'typing' && now - ts < TYPING_STALE_MS) {
+        let typing = false;
+        let name = sender;
+        try {
+          const parsed = JSON.parse(data.payload || '{}') as {
+            typing?: boolean;
+            name?: string;
+          };
+          typing = Boolean(parsed.typing);
+          if (typeof parsed.name === 'string' && parsed.name.trim()) {
+            name = parsed.name.trim();
+          }
+        } catch {
+          typing = false;
+        }
+        if (typing) {
+          const existing = typingByThread[data.threadId] || [];
+          if (!existing.some((u) => u.czDocId === sender)) {
+            existing.push({ czDocId: sender, name, updatedAtMs: ts });
+          }
+          typingByThread[data.threadId] = existing;
+        }
+      }
+    }
+
+    onChange({ waitingP2pByThread, typingByThread });
+  };
+
+  const q = query(
+    collection(db, 'registries', REGISTRY_ID, 'p2pSignals'),
+    where('participants', 'array-contains', myCz)
+  );
+
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      lastDocs = snap.docs.map((d) => ({
+        ...(d.data() as P2pSignalRecord),
+        id: d.id,
+      }));
+      emit();
+    },
+    () => {
+      // non-fatal
+    }
+  );
+
+  // Periodically expire stale typing/ready indicators without extra Firestore reads
+  const pruneTimer = window.setInterval(emit, 3_500);
+
+  return () => {
+    window.clearInterval(pruneTimer);
+    unsub();
+  };
+}
+
+/**
+ * Writes an ephemeral typing indicator (`kind: 'typing'`) for a DM or Group chat.
+ * Callers throttle calls (>= 3s) so we never write on every keystroke.
+ */
+export async function writeTypingSignal(opts: {
+  threadId: string;
+  participants: string[];
+  myCz: string;
+  myName: string;
+  recipientId: string;
+  typing: boolean;
+}): Promise<void> {
+  const myCz = opts.myCz.trim().toUpperCase();
+  const id = makeSignalId(opts.threadId, 'typing', myCz);
+  const ref = doc(db, 'registries', REGISTRY_ID, 'p2pSignals', id);
+  if (!opts.typing) {
+    try {
+      await deleteDoc(ref);
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  const participants = Array.from(
+    new Set(opts.participants.map((p) => p.trim().toUpperCase()).filter(Boolean))
+  )
+    .sort()
+    .slice(0, 30);
+  if (participants.length < 2) return;
+  try {
+    await setDoc(ref, {
+      threadId: opts.threadId.slice(0, 90),
+      participants,
+      senderCitizenDocId: myCz,
+      recipientCitizenDocId: opts.recipientId.slice(0, 40),
+      kind: 'typing',
+      payload: JSON.stringify({ typing: true, name: opts.myName.slice(0, 60) }),
+      updatedAtIso: new Date().toISOString(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+export async function clearTypingSignal(threadId: string, myCz: string): Promise<void> {
+  const id = makeSignalId(threadId, 'typing', myCz.trim().toUpperCase());
+  try {
+    await deleteDoc(doc(db, 'registries', REGISTRY_ID, 'p2pSignals', id));
+  } catch {
+    // ignore
+  }
+}
+
 

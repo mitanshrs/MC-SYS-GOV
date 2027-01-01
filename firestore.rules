@@ -725,11 +725,12 @@ service cloud.firestore {
           'kind', 'payload', 'updatedAtIso', 'createdAt', 'updatedAt'
         ])
         && data.threadId is string && data.threadId.size() >= 3 && data.threadId.size() <= 90
-        && data.participants is list && data.participants.size() == 2
+        && data.participants is list && data.participants.size() >= 2 && data.participants.size() <= 30
         && data.senderCitizenDocId is string && data.senderCitizenDocId.size() >= 1 && data.senderCitizenDocId.size() <= 40
         && data.recipientCitizenDocId is string && data.recipientCitizenDocId.size() >= 1 && data.recipientCitizenDocId.size() <= 40
         && data.senderCitizenDocId != data.recipientCitizenDocId
-        && data.kind in ['ready', 'offer', 'answer', 'ice', 'photo_meta', 'bye']
+        && data.kind in ['ready', 'offer', 'answer', 'ice', 'photo_meta', 'bye', 'typing']
+        && (data.kind == 'typing' || data.participants.size() == 2)
         && data.payload is string && data.payload.size() <= 8000
         && !data.payload.matches('.*data:(image|video|audio|application/octet-stream)/.*')
         && data.updatedAtIso is string && data.updatedAtIso.size() >= 1 && data.updatedAtIso.size() <= 40
@@ -744,8 +745,9 @@ service cloud.firestore {
           'recipientUsername', 'kind', 'text', 'sharedItem', 'txInfo', 'photoInfo',
           'encrypted', 'encryptionMode', 'encryptionLabel', 'ciphertext', 'iv', 'wrappedKeys',
           'upgradeToPlusPending', 'convertedToPlusAtIso',
-          'readByRecipient', 'readByCitizenDocIds', 'readAt', 'createdAtIso',
-          'createdAt', 'updatedAt'
+          'readByRecipient', 'readByCitizenDocIds', 'readAt',
+          'reactions', 'deletedForCitizenDocIds', 'archivedLocallyByCitizenDocIds',
+          'createdAtIso', 'createdAt', 'updatedAt'
         ])
         && data.threadId is string && data.threadId.size() >= 3 && data.threadId.size() <= 90
         && (!('threadType' in data) || data.threadType in ['dm', 'group'])
@@ -794,6 +796,9 @@ service cloud.firestore {
         && data.readByRecipient is bool
         && (!('readByCitizenDocIds' in data) || (data.readByCitizenDocIds is list && data.readByCitizenDocIds.size() <= 30))
         && isValidOptionalString(data, 'readAt', 40)
+        && (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 30))
+        && (!('deletedForCitizenDocIds' in data) || (data.deletedForCitizenDocIds is list && data.deletedForCitizenDocIds.size() <= 30))
+        && (!('archivedLocallyByCitizenDocIds' in data) || (data.archivedLocallyByCitizenDocIds is list && data.archivedLocallyByCitizenDocIds.size() <= 30))
         && data.createdAtIso is string && data.createdAtIso.size() >= 1 && data.createdAtIso.size() <= 40
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -2020,10 +2025,40 @@ service cloud.firestore {
                 'readByRecipient', 'readAt', 'readByCitizenDocIds', 'updatedAt'
               ])
             )
+            || (
+              // Per-participant emoji reaction (only modify own CZ ID key)
+              incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt'])
+              && incoming().get('reactions', {}).diff(existing().get('reactions', {})).affectedKeys().hasOnly([activeChatCz(registryId)])
+              && (
+                !(activeChatCz(registryId) in incoming().get('reactions', {}))
+                || (
+                  incoming().get('reactions', {})[activeChatCz(registryId)] is string
+                  && incoming().get('reactions', {})[activeChatCz(registryId)].size() >= 1
+                  && incoming().get('reactions', {})[activeChatCz(registryId)].size() <= 16
+                )
+              )
+            )
+            || (
+              // Delete-for-me / local-archive acknowledgement (only add own CZ ID to tracking lists)
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'deletedForCitizenDocIds', 'archivedLocallyByCitizenDocIds', 'updatedAt'
+              ])
+              && incoming().get('deletedForCitizenDocIds', []).hasAll(existing().get('deletedForCitizenDocIds', []))
+              && incoming().get('deletedForCitizenDocIds', []).removeAll(existing().get('deletedForCitizenDocIds', [])).hasOnly([activeChatCz(registryId)])
+              && incoming().get('archivedLocallyByCitizenDocIds', []).hasAll(existing().get('archivedLocallyByCitizenDocIds', []))
+              && incoming().get('archivedLocallyByCitizenDocIds', []).removeAll(existing().get('archivedLocallyByCitizenDocIds', [])).hasOnly([activeChatCz(registryId)])
+            )
           );
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(messageId)
           && activeChatCz(registryId) != ''
-          && existing().senderCitizenDocId == activeChatCz(registryId);
+          && (
+            existing().senderCitizenDocId == activeChatCz(registryId)
+            || (
+              activeChatCz(registryId) in existing().participants
+              && existing().get('deletedForCitizenDocIds', []).size() >= 1
+              && existing().get('deletedForCitizenDocIds', []).concat(existing().get('archivedLocallyByCitizenDocIds', [])).hasAll(existing().participants)
+            )
+          );
       }
     }
 

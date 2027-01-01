@@ -353,7 +353,14 @@ export function mergeMessagesWithArchive(
     if (m && m.id) map.set(m.id, m);
   }
   for (const m of cloudMessages) {
-    if (m && m.id) map.set(m.id, m);
+    if (!m || !m.id) continue;
+    const prev = map.get(m.id);
+    map.set(
+      m.id,
+      prev?.savedLocallyAfterPeerDelete
+        ? { ...m, savedLocallyAfterPeerDelete: true }
+        : m
+    );
   }
   return Array.from(map.values());
 }
