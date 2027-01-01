@@ -35,6 +35,7 @@ import {
   CardTierFixedReward,
   Citizen,
   CivicMessage,
+  CivicMessageGroup,
   CivicRole,
   DiscountConfig,
   FinanceRecord,
@@ -416,6 +417,7 @@ export interface CivicContextValue {
   bills: TransactionBill[];
   legalDocs: LegalDocRecord[];
   messages: CivicMessage[];
+  messageGroups: CivicMessageGroup[];
   galleryTerrain: GalleryTerrainItem[];
 
   // Derived helpers
@@ -489,6 +491,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const [bills, setBills] = useState<TransactionBill[]>([]);
   const [legalDocs, setLegalDocs] = useState<LegalDocRecord[]>([]);
   const [messages, setMessages] = useState<CivicMessage[]>([]);
+  const [messageGroups, setMessageGroups] = useState<CivicMessageGroup[]>([]);
   const [stations, setStations] = useState<Station[]>([]);
   const [railLines, setRailLines] = useState<RailLine[]>([]);
   const [highways, setHighways] = useState<Highway[]>([]);
@@ -946,7 +949,6 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
     bindCol<FinanceRecord>('finance', setRawFinance, 600);
     bindCol<TransactionBill>('bills', setBills, 400);
     bindCol<LegalDocRecord>('legalDocs', setLegalDocs, 300);
-    bindCol<CivicMessage>('messages', setMessages, 250);
 
     // Dedicated bounded listener for deposit_check records so high-volume alerts/scans never clip chest deposits
     const depositChecksPath = `registries/${REGISTRY_ID}/finance`;
@@ -988,6 +990,110 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
       unsubs.forEach((u) => u());
     };
   }, [authReady, user, registryReady]);
+
+  // Active citizen doc ID (uppercase) used strictly for private chat session binding & scoped queries
+  const activeCitizenDocId = useMemo(
+    () =>
+      citizens
+        .find((c) => c.id === activeCitizenId)
+        ?.docId?.trim()
+        .toUpperCase() || '',
+    [citizens, activeCitizenId]
+  );
+
+  // Private messages & group chats: bind ONLY for the currently signed-in citizen (no global fetch)
+  useEffect(() => {
+    if (!authReady || !user || !registryReady || !activeCitizenDocId) {
+      setMessages([]);
+      setMessageGroups([]);
+      if (authReady && user && registryReady && !activeCitizenDocId) {
+        void deleteDoc(
+          doc(db, 'registries', REGISTRY_ID, 'chatSessions', user.uid)
+        ).catch(() => {
+          // ignore if missing or offline
+        });
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const unsubs: (() => void)[] = [];
+    const sessionRef = doc(
+      db,
+      'registries',
+      REGISTRY_ID,
+      'chatSessions',
+      user.uid
+    );
+
+    void setDoc(sessionRef, {
+      citizenDocId: activeCitizenDocId,
+      updatedAt: serverTimestamp(),
+    })
+      .then(() => {
+        if (cancelled) return;
+
+        const messagesPath = `registries/${REGISTRY_ID}/messages`;
+        const messagesQuery = query(
+          collection(db, 'registries', REGISTRY_ID, 'messages'),
+          where('participants', 'array-contains', activeCitizenDocId),
+          limit(250)
+        );
+        unsubs.push(
+          onSnapshot(
+            messagesQuery,
+            (snap) => {
+              const list = snap.docs.map((d) => ({
+                ...(d.data() as Omit<CivicMessage, 'id'>),
+                id: d.id,
+              })) as CivicMessage[];
+              setMessages(list);
+            },
+            (err) => {
+              if (!cancelled) {
+                console.warn('Private messages listener error:', messagesPath, err);
+              }
+            }
+          )
+        );
+
+        const groupsPath = `registries/${REGISTRY_ID}/messageGroups`;
+        const groupsQuery = query(
+          collection(db, 'registries', REGISTRY_ID, 'messageGroups'),
+          where('memberCitizenDocIds', 'array-contains', activeCitizenDocId),
+          limit(100)
+        );
+        unsubs.push(
+          onSnapshot(
+            groupsQuery,
+            (snap) => {
+              const list = snap.docs.map((d) => ({
+                ...(d.data() as Omit<CivicMessageGroup, 'id'>),
+                id: d.id,
+              })) as CivicMessageGroup[];
+              setMessageGroups(list);
+            },
+            (err) => {
+              if (!cancelled) {
+                console.warn('Private messageGroups listener error:', groupsPath, err);
+              }
+            }
+          )
+        );
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.warn('Failed to establish private chat session:', err);
+          setMessages([]);
+          setMessageGroups([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      unsubs.forEach((u) => u());
+    };
+  }, [authReady, user, registryReady, activeCitizenDocId]);
 
   // Keep in-memory ID collision registry synced with all loaded Civic IDs & Transaction IDs
   useEffect(() => {
@@ -1078,6 +1184,16 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const signOutGoogle = useCallback(async () => {
     setManualDisconnect(true);
     setPostSignInPrompt(null);
+    setMessages([]);
+    setMessageGroups([]);
+    const uid = auth.currentUser?.uid;
+    if (uid) {
+      try {
+        await deleteDoc(doc(db, 'registries', REGISTRY_ID, 'chatSessions', uid));
+      } catch {
+        // ignore if missing or offline
+      }
+    }
     await fbSignOut(auth);
     setActiveCitizenId(null);
     setRawOperatorSession(null);
@@ -1701,6 +1817,15 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
   const signOutCitizen = useCallback(() => {
     setActiveCitizenId(null);
     setPostSignInPrompt(null);
+    setMessages([]);
+    setMessageGroups([]);
+    if (user?.uid) {
+      void deleteDoc(
+        doc(db, 'registries', REGISTRY_ID, 'chatSessions', user.uid)
+      ).catch(() => {
+        // ignore if missing or offline
+      });
+    }
     try {
       localStorage.removeItem('civic_active_cz_id');
     } catch {
@@ -1716,7 +1841,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         ? prev
         : 'citizen'
     );
-  }, [rawOperatorSession, lockedAppMode]);
+  }, [rawOperatorSession, lockedAppMode, user]);
 
   const buildWorkerSession = useCallback(
     (worker: StaffRecord): OperatorSession => {
@@ -3429,6 +3554,7 @@ export function CivicProvider({ children }: { children: React.ReactNode }) {
         bills,
         legalDocs,
         messages,
+        messageGroups,
         galleryTerrain,
         buildings,
         workers,

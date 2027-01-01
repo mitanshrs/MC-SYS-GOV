@@ -57,6 +57,12 @@ service cloud.firestore {
       );
     }
 
+    function activeChatCz(registryId) {
+      return isSignedIn() && exists(/databases/$(database)/documents/registries/$(registryId)/chatSessions/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/registries/$(registryId)/chatSessions/$(request.auth.uid)).data.citizenDocId
+        : '';
+    }
+
     function isValidOptionalString(data, field, maxLen) {
       return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
     }
@@ -625,20 +631,53 @@ service cloud.firestore {
         && isValidOptionalString(tx, 'note', 180);
     }
 
+    function isValidChatSession(data) {
+      return data.keys().hasOnly(['citizenDocId', 'updatedAt'])
+        && data.citizenDocId is string && data.citizenDocId.size() >= 1 && data.citizenDocId.size() <= 40
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessageGroup(data) {
+      return data.keys().hasOnly([
+          'groupId', 'name', 'description', 'creatorCitizenDocId',
+          'adminCitizenDocIds', 'memberCitizenDocIds', 'memberNames',
+          'lastMessageAtIso', 'lastMessagePreview', 'createdAtIso',
+          'createdAt', 'updatedAt'
+        ])
+        && data.groupId is string && data.groupId.size() >= 4 && data.groupId.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && isValidOptionalString(data, 'description', 240)
+        && data.creatorCitizenDocId is string && data.creatorCitizenDocId.size() >= 1 && data.creatorCitizenDocId.size() <= 40
+        && data.adminCitizenDocIds is list && data.adminCitizenDocIds.size() >= 1 && data.adminCitizenDocIds.size() <= 30
+        && data.memberCitizenDocIds is list && data.memberCitizenDocIds.size() >= 1 && data.memberCitizenDocIds.size() <= 30
+        && (!('memberNames' in data) || (data.memberNames is map && data.memberNames.size() <= 30))
+        && isValidOptionalString(data, 'lastMessageAtIso', 40)
+        && isValidOptionalString(data, 'lastMessagePreview', 160)
+        && data.createdAtIso is string && data.createdAtIso.size() >= 1 && data.createdAtIso.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidMessage(data) {
       return data.keys().hasOnly([
-          'threadId', 'participants', 'senderCitizenDocId', 'senderUsername',
-          'recipientCitizenDocId', 'recipientUsername', 'kind', 'text',
-          'sharedItem', 'txInfo', 'readByRecipient', 'readAt', 'createdAtIso',
+          'threadId', 'threadType', 'groupId', 'participants',
+          'senderCitizenDocId', 'senderUsername', 'recipientCitizenDocId',
+          'recipientUsername', 'kind', 'text', 'sharedItem', 'txInfo',
+          'readByRecipient', 'readByCitizenDocIds', 'readAt', 'createdAtIso',
           'createdAt', 'updatedAt'
         ])
         && data.threadId is string && data.threadId.size() >= 3 && data.threadId.size() <= 90
-        && data.participants is list && data.participants.size() == 2
+        && (!('threadType' in data) || data.threadType in ['dm', 'group'])
+        && isValidOptionalString(data, 'groupId', 40)
+        && data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 30
         && data.senderCitizenDocId is string && data.senderCitizenDocId.size() >= 1 && data.senderCitizenDocId.size() <= 40
         && data.senderUsername is string && data.senderUsername.size() >= 1 && data.senderUsername.size() <= 80
         && data.recipientCitizenDocId is string && data.recipientCitizenDocId.size() >= 1 && data.recipientCitizenDocId.size() <= 40
         && data.recipientUsername is string && data.recipientUsername.size() >= 1 && data.recipientUsername.size() <= 80
-        && data.senderCitizenDocId != data.recipientCitizenDocId
+        && (
+          (data.get('threadType', 'dm') == 'dm' && data.participants.size() == 2 && data.senderCitizenDocId != data.recipientCitizenDocId)
+          || (data.get('threadType', 'dm') == 'group' && data.participants.size() >= 1 && data.participants.size() <= 30 && 'groupId' in data && data.groupId is string && data.groupId.size() >= 4 && data.groupId.size() <= 40)
+        )
         && data.kind in ['text', 'share', 'tx_receipt']
         && isValidOptionalString(data, 'text', 1500)
         && (!('text' in data) || !data.text.matches('.*data:(image|video|audio|application/octet-stream)/.*'))
@@ -650,6 +689,7 @@ service cloud.firestore {
           || (data.kind == 'tx_receipt' && 'txInfo' in data)
         )
         && data.readByRecipient is bool
+        && (!('readByCitizenDocIds' in data) || (data.readByCitizenDocIds is list && data.readByCitizenDocIds.size() <= 30))
         && isValidOptionalString(data, 'readAt', 40)
         && data.createdAtIso is string && data.createdAtIso.size() >= 1 && data.createdAtIso.size() <= 40
         && data.createdAt is timestamp
@@ -1646,16 +1686,104 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(legalDocId) && (isAdmin() || isRegistryMember(registryId));
       }
 
+      // Private chat session binding (per Auth UID — list disabled; no admin bypass)
+      match /chatSessions/{sessionUid} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(sessionUid) && request.auth.uid == sessionUid;
+        allow list: if false;
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(sessionUid)
+          && request.auth.uid == sessionUid
+          && isValidChatSession(incoming())
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(sessionUid)
+          && request.auth.uid == sessionUid
+          && isValidChatSession(incoming())
+          && incoming().updatedAt == request.time;
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(sessionUid) && request.auth.uid == sessionUid;
+      }
+
+      // Private group chats (strictly members only — no admin or gov bypass)
+      match /messageGroups/{groupId} {
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(groupId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) in resource.data.memberCitizenDocIds;
+        allow list: if isSignedIn() && isValidId(registryId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) in resource.data.memberCitizenDocIds;
+        allow create: if isSignedIn() && isValidId(registryId) && isValidId(groupId)
+          && activeChatCz(registryId) != ''
+          && isValidMessageGroup(incoming())
+          && incoming().groupId == groupId
+          && incoming().creatorCitizenDocId == activeChatCz(registryId)
+          && activeChatCz(registryId) in incoming().adminCitizenDocIds
+          && activeChatCz(registryId) in incoming().memberCitizenDocIds
+          && incoming().memberCitizenDocIds.size() >= 2
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn() && isValidId(registryId) && isValidId(groupId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) in existing().memberCitizenDocIds
+          && isValidMessageGroup(incoming())
+          && incoming().groupId == existing().groupId
+          && incoming().creatorCitizenDocId == existing().creatorCitizenDocId
+          && incoming().createdAtIso == existing().createdAtIso
+          && isValidImmutableCreatedAt()
+          && incoming().updatedAt == request.time
+          && (
+            (
+              activeChatCz(registryId) in existing().adminCitizenDocIds
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'description', 'adminCitizenDocIds', 'memberCitizenDocIds',
+                'memberNames', 'lastMessageAtIso', 'lastMessagePreview',
+                'createdAt', 'updatedAt'
+              ])
+            )
+            || (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'lastMessageAtIso', 'lastMessagePreview', 'updatedAt'
+              ])
+            )
+            || (
+              !(activeChatCz(registryId) in incoming().memberCitizenDocIds)
+              && !(activeChatCz(registryId) in incoming().adminCitizenDocIds)
+              && incoming().memberCitizenDocIds.size() == existing().memberCitizenDocIds.size() - 1
+              && existing().memberCitizenDocIds.hasAll(incoming().memberCitizenDocIds)
+              && existing().adminCitizenDocIds.hasAll(incoming().adminCitizenDocIds)
+              && incoming().adminCitizenDocIds.size() >= 1
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'memberCitizenDocIds', 'adminCitizenDocIds', 'memberNames', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(groupId)
+          && activeChatCz(registryId) != ''
+          && existing().creatorCitizenDocId == activeChatCz(registryId);
+      }
+
+      // Private messages (strictly chat participants only — no admin or gov bypass)
       match /messages/{messageId} {
-        allow get: if isSignedIn() && isValidId(registryId) && isValidId(messageId) && (isAdmin() || isRegistryMember(registryId));
-        allow list: if isSignedIn() && (isAdmin() || isRegistryMember(registryId));
+        allow get: if isSignedIn() && isValidId(registryId) && isValidId(messageId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) in resource.data.participants;
+        allow list: if isSignedIn() && isValidId(registryId)
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) in resource.data.participants;
         allow create: if isSignedIn() && isValidId(registryId) && isValidId(messageId)
-          && (isAdmin() || isRegistryMember(registryId))
+          && activeChatCz(registryId) != ''
           && isValidMessage(incoming())
+          && incoming().senderCitizenDocId == activeChatCz(registryId)
+          && activeChatCz(registryId) in incoming().participants
+          && (
+            incoming().get('threadType', 'dm') == 'dm'
+            || (
+              exists(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(incoming().groupId))
+              && activeChatCz(registryId) in get(/databases/$(database)/documents/registries/$(registryId)/messageGroups/$(incoming().groupId)).data.memberCitizenDocIds
+            )
+          )
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isSignedIn() && isValidId(registryId) && isValidId(messageId)
-          && (isAdmin() || isRegistryMember(registryId))
+          && activeChatCz(registryId) != ''
+          && activeChatCz(registryId) in existing().participants
           && isValidMessage(incoming())
           && incoming().threadId == existing().threadId
           && incoming().participants == existing().participants
@@ -1666,9 +1794,11 @@ service cloud.firestore {
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'readByRecipient', 'readAt', 'createdAt', 'updatedAt'
+            'readByRecipient', 'readAt', 'readByCitizenDocIds', 'createdAt', 'updatedAt'
           ]);
-        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(messageId) && (isAdmin() || isRegistryMember(registryId));
+        allow delete: if isSignedIn() && isValidId(registryId) && isValidId(messageId)
+          && activeChatCz(registryId) != ''
+          && existing().senderCitizenDocId == activeChatCz(registryId);
       }
     }
 

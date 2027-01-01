@@ -9,8 +9,11 @@ import {
   Compass,
   Copy,
   CreditCard,
+  Crown,
   FileText,
   Landmark,
+  Lock,
+  LogOut,
   MapPin,
   MessageSquare,
   MessageSquarePlus,
@@ -18,15 +21,22 @@ import {
   Scale,
   Search,
   Send,
+  Settings2,
   Share2,
+  Shield,
   Store,
+  Trash2,
   UserCheck,
+  UserMinus,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import type {
   Citizen,
   CivicMessage,
+  CivicMessageGroup,
   CivicMessageShare,
   CivicMessageShareType,
 } from '../types/civic';
@@ -35,9 +45,13 @@ import {
   formatMessageDayOrTime,
   formatMessageTime,
   getMessagesForCitizen,
+  isMessageUnreadForCitizen,
+  makeGroupDocId,
   makeMessageDocId,
   makeMessageThreadId,
+  normalizeCzList,
   sanitizeMessageForFirestore,
+  sanitizeMessageGroupForFirestore,
   SHARE_TYPE_META,
   sortMessagesAsc,
 } from '../lib/messages';
@@ -47,11 +61,22 @@ interface MessagesViewProps {
   onOpenPay?: () => void;
 }
 
+type ActiveSelection =
+  | { kind: 'dm'; peerCzDocId: string }
+  | { kind: 'group'; groupId: string };
+
+type ThreadFilter = 'all' | 'dm' | 'group';
+
 interface ThreadSummary {
+  key: string;
+  kind: 'dm' | 'group';
   threadId: string;
-  peerCzDocId: string;
-  peerUsername: string;
+  title: string;
+  subtitle: string;
+  peerCzDocId?: string;
+  group?: CivicMessageGroup;
   lastMessage: CivicMessage | null;
+  lastTimestampIso: string;
   unreadCount: number;
   messages: CivicMessage[];
 }
@@ -83,9 +108,27 @@ function getShareIcon(type: CivicMessageShareType) {
   return found ? found.icon : FileText;
 }
 
+const SENDER_NAME_COLORS = [
+  'text-emerald-700',
+  'text-blue-700',
+  'text-indigo-700',
+  'text-amber-700',
+  'text-teal-700',
+  'text-rose-700',
+];
+
+function getSenderColorClass(czDocId: string): string {
+  let hash = 0;
+  for (let i = 0; i < czDocId.length; i += 1) {
+    hash = (hash * 31 + czDocId.charCodeAt(i)) % 997;
+  }
+  return SENDER_NAME_COLORS[Math.abs(hash) % SENDER_NAME_COLORS.length];
+}
+
 export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   const {
     messages,
+    messageGroups,
     citizens,
     legalDocs,
     bills,
@@ -95,18 +138,40 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     bankAccounts,
     mapFeatures,
     upsertDoc,
+    removeDoc,
     notify,
   } = useCivic();
 
   const myCz = citizen.docId.trim().toUpperCase();
   const [threadSearch, setThreadSearch] = useState('');
-  const [activePeerCz, setActivePeerCz] = useState<string | null>(null);
+  const [threadFilter, setThreadFilter] = useState<ThreadFilter>('all');
+  const [activeSelection, setActiveSelection] = useState<ActiveSelection | null>(null);
   const [draftText, setDraftText] = useState('');
   const [sending, setSending] = useState(false);
 
+  // New DM Modal
   const [showNewChat, setShowNewChat] = useState(false);
   const [newChatSearch, setNewChatSearch] = useState('');
 
+  // Create Group Modal
+  const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupDesc, setNewGroupDesc] = useState('');
+  const [newGroupSearch, setNewGroupSearch] = useState('');
+  const [newGroupSelectedCz, setNewGroupSelectedCz] = useState<string[]>([]);
+  const [creatingGroup, setCreatingGroup] = useState(false);
+
+  // Group Info / Manage Modal
+  const [showGroupInfo, setShowGroupInfo] = useState(false);
+  const [editGroupName, setEditGroupName] = useState('');
+  const [editGroupDesc, setEditGroupDesc] = useState('');
+  const [addMemberSearch, setAddMemberSearch] = useState('');
+  const [savingGroup, setSavingGroup] = useState(false);
+  const [confirmLeaveGroup, setConfirmLeaveGroup] = useState(false);
+  const [confirmDeleteGroup, setConfirmDeleteGroup] = useState(false);
+  const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
+
+  // Share Item Modal
   const [showShareModal, setShowShareModal] = useState(false);
   const [shareTab, setShareTab] = useState<CivicMessageShareType>('legal_doc');
   const [shareSearch, setShareSearch] = useState('');
@@ -119,6 +184,20 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   const endRef = useRef<HTMLDivElement | null>(null);
   const markedReadIdsRef = useRef<Set<string>>(new Set());
 
+  // Reset open thread and local UI state whenever the active citizen changes
+  useEffect(() => {
+    setActiveSelection(null);
+    setShowNewChat(false);
+    setShowCreateGroup(false);
+    setShowGroupInfo(false);
+    setShowShareModal(false);
+    setConfirmLeaveGroup(false);
+    setConfirmDeleteGroup(false);
+    setConfirmDeleteMsgId(null);
+    setDraftText('');
+    markedReadIdsRef.current.clear();
+  }, [myCz]);
+
   const citizenLookup = useMemo(() => {
     const map = new Map<string, Citizen>();
     for (const c of citizens) {
@@ -127,102 +206,201 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     return map;
   }, [citizens]);
 
+  const myGroups = useMemo(
+    () =>
+      messageGroups.filter((g) =>
+        (g.memberCitizenDocIds || [])
+          .map((id) => (id || '').trim().toUpperCase())
+          .includes(myCz)
+      ),
+    [messageGroups, myCz]
+  );
+
+  const myGroupMap = useMemo(() => {
+    const map = new Map<string, CivicMessageGroup>();
+    for (const g of myGroups) {
+      map.set(g.groupId, g);
+    }
+    return map;
+  }, [myGroups]);
+
   const myMessages = useMemo(
     () => getMessagesForCitizen(messages, citizen.docId),
     [messages, citizen.docId]
   );
 
   const threads = useMemo<ThreadSummary[]>(() => {
-    const grouped = new Map<string, CivicMessage[]>();
+    const dmBuckets = new Map<string, CivicMessage[]>();
+    const groupBuckets = new Map<string, CivicMessage[]>();
+
     for (const m of myMessages) {
-      const list = grouped.get(m.threadId) || [];
-      list.push(m);
-      grouped.set(m.threadId, list);
+      if (m.threadType === 'group' && m.groupId) {
+        const list = groupBuckets.get(m.groupId) || [];
+        list.push(m);
+        groupBuckets.set(m.groupId, list);
+      } else {
+        const list = dmBuckets.get(m.threadId) || [];
+        list.push(m);
+        dmBuckets.set(m.threadId, list);
+      }
     }
+
     const summaries: ThreadSummary[] = [];
-    grouped.forEach((list, threadId) => {
+
+    // Direct Message threads
+    dmBuckets.forEach((list, threadId) => {
       const sorted = sortMessagesAsc(list);
       const last = sorted[sorted.length - 1] || null;
       const isMeSender = (last?.senderCitizenDocId || '').trim().toUpperCase() === myCz;
       const peerCzRaw = isMeSender ? last?.recipientCitizenDocId : last?.senderCitizenDocId;
-      const peerCzDocId = (peerCzRaw || '').trim();
-      const peerCzObj = citizenLookup.get(peerCzDocId.toUpperCase());
+      const peerCzDocId = (peerCzRaw || '').trim().toUpperCase();
+      const peerCzObj = citizenLookup.get(peerCzDocId);
       const peerUsername =
         peerCzObj?.username ||
         (isMeSender ? last?.recipientUsername : last?.senderUsername) ||
         peerCzDocId;
-      const unreadCount = sorted.reduce((sum, m) => {
-        if (!m.readByRecipient && (m.recipientCitizenDocId || '').trim().toUpperCase() === myCz) {
-          return sum + 1;
-        }
-        return sum;
-      }, 0);
+      const unreadCount = sorted.reduce(
+        (sum, m) => (isMessageUnreadForCitizen(m, myCz) ? sum + 1 : sum),
+        0
+      );
       summaries.push({
+        key: `dm:${peerCzDocId}`,
+        kind: 'dm',
         threadId,
+        title: peerUsername,
+        subtitle: peerCzDocId,
         peerCzDocId,
-        peerUsername,
         lastMessage: last,
+        lastTimestampIso: last?.createdAtIso || '',
         unreadCount,
         messages: sorted,
       });
     });
 
-    summaries.sort((a, b) => {
-      const ta = a.lastMessage?.createdAtIso || '';
-      const tb = b.lastMessage?.createdAtIso || '';
-      return tb.localeCompare(ta);
-    });
+    // Group Chat threads (only groups the active citizen is a member of)
+    for (const g of myGroups) {
+      const sorted = sortMessagesAsc(groupBuckets.get(g.groupId) || []);
+      const last = sorted[sorted.length - 1] || null;
+      const unreadCount = sorted.reduce(
+        (sum, m) => (isMessageUnreadForCitizen(m, myCz) ? sum + 1 : sum),
+        0
+      );
+      const memberCount = g.memberCitizenDocIds.length;
+      summaries.push({
+        key: `group:${g.groupId}`,
+        kind: 'group',
+        threadId: g.groupId,
+        title: g.name,
+        subtitle: `${memberCount} member${memberCount === 1 ? '' : 's'} · Group`,
+        group: g,
+        lastMessage: last,
+        lastTimestampIso: last?.createdAtIso || g.lastMessageAtIso || g.createdAtIso || '',
+        unreadCount,
+        messages: sorted,
+      });
+    }
+
+    summaries.sort((a, b) => b.lastTimestampIso.localeCompare(a.lastTimestampIso));
     return summaries;
-  }, [myMessages, myCz, citizenLookup]);
+  }, [myMessages, myGroups, myCz, citizenLookup]);
 
   const filteredThreads = useMemo(() => {
     const q = threadSearch.trim().toLowerCase();
-    if (!q) return threads;
-    return threads.filter(
-      (t) =>
-        t.peerUsername.toLowerCase().includes(q) ||
-        t.peerCzDocId.toLowerCase().includes(q) ||
+    return threads.filter((t) => {
+      if (threadFilter === 'dm' && t.kind !== 'dm') return false;
+      if (threadFilter === 'group' && t.kind !== 'group') return false;
+      if (!q) return true;
+      return (
+        t.title.toLowerCase().includes(q) ||
+        t.subtitle.toLowerCase().includes(q) ||
+        (t.peerCzDocId || '').toLowerCase().includes(q) ||
+        (t.group?.groupId || '').toLowerCase().includes(q) ||
+        (t.group?.description || '').toLowerCase().includes(q) ||
         (t.lastMessage?.text || '').toLowerCase().includes(q) ||
         (t.lastMessage?.sharedItem?.docId || '').toLowerCase().includes(q) ||
         (t.lastMessage?.txInfo?.txId || '').toLowerCase().includes(q)
-    );
-  }, [threads, threadSearch]);
+      );
+    });
+  }, [threads, threadSearch, threadFilter]);
 
   const activeThread = useMemo<ThreadSummary | null>(() => {
-    if (!activePeerCz) return null;
-    const tid = makeMessageThreadId(citizen.docId, activePeerCz);
-    const existing = threads.find((t) => t.threadId === tid);
+    if (!activeSelection) return null;
+    if (activeSelection.kind === 'group') {
+      const found = threads.find(
+        (t) => t.kind === 'group' && t.group?.groupId === activeSelection.groupId
+      );
+      return found || null;
+    }
+    const peerUpper = activeSelection.peerCzDocId.trim().toUpperCase();
+    const tid = makeMessageThreadId(citizen.docId, peerUpper);
+    const existing = threads.find((t) => t.kind === 'dm' && t.threadId === tid);
     if (existing) return existing;
-    const peerObj = citizenLookup.get(activePeerCz.trim().toUpperCase());
+    const peerObj = citizenLookup.get(peerUpper);
     return {
+      key: `dm:${peerUpper}`,
+      kind: 'dm',
       threadId: tid,
-      peerCzDocId: peerObj?.docId || activePeerCz,
-      peerUsername: peerObj?.username || activePeerCz,
+      title: peerObj?.username || peerUpper,
+      subtitle: peerObj?.docId || peerUpper,
+      peerCzDocId: peerObj?.docId?.trim().toUpperCase() || peerUpper,
       lastMessage: null,
+      lastTimestampIso: '',
       unreadCount: 0,
       messages: [],
     };
-  }, [activePeerCz, citizen.docId, threads, citizenLookup]);
+  }, [activeSelection, citizen.docId, threads, citizenLookup]);
 
-  // Mark unread incoming messages in active thread as read
+  const activeGroup =
+    activeThread?.kind === 'group' && activeThread.group
+      ? myGroupMap.get(activeThread.group.groupId) || activeThread.group
+      : null;
+
+  const isActiveGroupAdmin = useMemo(() => {
+    if (!activeGroup) return false;
+    return (activeGroup.adminCitizenDocIds || [])
+      .map((id) => id.trim().toUpperCase())
+      .includes(myCz);
+  }, [activeGroup, myCz]);
+
+  const isActiveGroupCreator = Boolean(
+    activeGroup && activeGroup.creatorCitizenDocId.trim().toUpperCase() === myCz
+  );
+
+  // Sync Group Info edit inputs when opening modal
+  useEffect(() => {
+    if (showGroupInfo && activeGroup) {
+      setEditGroupName(activeGroup.name);
+      setEditGroupDesc(activeGroup.description || '');
+      setAddMemberSearch('');
+      setConfirmLeaveGroup(false);
+      setConfirmDeleteGroup(false);
+    }
+  }, [showGroupInfo, activeGroup?.groupId]);
+
+  // If user gets removed from currently open group, close it cleanly
+  useEffect(() => {
+    if (activeSelection?.kind === 'group' && !myGroupMap.has(activeSelection.groupId)) {
+      setActiveSelection(null);
+      setShowGroupInfo(false);
+    }
+  }, [activeSelection, myGroupMap]);
+
+  // Mark unread incoming messages in active thread (DM or Group) as read
   useEffect(() => {
     if (!activeThread || activeThread.messages.length === 0) return;
     const unreadIncoming = activeThread.messages.filter(
-      (m) =>
-        !m.readByRecipient &&
-        (m.recipientCitizenDocId || '').trim().toUpperCase() === myCz &&
-        !markedReadIdsRef.current.has(m.id)
+      (m) => isMessageUnreadForCitizen(m, myCz) && !markedReadIdsRef.current.has(m.id)
     );
     if (unreadIncoming.length === 0) return;
     const readAt = new Date().toISOString();
     unreadIncoming.forEach((m) => {
       markedReadIdsRef.current.add(m.id);
-      void upsertDoc(
-        'messages',
-        m.id,
-        { readByRecipient: true, readAt },
-        false
-      ).catch(() => {
+      const nextReadBy = normalizeCzList([...(m.readByCitizenDocIds || []), myCz], 30);
+      const patch =
+        m.threadType === 'group'
+          ? { readByCitizenDocIds: nextReadBy, readAt }
+          : { readByRecipient: true, readByCitizenDocIds: nextReadBy, readAt };
+      void upsertDoc('messages', m.id, patch, false).catch(() => {
         markedReadIdsRef.current.delete(m.id);
       });
     });
@@ -245,6 +423,81 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     }
   };
 
+  const buildPreviewText = (kind: 'text' | 'share', text?: string, item?: CivicMessageShare) => {
+    if (kind === 'share' && item) {
+      return `Shared ${SHARE_TYPE_META[item.itemType]?.label || 'item'}: ${item.docId}`.slice(0, 160);
+    }
+    return (text || 'Message').slice(0, 160);
+  };
+
+  const postMessage = async (opts: {
+    kind: 'text' | 'share';
+    text?: string;
+    sharedItem?: CivicMessageShare;
+  }) => {
+    if (!activeThread) return false;
+    const nowIso = new Date().toISOString();
+
+    if (activeThread.kind === 'group' && activeGroup) {
+      const members = normalizeCzList(activeGroup.memberCitizenDocIds, 30);
+      if (!members.includes(myCz)) {
+        notify('You are no longer a member of this group.', 'error');
+        return false;
+      }
+      const payload = sanitizeMessageForFirestore({
+        threadId: activeGroup.groupId,
+        threadType: 'group',
+        groupId: activeGroup.groupId,
+        participants: members,
+        senderCitizenDocId: myCz,
+        senderUsername: citizen.username,
+        recipientCitizenDocId: activeGroup.groupId,
+        recipientUsername: activeGroup.name,
+        kind: opts.kind,
+        text: opts.text,
+        sharedItem: opts.sharedItem,
+        readByRecipient: false,
+        readByCitizenDocIds: [myCz],
+        createdAtIso: nowIso,
+      });
+      await upsertDoc('messages', makeMessageDocId(), payload, true);
+      // Best-effort update group preview metadata
+      const preview = `${citizen.username}: ${buildPreviewText(
+        opts.kind,
+        opts.text,
+        opts.sharedItem
+      )}`.slice(0, 160);
+      void upsertDoc(
+        'messageGroups',
+        activeGroup.groupId,
+        { lastMessageAtIso: nowIso, lastMessagePreview: preview },
+        false
+      ).catch(() => {
+        // non-fatal
+      });
+      return true;
+    }
+
+    const peerCz = (activeThread.peerCzDocId || '').trim().toUpperCase();
+    const payload = sanitizeMessageForFirestore({
+      threadId: activeThread.threadId,
+      threadType: 'dm',
+      participants: [myCz, peerCz].sort(),
+      senderCitizenDocId: myCz,
+      senderUsername: citizen.username,
+      recipientCitizenDocId: peerCz,
+      recipientUsername: activeThread.title,
+      kind: opts.kind,
+      text: opts.text,
+      sharedItem: opts.sharedItem,
+      readByRecipient: false,
+      readByCitizenDocIds: [myCz],
+      createdAtIso: nowIso,
+    });
+    await upsertDoc('messages', makeMessageDocId(), payload, true);
+    return true;
+  };
+
   const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeThread || sending) return;
@@ -260,20 +513,8 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     }
     setSending(true);
     try {
-      const payload = sanitizeMessageForFirestore({
-        threadId: activeThread.threadId,
-        participants: [citizen.docId, activeThread.peerCzDocId].sort(),
-        senderCitizenDocId: citizen.docId,
-        senderUsername: citizen.username,
-        recipientCitizenDocId: activeThread.peerCzDocId,
-        recipientUsername: activeThread.peerUsername,
-        kind: 'text',
-        text: trimmed,
-        readByRecipient: false,
-        createdAtIso: new Date().toISOString(),
-      });
-      await upsertDoc('messages', makeMessageDocId(), payload, true);
-      setDraftText('');
+      const ok = await postMessage({ kind: 'text', text: trimmed });
+      if (ok) setDraftText('');
     } catch {
       // notify already called by upsertDoc
     } finally {
@@ -290,30 +531,275 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     }
     setSending(true);
     try {
-      const payload = sanitizeMessageForFirestore({
-        threadId: activeThread.threadId,
-        participants: [citizen.docId, activeThread.peerCzDocId].sort(),
-        senderCitizenDocId: citizen.docId,
-        senderUsername: citizen.username,
-        recipientCitizenDocId: activeThread.peerCzDocId,
-        recipientUsername: activeThread.peerUsername,
+      const ok = await postMessage({
         kind: 'share',
         text: caption || undefined,
         sharedItem: item,
-        readByRecipient: false,
-        createdAtIso: new Date().toISOString(),
       });
-      await upsertDoc('messages', makeMessageDocId(), payload, true);
-      setShareCaption('');
-      setCustomShareDocId('');
-      setCustomShareTitle('');
-      setCustomShareSubtitle('');
-      setShowShareModal(false);
-      notify(`Shared ${SHARE_TYPE_META[item.itemType].label} ${item.docId}`, 'success');
+      if (ok) {
+        setShareCaption('');
+        setCustomShareDocId('');
+        setCustomShareTitle('');
+        setCustomShareSubtitle('');
+        setShowShareModal(false);
+        notify(`Shared ${SHARE_TYPE_META[item.itemType].label} ${item.docId}`, 'success');
+      }
     } catch {
       // notify handled by upsertDoc
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleDeleteMessage = async (msg: CivicMessage) => {
+    if (msg.senderCitizenDocId.trim().toUpperCase() !== myCz) return;
+    try {
+      await removeDoc('messages', msg.id);
+      setConfirmDeleteMsgId(null);
+      notify('Message deleted.', 'info');
+    } catch {
+      // notify handled by removeDoc
+    }
+  };
+
+  const handleCreateGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newGroupName.trim();
+    if (!name) {
+      notify('Enter a group name.', 'error');
+      return;
+    }
+    const members = normalizeCzList([myCz, ...newGroupSelectedCz], 30);
+    if (members.length < 2) {
+      notify('Select at least 1 other citizen to create a group chat.', 'error');
+      return;
+    }
+    setCreatingGroup(true);
+    try {
+      const groupId = makeGroupDocId();
+      const memberNames: Record<string, string> = {};
+      for (const cz of members) {
+        const found = citizenLookup.get(cz);
+        memberNames[cz] = (cz === myCz ? citizen.username : found?.username || cz).slice(0, 80);
+      }
+      const nowIso = new Date().toISOString();
+      const payload = sanitizeMessageGroupForFirestore({
+        groupId,
+        name,
+        description: newGroupDesc.trim() || undefined,
+        creatorCitizenDocId: myCz,
+        adminCitizenDocIds: [myCz],
+        memberCitizenDocIds: members,
+        memberNames,
+        lastMessageAtIso: nowIso,
+        lastMessagePreview: `Group created by ${citizen.username}`,
+        createdAtIso: nowIso,
+      });
+      await upsertDoc('messageGroups', groupId, payload, true);
+      setShowCreateGroup(false);
+      setNewGroupName('');
+      setNewGroupDesc('');
+      setNewGroupSearch('');
+      setNewGroupSelectedCz([]);
+      setThreadFilter('all');
+      setActiveSelection({ kind: 'group', groupId });
+      notify(`Created group "${name}"`, 'success');
+    } catch {
+      // notify handled by upsertDoc
+    } finally {
+      setCreatingGroup(false);
+    }
+  };
+
+  const handleSaveGroupDetails = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeGroup || !isActiveGroupAdmin || savingGroup) return;
+    const name = editGroupName.trim();
+    if (!name) {
+      notify('Group name cannot be empty.', 'error');
+      return;
+    }
+    setSavingGroup(true);
+    try {
+      const patch: Record<string, unknown> = {
+        name: name.slice(0, 80),
+        description: editGroupDesc.trim().slice(0, 240),
+      };
+      await upsertDoc('messageGroups', activeGroup.groupId, patch, false);
+      notify('Group details updated.', 'success');
+    } catch {
+      // handled by upsertDoc
+    } finally {
+      setSavingGroup(false);
+    }
+  };
+
+  const handleAddGroupMember = async (targetCz: Citizen) => {
+    if (!activeGroup || !isActiveGroupAdmin || savingGroup) return;
+    const targetId = targetCz.docId.trim().toUpperCase();
+    const existingMembers = normalizeCzList(activeGroup.memberCitizenDocIds, 30);
+    if (existingMembers.includes(targetId)) return;
+    if (existingMembers.length >= 30) {
+      notify('Groups support up to 30 members.', 'error');
+      return;
+    }
+    setSavingGroup(true);
+    try {
+      const nextMembers = normalizeCzList([...existingMembers, targetId], 30);
+      const nextNames: Record<string, string> = { ...(activeGroup.memberNames || {}) };
+      nextNames[targetId] = targetCz.username.slice(0, 80);
+      await upsertDoc(
+        'messageGroups',
+        activeGroup.groupId,
+        { memberCitizenDocIds: nextMembers, memberNames: nextNames },
+        false
+      );
+      setAddMemberSearch('');
+      notify(`Added ${targetCz.username} to the group.`, 'success');
+    } catch {
+      // handled by upsertDoc
+    } finally {
+      setSavingGroup(false);
+    }
+  };
+
+  const handleToggleGroupAdmin = async (memberCz: string) => {
+    if (!activeGroup || !isActiveGroupAdmin || savingGroup) return;
+    const target = memberCz.trim().toUpperCase();
+    const currentAdmins = normalizeCzList(activeGroup.adminCitizenDocIds, 30);
+    const isAdmin = currentAdmins.includes(target);
+    if (isAdmin) {
+      if (target === activeGroup.creatorCitizenDocId.trim().toUpperCase()) {
+        notify('The group creator stays an admin.', 'error');
+        return;
+      }
+      if (currentAdmins.length <= 1) {
+        notify('At least one admin must remain in the group.', 'error');
+        return;
+      }
+    }
+    setSavingGroup(true);
+    try {
+      const nextAdmins = isAdmin
+        ? currentAdmins.filter((id) => id !== target)
+        : normalizeCzList([...currentAdmins, target], 30);
+      await upsertDoc(
+        'messageGroups',
+        activeGroup.groupId,
+        { adminCitizenDocIds: nextAdmins },
+        false
+      );
+      notify(isAdmin ? 'Admin role removed.' : 'Member promoted to admin.', 'success');
+    } catch {
+      // handled by upsertDoc
+    } finally {
+      setSavingGroup(false);
+    }
+  };
+
+  const handleRemoveGroupMember = async (memberCz: string) => {
+    if (!activeGroup || !isActiveGroupAdmin || savingGroup) return;
+    const target = memberCz.trim().toUpperCase();
+    if (target === myCz) return;
+    if (target === activeGroup.creatorCitizenDocId.trim().toUpperCase()) {
+      notify('Cannot remove the group creator.', 'error');
+      return;
+    }
+    const nextMembers = activeGroup.memberCitizenDocIds
+      .map((id) => id.trim().toUpperCase())
+      .filter((id) => id !== target);
+    const nextAdmins = activeGroup.adminCitizenDocIds
+      .map((id) => id.trim().toUpperCase())
+      .filter((id) => id !== target);
+    if (nextAdmins.length === 0) {
+      notify('At least one admin must remain in the group.', 'error');
+      return;
+    }
+    const nextNames: Record<string, string> = { ...(activeGroup.memberNames || {}) };
+    delete nextNames[target];
+    setSavingGroup(true);
+    try {
+      await upsertDoc(
+        'messageGroups',
+        activeGroup.groupId,
+        {
+          memberCitizenDocIds: nextMembers,
+          adminCitizenDocIds: nextAdmins,
+          memberNames: nextNames,
+        },
+        false
+      );
+      notify('Member removed from group.', 'info');
+    } catch {
+      // handled by upsertDoc
+    } finally {
+      setSavingGroup(false);
+    }
+  };
+
+  const handleLeaveGroup = async () => {
+    if (!activeGroup || savingGroup) return;
+    const nextMembers = activeGroup.memberCitizenDocIds
+      .map((id) => id.trim().toUpperCase())
+      .filter((id) => id !== myCz);
+    const nextAdmins = activeGroup.adminCitizenDocIds
+      .map((id) => id.trim().toUpperCase())
+      .filter((id) => id !== myCz);
+
+    if (nextMembers.length === 0) {
+      if (isActiveGroupCreator) {
+        notify('You are the last member. Delete the group instead.', 'info');
+        setConfirmLeaveGroup(false);
+        setConfirmDeleteGroup(true);
+      } else {
+        notify('Cannot leave an empty group.', 'error');
+      }
+      return;
+    }
+    if (nextAdmins.length === 0) {
+      notify('Promote another member to admin before leaving the group.', 'error');
+      setConfirmLeaveGroup(false);
+      return;
+    }
+
+    const nextNames: Record<string, string> = { ...(activeGroup.memberNames || {}) };
+    delete nextNames[myCz];
+    setSavingGroup(true);
+    try {
+      await upsertDoc(
+        'messageGroups',
+        activeGroup.groupId,
+        {
+          memberCitizenDocIds: nextMembers,
+          adminCitizenDocIds: nextAdmins,
+          memberNames: nextNames,
+        },
+        false
+      );
+      setShowGroupInfo(false);
+      setActiveSelection(null);
+      setConfirmLeaveGroup(false);
+      notify(`You left "${activeGroup.name}".`, 'info');
+    } catch {
+      // handled by upsertDoc
+    } finally {
+      setSavingGroup(false);
+    }
+  };
+
+  const handleDeleteGroup = async () => {
+    if (!activeGroup || !isActiveGroupCreator || savingGroup) return;
+    setSavingGroup(true);
+    try {
+      await removeDoc('messageGroups', activeGroup.groupId);
+      setShowGroupInfo(false);
+      setActiveSelection(null);
+      setConfirmDeleteGroup(false);
+      notify(`Deleted group "${activeGroup.name}".`, 'info');
+    } catch {
+      // handled by removeDoc
+    } finally {
+      setSavingGroup(false);
     }
   };
 
@@ -328,7 +814,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     if (shareTab === 'legal_doc') {
       for (const d of legalDocs) {
         if (!d.docId) continue;
-        // Prefer docs involving this citizen or created/signed/linked by them
         const involvesMe =
           d.creatorId.toUpperCase() === myCz ||
           d.requiredSigners.some((s) => s.citizenDocId.toUpperCase() === myCz) ||
@@ -342,11 +827,12 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
             docId: d.docId,
             title: d.title,
             subtitle: `${d.signMode === 'physical' ? 'Physical Book' : 'E-Sign'} · ${d.status.replace(/_/g, ' ')}`,
-            meta: d.validityMode === 'date' && d.validityValue
-              ? `Valid till ${d.validityValue}`
-              : d.validityMode === 'text' && d.validityValue
-                ? d.validityValue
-                : undefined,
+            meta:
+              d.validityMode === 'date' && d.validityValue
+                ? `Valid till ${d.validityValue}`
+                : d.validityMode === 'text' && d.validityValue
+                  ? d.validityValue
+                  : undefined,
           },
         });
       }
@@ -421,7 +907,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         });
       }
     } else if (shareTab === 'bank_account') {
-      // Only share non-sensitive public reference info (docId, label, branch, UPI handle) — never PINs!
       for (const bk of bankAccounts) {
         const isMine = (bk.citizenDocId || '').toUpperCase() === myCz;
         if (!isMine && !q) continue;
@@ -506,7 +991,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     mapFeatures,
   ]);
 
-  const otherCitizens = useMemo(() => {
+  const otherCitizensForDm = useMemo(() => {
     const q = newChatSearch.trim().toLowerCase();
     return citizens.filter((c) => {
       if (c.docId.trim().toUpperCase() === myCz) return false;
@@ -519,61 +1004,180 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     });
   }, [citizens, myCz, newChatSearch]);
 
-  const renderThreadPreview = (msg: CivicMessage | null): string => {
-    if (!msg) return 'No messages yet';
+  const otherCitizensForGroup = useMemo(() => {
+    const q = newGroupSearch.trim().toLowerCase();
+    return citizens.filter((c) => {
+      if (c.docId.trim().toUpperCase() === myCz) return false;
+      if (!q) return true;
+      return (
+        c.username.toLowerCase().includes(q) ||
+        c.docId.toLowerCase().includes(q) ||
+        (c.homeAreaCode || '').toLowerCase().includes(q)
+      );
+    });
+  }, [citizens, myCz, newGroupSearch]);
+
+  const addableGroupCitizens = useMemo(() => {
+    if (!activeGroup) return [];
+    const existing = new Set(
+      activeGroup.memberCitizenDocIds.map((id) => id.trim().toUpperCase())
+    );
+    const q = addMemberSearch.trim().toLowerCase();
+    return citizens.filter((c) => {
+      const upper = c.docId.trim().toUpperCase();
+      if (existing.has(upper)) return false;
+      if (!q) return true;
+      return (
+        c.username.toLowerCase().includes(q) ||
+        c.docId.toLowerCase().includes(q) ||
+        (c.homeAreaCode || '').toLowerCase().includes(q)
+      );
+    });
+  }, [activeGroup, citizens, addMemberSearch]);
+
+  const renderThreadPreview = (t: ThreadSummary): string => {
+    const msg = t.lastMessage;
+    if (!msg) {
+      return t.group?.lastMessagePreview || 'No messages yet';
+    }
+    const senderPrefix =
+      t.kind === 'group'
+        ? `${
+            msg.senderCitizenDocId.trim().toUpperCase() === myCz
+              ? 'You'
+              : msg.senderUsername || msg.senderCitizenDocId
+          }: `
+        : '';
     if (msg.kind === 'tx_receipt' && msg.txInfo) {
       const outgoing = msg.senderCitizenDocId.trim().toUpperCase() === myCz;
       const amtStr =
         msg.txInfo.currency === 'MAT'
           ? `${(msg.txInfo.amountIon ?? 0).toFixed(1)} ION`
           : `${(msg.txInfo.amountEmr ?? 0).toLocaleString()} EMR`;
-      return `${outgoing ? 'Paid' : 'Received'} ${amtStr}`;
+      return `${senderPrefix}${outgoing ? 'Paid' : 'Received'} ${amtStr}`;
     }
     if (msg.kind === 'share' && msg.sharedItem) {
-      return `Shared ${SHARE_TYPE_META[msg.sharedItem.itemType]?.label || 'item'}: ${msg.sharedItem.docId}`;
+      return `${senderPrefix}Shared ${SHARE_TYPE_META[msg.sharedItem.itemType]?.label || 'item'}: ${msg.sharedItem.docId}`;
     }
-    return msg.text || 'Message';
+    return `${senderPrefix}${msg.text || 'Message'}`;
   };
+
+  const renderReadTicks = (m: CivicMessage) => {
+    if (m.threadType === 'group') {
+      const readCount = (m.readByCitizenDocIds || []).length;
+      return readCount > 1 ? (
+        <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+      ) : (
+        <Check className="w-3.5 h-3.5 shrink-0" />
+      );
+    }
+    return m.readByRecipient ? (
+      <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+    ) : (
+      <Check className="w-3.5 h-3.5 shrink-0" />
+    );
+  };
+
+  const resolveMemberLabel = (czId: string): string => {
+    const upper = czId.trim().toUpperCase();
+    return (
+      citizenLookup.get(upper)?.username ||
+      activeGroup?.memberNames?.[upper] ||
+      upper
+    );
+  };
+
+  const groupUnreadTotal = threads.reduce(
+    (sum, t) => (t.kind === 'group' ? sum + t.unreadCount : sum),
+    0
+  );
+  const dmUnreadTotal = threads.reduce(
+    (sum, t) => (t.kind === 'dm' ? sum + t.unreadCount : sum),
+    0
+  );
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs flex flex-col h-[calc(100vh-11rem)] min-h-[480px] max-h-[780px] max-w-full">
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Left Pane: Conversation List (WhatsApp-style) */}
+        {/* Left Pane: Conversation List */}
         <section
           className={`${
             activeThread ? 'hidden md:flex' : 'flex'
-          } flex-col w-full md:w-80 lg:w-88 shrink-0 border-r border-slate-200 bg-white min-w-0`}
+          } flex-col w-full md:w-80 lg:w-92 shrink-0 border-r border-slate-200 bg-white min-w-0`}
         >
-          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-2">
+          <div className="px-3.5 py-3 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <h2 className="text-sm font-bold text-slate-900 truncate flex items-center gap-1.5">
                 <MessageSquare className="w-4 h-4 text-emerald-700 shrink-0" />
                 <span>Messages</span>
               </h2>
-              <p className="text-[11px] text-slate-500 truncate">
-                Text, site items &amp; P2P payment receipts
+              <p className="text-[11px] text-emerald-800 truncate flex items-center gap-1">
+                <Lock className="w-3 h-3 shrink-0" />
+                <span>Private · Members Only</span>
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowNewChat(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <MessageSquarePlus className="w-3.5 h-3.5" />
-              <span>New</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowCreateGroup(true)}
+                className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer whitespace-nowrap"
+                title="Create Group Chat"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Group</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowNewChat(true)}
+                className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer whitespace-nowrap"
+                title="Start Direct Message"
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5" />
+                <span>New</span>
+              </button>
+            </div>
           </div>
 
-          <div className="p-2.5 border-b border-slate-100">
+          <div className="p-2.5 border-b border-slate-100 space-y-2">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={threadSearch}
                 onChange={(e) => setThreadSearch(e.target.value)}
-                placeholder="Search chats, IDs or TX..."
+                placeholder="Search chats, groups, IDs..."
                 className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
               />
+            </div>
+            <div className="grid grid-cols-3 gap-1 bg-slate-100 p-0.5 rounded-lg">
+              {(
+                [
+                  { id: 'all', label: 'All', count: dmUnreadTotal + groupUnreadTotal },
+                  { id: 'dm', label: 'Direct', count: dmUnreadTotal },
+                  { id: 'group', label: 'Groups', count: groupUnreadTotal },
+                ] as { id: ThreadFilter; label: string; count: number }[]
+              ).map((tab) => {
+                const active = threadFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setThreadFilter(tab.id)}
+                    className={`px-2 py-1 text-[11px] font-semibold rounded-md flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span className="truncate">{tab.label}</span>
+                    {tab.count > 0 && (
+                      <span className="text-[10px] font-mono font-bold text-emerald-700">
+                        ({tab.count})
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -581,52 +1185,78 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
             {filteredThreads.length === 0 ? (
               <div className="p-6 text-center space-y-2">
                 <div className="w-10 h-10 mx-auto rounded-full bg-slate-100 text-slate-400 flex items-center justify-center">
-                  <MessageSquare className="w-5 h-5" />
+                  {threadFilter === 'group' ? (
+                    <Users className="w-5 h-5" />
+                  ) : (
+                    <MessageSquare className="w-5 h-5" />
+                  )}
                 </div>
-                <p className="text-xs font-semibold text-slate-700">No conversations yet</p>
-                <p className="text-[11px] text-slate-500">
-                  Start a text chat, share any document or bill, or send a personal payment to another citizen.
+                <p className="text-xs font-semibold text-slate-700">
+                  {threadFilter === 'group' ? 'No group chats yet' : 'No conversations yet'}
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setShowNewChat(true)}
-                  className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer"
-                >
-                  <MessageSquarePlus className="w-3.5 h-3.5" />
-                  <span>Start a Chat</span>
-                </button>
+                <p className="text-[11px] text-slate-500">
+                  All chats are strictly private to participants and cannot be viewed in Gov or Admin search.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowNewChat(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer"
+                  >
+                    <MessageSquarePlus className="w-3.5 h-3.5" />
+                    <span>New Chat</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateGroup(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>New Group</span>
+                  </button>
+                </div>
               </div>
             ) : (
               filteredThreads.map((t) => {
-                const selected = activeThread?.threadId === t.threadId;
-                const initial = (t.peerUsername || '?').slice(0, 1).toUpperCase();
+                const selected = activeThread?.key === t.key;
+                const initial = (t.title || '?').slice(0, 1).toUpperCase();
                 return (
                   <button
-                    key={t.threadId}
+                    key={t.key}
                     type="button"
-                    onClick={() => setActivePeerCz(t.peerCzDocId)}
+                    onClick={() => {
+                      if (t.kind === 'group' && t.group) {
+                        setActiveSelection({ kind: 'group', groupId: t.group.groupId });
+                      } else if (t.peerCzDocId) {
+                        setActiveSelection({ kind: 'dm', peerCzDocId: t.peerCzDocId });
+                      }
+                    }}
                     className={`w-full px-3.5 py-3 flex items-start gap-3 text-left transition-colors cursor-pointer ${
                       selected ? 'bg-emerald-50/80' : 'hover:bg-slate-50'
                     }`}
                   >
-                    <div className="w-10 h-10 rounded-full bg-slate-800 text-white text-sm font-bold flex items-center justify-center shrink-0">
-                      {initial}
+                    <div
+                      className={`w-10 h-10 rounded-full text-white text-sm font-bold flex items-center justify-center shrink-0 ${
+                        t.kind === 'group' ? 'bg-indigo-700' : 'bg-slate-800'
+                      }`}
+                    >
+                      {t.kind === 'group' ? <Users className="w-4 h-4" /> : initial}
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-xs font-bold text-slate-900 truncate">
-                          {t.peerUsername}
+                          {t.title}
                         </p>
                         <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                          {formatMessageDayOrTime(t.lastMessage?.createdAtIso)}
+                          {formatMessageDayOrTime(t.lastTimestampIso)}
                         </span>
                       </div>
                       <p className="text-[10px] font-mono text-slate-400 truncate">
-                        {t.peerCzDocId}
+                        {t.subtitle}
                       </p>
                       <div className="flex items-center justify-between gap-2 mt-0.5">
                         <p className="text-[11px] text-slate-600 truncate">
-                          {renderThreadPreview(t.lastMessage)}
+                          {renderThreadPreview(t)}
                         </p>
                         {t.unreadCount > 0 && (
                           <span className="min-w-4 h-4 px-1 rounded-full bg-emerald-600 text-white text-[10px] font-mono font-bold flex items-center justify-center shrink-0">
@@ -642,7 +1272,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           </div>
         </section>
 
-        {/* Right Pane: Active Thread (WhatsApp + GPay Cards) */}
+        {/* Right Pane: Active Thread */}
         <section
           className={`${
             activeThread ? 'flex' : 'hidden md:flex'
@@ -651,20 +1281,30 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           {!activeThread ? (
             <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2.5">
               <div className="w-14 h-14 rounded-2xl bg-white border border-slate-200 text-emerald-700 flex items-center justify-center shadow-xs">
-                <MessageSquare className="w-7 h-7" />
+                <Lock className="w-6 h-6" />
               </div>
-              <h3 className="text-sm font-bold text-slate-900">Select a Conversation</h3>
+              <h3 className="text-sm font-bold text-slate-900">Private Citizen Messaging</h3>
               <p className="text-xs text-slate-500 max-w-sm">
-                Send text messages, share any Legal Doc, Bill, Plot, Pass, or Business ID, and view automatic payment receipts from personal-to-personal transfers.
+                Messages and group chats can only be read by people inside each conversation. Share Legal Docs, Bills, Plots, Passes, or Business IDs, and view automatic P2P payment receipts.
               </p>
-              <button
-                type="button"
-                onClick={() => setShowNewChat(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl cursor-pointer"
-              >
-                <MessageSquarePlus className="w-4 h-4" />
-                <span>Start New Chat</span>
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowNewChat(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl cursor-pointer"
+                >
+                  <MessageSquarePlus className="w-4 h-4" />
+                  <span>New Direct Chat</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateGroup(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl cursor-pointer"
+                >
+                  <Users className="w-4 h-4" />
+                  <span>Create Group</span>
+                </button>
+              </div>
             </div>
           ) : (
             <>
@@ -673,34 +1313,57 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                 <div className="flex items-center gap-2.5 min-w-0">
                   <button
                     type="button"
-                    onClick={() => setActivePeerCz(null)}
+                    onClick={() => setActiveSelection(null)}
                     className="md:hidden p-1.5 -ml-1.5 text-slate-600 hover:text-slate-900 rounded-lg cursor-pointer"
                     aria-label="Back to chats"
                   >
                     <ArrowLeft className="w-4 h-4" />
                   </button>
-                  <div className="w-9 h-9 rounded-full bg-emerald-700 text-white text-sm font-bold flex items-center justify-center shrink-0">
-                    {(activeThread.peerUsername || '?').slice(0, 1).toUpperCase()}
+                  <div
+                    className={`w-9 h-9 rounded-full text-white text-sm font-bold flex items-center justify-center shrink-0 ${
+                      activeThread.kind === 'group' ? 'bg-indigo-700' : 'bg-emerald-700'
+                    }`}
+                  >
+                    {activeThread.kind === 'group' ? (
+                      <Users className="w-4 h-4" />
+                    ) : (
+                      (activeThread.title || '?').slice(0, 1).toUpperCase()
+                    )}
                   </div>
                   <div className="min-w-0">
                     <p className="text-xs font-bold text-slate-900 truncate">
-                      {activeThread.peerUsername}
+                      {activeThread.title}
                     </p>
-                    <p className="text-[10px] font-mono text-slate-500 truncate">
-                      {activeThread.peerCzDocId} · Text &amp; Site Items Only
+                    <p className="text-[10px] font-mono text-slate-500 truncate flex items-center gap-1">
+                      <Lock className="w-2.5 h-2.5 text-emerald-700 shrink-0" />
+                      <span className="truncate">
+                        {activeThread.kind === 'group' && activeGroup
+                          ? `${activeGroup.memberCitizenDocIds.length} member${activeGroup.memberCitizenDocIds.length === 1 ? '' : 's'} · Private Group`
+                          : `${activeThread.peerCzDocId} · Private Chat`}
+                      </span>
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {activeThread.kind === 'group' && activeGroup && (
+                    <button
+                      type="button"
+                      onClick={() => setShowGroupInfo(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer whitespace-nowrap"
+                    >
+                      <Settings2 className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Group Info</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowShareModal(true)}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
                   >
                     <Share2 className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Share Item</span>
+                    <span className="hidden sm:inline">Share</span>
                   </button>
-                  {onOpenPay && (
+                  {activeThread.kind === 'dm' && onOpenPay && (
                     <button
                       type="button"
                       onClick={onOpenPay}
@@ -715,16 +1378,29 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
 
               {/* Message Timeline */}
               <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-3">
+                <div className="flex justify-center">
+                  <p className="inline-flex items-center gap-1.5 px-3 py-1 text-[10px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg text-center">
+                    <Lock className="w-3 h-3 shrink-0" />
+                    <span>
+                      {activeThread.kind === 'group'
+                        ? 'Private group: only current members can read or send messages.'
+                        : 'Private chat: only you and this citizen can read these messages.'}
+                    </span>
+                  </p>
+                </div>
+
                 {activeThread.messages.length === 0 ? (
-                  <div className="h-full flex items-center justify-center text-center p-6">
+                  <div className="py-12 flex items-center justify-center text-center px-6">
                     <p className="text-xs text-slate-500 bg-white border border-slate-200 rounded-xl px-4 py-3 max-w-xs">
-                      No messages with <strong>{activeThread.peerUsername}</strong> yet. Say hello or share a document ID below.
+                      No messages in <strong>{activeThread.title}</strong> yet. Say hello or share a document ID below.
                     </p>
                   </div>
                 ) : (
                   activeThread.messages.map((m) => {
                     const isMine = m.senderCitizenDocId.trim().toUpperCase() === myCz;
                     const timeStr = formatMessageTime(m.createdAtIso);
+                    const isGroupMsg = activeThread.kind === 'group';
+                    const isConfirmingDelete = confirmDeleteMsgId === m.id;
 
                     // GPay-style Personal-to-Personal Transaction Receipt Bubble
                     if (m.kind === 'tx_receipt' && m.txInfo) {
@@ -741,9 +1417,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                           <div className="w-full max-w-[290px] sm:max-w-[310px] rounded-2xl bg-white border border-slate-200 shadow-xs overflow-hidden">
                             <div
                               className={`px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold ${
-                                isMine
-                                  ? 'bg-emerald-700 text-white'
-                                  : 'bg-blue-700 text-white'
+                                isMine ? 'bg-emerald-700 text-white' : 'bg-blue-700 text-white'
                               }`}
                             >
                               <span className="flex items-center gap-1.5 min-w-0 truncate">
@@ -823,6 +1497,15 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                                 : 'bg-white text-slate-900 border-slate-200'
                             }`}
                           >
+                            {isGroupMsg && !isMine && (
+                              <p
+                                className={`px-1 text-[11px] font-bold truncate ${getSenderColorClass(
+                                  m.senderCitizenDocId
+                                )}`}
+                              >
+                                {m.senderUsername || m.senderCitizenDocId}
+                              </p>
+                            )}
                             <div className="bg-white text-slate-900 rounded-xl p-3 border border-slate-200 space-y-1.5">
                               <div className="flex items-center justify-between gap-2">
                                 <span
@@ -863,17 +1546,46 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                               </p>
                             )}
                             <div
-                              className={`px-1 flex items-center justify-end gap-1 text-[10px] font-mono ${
+                              className={`px-1 flex items-center justify-between gap-2 text-[10px] font-mono ${
                                 isMine ? 'text-emerald-100' : 'text-slate-400'
                               }`}
                             >
-                              <span>{timeStr}</span>
-                              {isMine &&
-                                (m.readByRecipient ? (
-                                  <CheckCheck className="w-3.5 h-3.5" />
+                              {isMine ? (
+                                isConfirmingDelete ? (
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteMessage(m)}
+                                      className="underline font-bold text-white cursor-pointer"
+                                    >
+                                      Delete
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteMsgId(null)}
+                                      className="opacity-80 hover:opacity-100 cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </span>
                                 ) : (
-                                  <Check className="w-3.5 h-3.5" />
-                                ))}
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteMsgId(m.id)}
+                                    className="opacity-65 hover:opacity-100 cursor-pointer"
+                                    title="Delete message"
+                                    aria-label="Delete message"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                )
+                              ) : (
+                                <span />
+                              )}
+                              <span className="inline-flex items-center gap-1">
+                                <span>{timeStr}</span>
+                                {isMine && renderReadTicks(m)}
+                              </span>
                             </div>
                           </div>
                         </div>
@@ -893,21 +1605,59 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                               : 'bg-white text-slate-900 border-slate-200 rounded-bl-sm'
                           }`}
                         >
+                          {isGroupMsg && !isMine && (
+                            <p
+                              className={`text-[11px] font-bold mb-0.5 truncate ${getSenderColorClass(
+                                m.senderCitizenDocId
+                              )}`}
+                            >
+                              {m.senderUsername || m.senderCitizenDocId}
+                            </p>
+                          )}
                           <p className="text-xs leading-relaxed whitespace-pre-wrap break-words">
                             {m.text}
                           </p>
                           <div
-                            className={`mt-1 flex items-center justify-end gap-1 text-[10px] font-mono ${
+                            className={`mt-1 flex items-center justify-between gap-3 text-[10px] font-mono ${
                               isMine ? 'text-emerald-100' : 'text-slate-400'
                             }`}
                           >
-                            <span>{timeStr}</span>
-                            {isMine &&
-                              (m.readByRecipient ? (
-                                <CheckCheck className="w-3.5 h-3.5" />
+                            {isMine ? (
+                              isConfirmingDelete ? (
+                                <span className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteMessage(m)}
+                                    className="underline font-bold text-white cursor-pointer"
+                                  >
+                                    Delete
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteMsgId(null)}
+                                    className="opacity-80 hover:opacity-100 cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </span>
                               ) : (
-                                <Check className="w-3.5 h-3.5" />
-                              ))}
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteMsgId(m.id)}
+                                  className="opacity-65 hover:opacity-100 cursor-pointer"
+                                  title="Delete message"
+                                  aria-label="Delete message"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )
+                            ) : (
+                              <span />
+                            )}
+                            <span className="inline-flex items-center gap-1">
+                              <span>{timeStr}</span>
+                              {isMine && renderReadTicks(m)}
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -942,7 +1692,11 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                       void handleSendText(e);
                     }
                   }}
-                  placeholder="Type a message (text & site items only)..."
+                  placeholder={
+                    activeThread.kind === 'group'
+                      ? `Message ${activeThread.title} (text & site items only)...`
+                      : 'Type a private message (text & site items only)...'
+                  }
                   className="flex-1 min-w-0 max-h-28 resize-none px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
                 />
                 <button
@@ -959,7 +1713,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         </section>
       </div>
 
-      {/* New Chat Modal */}
+      {/* New Direct Chat Modal */}
       {showNewChat && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
@@ -971,9 +1725,9 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           >
             <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Start New Chat</h3>
+                <h3 className="text-sm font-bold text-slate-900">Start Private Chat</h3>
                 <p className="text-[11px] text-slate-500">
-                  Choose a citizen to message or share items with
+                  Choose a citizen — only you two can read this chat
                 </p>
               </div>
               <button
@@ -999,17 +1753,17 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
               </div>
             </div>
             <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-              {otherCitizens.length === 0 ? (
+              {otherCitizensForDm.length === 0 ? (
                 <p className="p-6 text-center text-xs text-slate-500">
                   No matching citizens found.
                 </p>
               ) : (
-                otherCitizens.map((c) => (
+                otherCitizensForDm.map((c) => (
                   <button
                     key={c.id}
                     type="button"
                     onClick={() => {
-                      setActivePeerCz(c.docId);
+                      setActiveSelection({ kind: 'dm', peerCzDocId: c.docId.trim().toUpperCase() });
                       setShowNewChat(false);
                       setNewChatSearch('');
                     }}
@@ -1032,6 +1786,441 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         </div>
       )}
 
+      {/* Create Group Chat Modal */}
+      {showCreateGroup && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+          onClick={() => setShowCreateGroup(false)}
+        >
+          <form
+            onSubmit={(e) => void handleCreateGroup(e)}
+            className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[85vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-indigo-700 shrink-0" />
+                  <span>Create Private Group Chat</span>
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Up to 30 members · Text &amp; website item shares only
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCreateGroup(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer shrink-0"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 border-b border-slate-100 space-y-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Group Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={newGroupName}
+                  onChange={(e) => setNewGroupName(e.target.value)}
+                  placeholder="e.g. City Builders Guild, Market Owners..."
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-700/20"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Description (Optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={240}
+                  value={newGroupDesc}
+                  onChange={(e) => setNewGroupDesc(e.target.value)}
+                  placeholder="What is this group for?"
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-700/20"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-semibold text-slate-700">
+                  Add Members ({newGroupSelectedCz.length}/29 selected)
+                </label>
+                {newGroupSelectedCz.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setNewGroupSelectedCz([])}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={newGroupSearch}
+                  onChange={(e) => setNewGroupSearch(e.target.value)}
+                  placeholder="Search citizens to add..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-700/20"
+                />
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+              {otherCitizensForGroup.length === 0 ? (
+                <p className="p-6 text-center text-xs text-slate-500">
+                  No matching citizens found.
+                </p>
+              ) : (
+                otherCitizensForGroup.map((c) => {
+                  const upper = c.docId.trim().toUpperCase();
+                  const checked = newGroupSelectedCz.includes(upper);
+                  return (
+                    <label
+                      key={c.id}
+                      className="px-4 py-2.5 flex items-center gap-3 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          setNewGroupSelectedCz((prev) => {
+                            if (prev.includes(upper)) return prev.filter((id) => id !== upper);
+                            if (prev.length >= 29) {
+                              notify('Groups support up to 30 members including you.', 'error');
+                              return prev;
+                            }
+                            return [...prev, upper];
+                          });
+                        }}
+                        className="w-4 h-4 accent-indigo-700 rounded cursor-pointer shrink-0"
+                      />
+                      <div className="w-8 h-8 rounded-full bg-slate-800 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                        {c.username.slice(0, 1).toUpperCase()}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-slate-900 truncate">{c.username}</p>
+                        <p className="text-[10px] font-mono text-slate-500 truncate">
+                          {c.docId} · Area {c.homeAreaCode}
+                        </p>
+                      </div>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateGroup(false)}
+                className="px-3 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={creatingGroup || !newGroupName.trim() || newGroupSelectedCz.length < 1}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg disabled:opacity-50 cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>{creatingGroup ? 'Creating...' : 'Create Group'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Group Info & Member Management Modal */}
+      {showGroupInfo && activeGroup && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+          onClick={() => setShowGroupInfo(false)}
+        >
+          <div
+            className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[86vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 truncate">
+                  {activeGroup.name}
+                </h3>
+                <p className="text-[10px] font-mono text-slate-500 truncate">
+                  {activeGroup.groupId} · {activeGroup.memberCitizenDocIds.length}/30 members
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGroupInfo(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer shrink-0"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              <p className="flex items-start gap-2 text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
+                <Lock className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                <span>
+                  This group is private. Only current members can read messages, view the member list, or send updates.
+                </span>
+              </p>
+
+              {/* Group Name / Description */}
+              {isActiveGroupAdmin ? (
+                <form
+                  onSubmit={(e) => void handleSaveGroupDetails(e)}
+                  className="space-y-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3"
+                >
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Group Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={80}
+                      value={editGroupName}
+                      onChange={(e) => setEditGroupName(e.target.value)}
+                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Description
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={editGroupDesc}
+                      onChange={(e) => setEditGroupDesc(e.target.value)}
+                      placeholder="Optional group description..."
+                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={savingGroup || !editGroupName.trim()}
+                      className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg disabled:opacity-50 cursor-pointer"
+                    >
+                      Save Details
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                activeGroup.description && (
+                  <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3 break-words">
+                    {activeGroup.description}
+                  </p>
+                )
+              )}
+
+              {/* Members List */}
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold text-slate-900">
+                  Members ({activeGroup.memberCitizenDocIds.length})
+                </h4>
+                <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
+                  {activeGroup.memberCitizenDocIds.map((czId) => {
+                    const upper = czId.trim().toUpperCase();
+                    const label = resolveMemberLabel(upper);
+                    const isMemberCreator =
+                      upper === activeGroup.creatorCitizenDocId.trim().toUpperCase();
+                    const isMemberAdmin = activeGroup.adminCitizenDocIds
+                      .map((id) => id.trim().toUpperCase())
+                      .includes(upper);
+                    const isMe = upper === myCz;
+                    return (
+                      <div
+                        key={upper}
+                        className="px-3 py-2.5 flex items-center justify-between gap-2 bg-white"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">
+                            <span className="truncate">
+                              {label}
+                              {isMe ? ' (You)' : ''}
+                            </span>
+                            {isMemberCreator && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-semibold rounded bg-amber-50 text-amber-800 border border-amber-200 shrink-0">
+                                <Crown className="w-2.5 h-2.5" />
+                                Creator
+                              </span>
+                            )}
+                            {!isMemberCreator && isMemberAdmin && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-semibold rounded bg-indigo-50 text-indigo-800 border border-indigo-200 shrink-0">
+                                <Shield className="w-2.5 h-2.5" />
+                                Admin
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-[10px] font-mono text-slate-500 truncate">{upper}</p>
+                        </div>
+                        {isActiveGroupAdmin && !isMe && !isMemberCreator && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={savingGroup}
+                              onClick={() => void handleToggleGroupAdmin(upper)}
+                              className="px-2 py-1 text-[10px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md cursor-pointer"
+                              title={isMemberAdmin ? 'Demote admin' : 'Promote to admin'}
+                            >
+                              {isMemberAdmin ? 'Remove Admin' : 'Make Admin'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingGroup}
+                              onClick={() => void handleRemoveGroupMember(upper)}
+                              className="p-1 text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
+                              title="Remove from group"
+                              aria-label={`Remove ${label}`}
+                            >
+                              <UserMinus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Admin: Add New Member */}
+              {isActiveGroupAdmin && activeGroup.memberCitizenDocIds.length < 30 && (
+                <div className="space-y-2">
+                  <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                    <UserPlus className="w-3.5 h-3.5 text-indigo-700" />
+                    <span>Add Member</span>
+                  </h4>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={addMemberSearch}
+                      onChange={(e) => setAddMemberSearch(e.target.value)}
+                      placeholder="Search citizen username or CZ ID..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  {addableGroupCitizens.slice(0, 6).map((c) => (
+                    <div
+                      key={c.id}
+                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-900 truncate">
+                          {c.username}
+                        </p>
+                        <p className="text-[10px] font-mono text-slate-500 truncate">{c.docId}</p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingGroup}
+                        onClick={() => void handleAddGroupMember(c)}
+                        className="px-2.5 py-1 text-[11px] font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md cursor-pointer shrink-0"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  ))}
+                  {addableGroupCitizens.length === 0 && (
+                    <p className="text-[11px] text-slate-500">
+                      No additional citizens match your search.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Leave / Delete Controls */}
+              <div className="pt-2 border-t border-slate-200 space-y-2">
+                {!confirmLeaveGroup ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmLeaveGroup(true);
+                      setConfirmDeleteGroup(false);
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Leave Group</span>
+                  </button>
+                ) : (
+                  <div className="p-3 bg-red-50 border border-red-200 rounded-xl space-y-2">
+                    <p className="text-xs font-semibold text-red-900">
+                      Leave &ldquo;{activeGroup.name}&rdquo;? You will lose access to messages in this group.
+                    </p>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmLeaveGroup(false)}
+                        className="px-3 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingGroup}
+                        onClick={() => void handleLeaveGroup()}
+                        className="px-3 py-1 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg cursor-pointer disabled:opacity-50"
+                      >
+                        Confirm Leave
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {isActiveGroupCreator &&
+                  (!confirmDeleteGroup ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteGroup(true);
+                        setConfirmLeaveGroup(false);
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-red-50 hover:text-red-700 border border-slate-200 rounded-xl cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Group (Creator Only)</span>
+                    </button>
+                  ) : (
+                    <div className="p-3 bg-red-50 border border-red-200 rounded-xl space-y-2">
+                      <p className="text-xs font-semibold text-red-900">
+                        Permanently delete &ldquo;{activeGroup.name}&rdquo; for all members?
+                      </p>
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteGroup(false)}
+                          className="px-3 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingGroup}
+                          onClick={() => void handleDeleteGroup()}
+                          className="px-3 py-1 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg cursor-pointer disabled:opacity-50"
+                        >
+                          Delete Group
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Share Website Item Modal (No File / Image Uploads) */}
       {showShareModal && activeThread && (
         <div
@@ -1045,7 +2234,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
             <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="text-sm font-bold text-slate-900 truncate">
-                  Share Website Item with {activeThread.peerUsername}
+                  Share Website Item in {activeThread.title}
                 </h3>
                 <p className="text-[11px] text-slate-500">
                   Docs, bills, plots, passes, businesses, bank IDs, transactions &amp; places (text references only — no photos or files)

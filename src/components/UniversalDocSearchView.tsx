@@ -27,8 +27,7 @@ type SearchCategory =
   | 'plots'
   | 'finance'
   | 'staff'
-  | 'network'
-  | 'messages';
+  | 'network';
 
 export type GovTargetTab =
   | 'overview'
@@ -113,7 +112,6 @@ export function UniversalDocSearchView({
     scanLogs,
     bills,
     legalDocs,
-    messages,
     operatorSession,
     isRegistryOwner,
     upsertDoc,
@@ -1755,78 +1753,6 @@ export function UniversalDocSearchView({
       });
     }
 
-    // 4i. Messages (MSG) — Text, Site Item Shares & P2P Payment Receipts
-    for (const msg of messages) {
-      const msgTitle =
-        msg.kind === 'tx_receipt' && msg.txInfo
-          ? `P2P Payment: ${msg.txInfo.currency === 'MAT' ? `${(msg.txInfo.amountIon ?? 0).toFixed(1)} ION` : `${(msg.txInfo.amountEmr ?? 0).toLocaleString()} EMR`}`
-          : msg.kind === 'share' && msg.sharedItem
-          ? `Shared ${msg.sharedItem.itemType.replace('_', ' ')}: ${msg.sharedItem.docId}`
-          : `Text: ${msg.senderUsername} → ${msg.recipientUsername}`;
-      items.push({
-        key: `msg:${msg.id}`,
-        docId: msg.id,
-        prefix: 'MSG',
-        typeLabel:
-          msg.kind === 'tx_receipt'
-            ? 'P2P Payment Message'
-            : msg.kind === 'share'
-            ? 'Shared Item Message'
-            : 'Text Message',
-        category: 'messages',
-        title: msgTitle,
-        subtitle: `${msg.senderUsername} (${msg.senderCitizenDocId}) → ${msg.recipientUsername} (${msg.recipientCitizenDocId}) · ${msg.createdAtIso}`,
-        status: msg.readByRecipient ? 'Read' : 'Unread',
-        statusTone: msg.readByRecipient ? 'emerald' : 'amber',
-        deleteTarget: { mode: 'collection', subcollection: 'messages', id: msg.id },
-        searchTokens: [
-          msg.id,
-          msg.threadId,
-          msg.kind,
-          msg.senderCitizenDocId,
-          msg.senderUsername,
-          msg.recipientCitizenDocId,
-          msg.recipientUsername,
-          msg.text || '',
-          msg.sharedItem?.docId || '',
-          msg.sharedItem?.title || '',
-          msg.txInfo?.txId || '',
-          msg.txInfo?.billDocId || '',
-        ]
-          .join(' ')
-          .toLowerCase(),
-        details: [
-          { label: 'Message ID', value: msg.id, mono: true },
-          { label: 'Thread ID', value: msg.threadId, mono: true },
-          { label: 'Sender', value: `${msg.senderUsername} (${msg.senderCitizenDocId})`, mono: true, jumpDocId: msg.senderCitizenDocId },
-          { label: 'Recipient', value: `${msg.recipientUsername} (${msg.recipientCitizenDocId})`, mono: true, jumpDocId: msg.recipientCitizenDocId },
-          { label: 'Kind', value: msg.kind },
-          { label: 'Read Status', value: msg.readByRecipient ? `Read${msg.readAt ? ` (${msg.readAt})` : ''}` : 'Unread' },
-          ...(msg.sharedItem
-            ? [
-                {
-                  label: 'Shared Item',
-                  value: `${msg.sharedItem.docId} — ${msg.sharedItem.title}`,
-                  mono: true,
-                  jumpDocId: msg.sharedItem.docId,
-                },
-              ]
-            : []),
-          ...(msg.txInfo
-            ? [
-                {
-                  label: 'Transaction Receipt',
-                  value: `${msg.txInfo.txId} (${msg.txInfo.methodLabel})`,
-                  mono: true,
-                  jumpDocId: msg.txInfo.txId,
-                },
-              ]
-            : []),
-          ...(msg.text ? [{ label: 'Text', value: msg.text }] : []),
-        ],
-      });
-    }
-
     for (const r of roles) {
       items.push({
         key: `role:${r.id}`,
@@ -1987,7 +1913,6 @@ export function UniversalDocSearchView({
     scanLogs,
     bills,
     legalDocs,
-    messages,
     buildings,
     workers,
     shops,
@@ -2225,7 +2150,6 @@ export function UniversalDocSearchView({
     { id: 'finance', label: 'Bank / Cards / TX' },
     { id: 'staff', label: 'GO / WK / SH / APR' },
     { id: 'network', label: 'Network' },
-    { id: 'messages', label: 'Messages' },
   ];
 
   return (
@@ -2236,7 +2160,7 @@ export function UniversalDocSearchView({
             Universal Document ID Searcher &amp; Deleter
           </h2>
           <p className="text-sm text-slate-600 mt-0.5 break-words">
-            Admin, Management &amp; City Office lookup across every official document ID (CZ, CR, PL, MAP, LG, LGC, BL, TR, HW, IC, PP, MB, BK, BR, CD, MR, QP, PN, DP, DCK, WD, UP, CC, CB, GM, FRD, AAC, BTR, OTP, TX, SC, GO, WK, SH, APR, MSG), UPI ID, staff mark, or citizen username.
+            Admin, Management &amp; City Office lookup across every official document ID (CZ, CR, PL, MAP, LG, LGC, BL, TR, HW, IC, PP, MB, BK, BR, CD, MR, QP, PN, DP, DCK, WD, UP, CC, CB, GM, FRD, AAC, BTR, OTP, TX, SC, GO, WK, SH, APR), UPI ID, staff mark, or citizen username.
           </p>
         </div>
         {canUseUniversalDeleter && (

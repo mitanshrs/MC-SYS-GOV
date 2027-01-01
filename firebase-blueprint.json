@@ -712,13 +712,45 @@
       },
       "required": ["docId", "signMode", "legalType", "title", "info", "status", "creatorType", "creatorId", "creatorName", "requiredSigners", "linkedDocs", "madeByMark", "createdAt", "updatedAt"]
     },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "Per-auth-UID active citizen session binding used by Firestore rules to restrict private message and group chat reads to chat participants only.",
+      "type": "object",
+      "properties": {
+        "citizenDocId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["citizenDocId", "updatedAt"]
+    },
+    "MessageGroup": {
+      "title": "MessageGroup",
+      "description": "Private citizen group chat metadata visible exclusively to its members (up to 30 participants).",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "creatorCitizenDocId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "adminCitizenDocIds": { "type": "array", "minItems": 1, "maxItems": 30 },
+        "memberCitizenDocIds": { "type": "array", "minItems": 1, "maxItems": 30 },
+        "memberNames": { "type": "object" },
+        "lastMessageAtIso": { "type": "string", "maxLength": 40 },
+        "lastMessagePreview": { "type": "string", "maxLength": 160 },
+        "createdAtIso": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "name", "creatorCitizenDocId", "adminCitizenDocIds", "memberCitizenDocIds", "createdAtIso", "createdAt", "updatedAt"]
+    },
     "Message": {
       "title": "Message",
-      "description": "Text-only citizen message, shared website item card, or automatic personal-to-personal transaction receipt (no media uploads).",
+      "description": "Private text-only citizen DM or group message, shared website item card, or automatic personal-to-personal transaction receipt (no media uploads, readable strictly by chat participants).",
       "type": "object",
       "properties": {
         "threadId": { "type": "string", "minLength": 3, "maxLength": 90 },
-        "participants": { "type": "array", "minItems": 2, "maxItems": 2 },
+        "threadType": { "type": "string", "enum": ["dm", "group"] },
+        "groupId": { "type": "string", "maxLength": 40 },
+        "participants": { "type": "array", "minItems": 1, "maxItems": 30 },
         "senderCitizenDocId": { "type": "string", "minLength": 1, "maxLength": 40 },
         "senderUsername": { "type": "string", "minLength": 1, "maxLength": 80 },
         "recipientCitizenDocId": { "type": "string", "minLength": 1, "maxLength": 40 },
@@ -728,6 +760,7 @@
         "sharedItem": { "type": "object" },
         "txInfo": { "type": "object" },
         "readByRecipient": { "type": "boolean" },
+        "readByCitizenDocIds": { "type": "array", "maxItems": 30 },
         "readAt": { "type": "string", "maxLength": 40 },
         "createdAtIso": { "type": "string", "minLength": 1, "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -805,9 +838,17 @@
       "schema": { "$ref": "#/entities/LegalDoc" },
       "description": "Physical sign book entries and E-Sign legal documents with owner verifications."
     },
+    "/registries/{registryId}/chatSessions/{sessionUid}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "Per-UID active citizen binding for private chat access enforcement (list disabled)."
+    },
+    "/registries/{registryId}/messageGroups/{groupId}": {
+      "schema": { "$ref": "#/entities/MessageGroup" },
+      "description": "Private citizen group chats readable and manageable strictly by group members."
+    },
     "/registries/{registryId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/Message" },
-      "description": "Text-only citizen messages, website item shares, and automatic personal-to-personal payment receipts."
+      "description": "Private text-only citizen DMs, group messages, website item shares, and automatic personal-to-personal payment receipts (participants only)."
     }
   }
 }

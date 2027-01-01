@@ -1,5 +1,6 @@
 import type {
   CivicMessage,
+  CivicMessageGroup,
   CivicMessageShare,
   CivicMessageShareType,
   CivicMessageTx,
@@ -71,21 +72,55 @@ export function makeMessageDocId(): string {
   return `msg_${Date.now()}_${rand}`;
 }
 
+export function makeGroupDocId(): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `grp_${Date.now()}_${rand}`.slice(0, 40);
+}
+
+export function normalizeCzList(list: string[], maxItems = 30): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of list) {
+    const clean = (raw || '').trim().toUpperCase().slice(0, 40);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out.sort();
+}
+
+export function isMessageUnreadForCitizen(
+  m: CivicMessage,
+  citizenDocId?: string | null
+): boolean {
+  if (!citizenDocId) return false;
+  const target = citizenDocId.trim().toUpperCase();
+  const sender = (m.senderCitizenDocId || '').trim().toUpperCase();
+  if (sender === target) return false;
+
+  if (m.threadType === 'group') {
+    const readBy = (m.readByCitizenDocIds || []).map((id) =>
+      (id || '').trim().toUpperCase()
+    );
+    return !readBy.includes(target);
+  }
+
+  return (
+    !m.readByRecipient &&
+    (m.recipientCitizenDocId || '').trim().toUpperCase() === target
+  );
+}
+
 export function getUnreadMessageCountForCitizen(
   messages: CivicMessage[],
   citizenDocId?: string | null
 ): number {
   if (!citizenDocId) return 0;
-  const target = citizenDocId.trim().toUpperCase();
-  return messages.reduce((sum, m) => {
-    if (
-      !m.readByRecipient &&
-      (m.recipientCitizenDocId || '').trim().toUpperCase() === target
-    ) {
-      return sum + 1;
-    }
-    return sum;
-  }, 0);
+  return messages.reduce(
+    (sum, m) => (isMessageUnreadForCitizen(m, citizenDocId) ? sum + 1 : sum),
+    0
+  );
 }
 
 export function getMessagesForCitizen(
@@ -94,11 +129,16 @@ export function getMessagesForCitizen(
 ): CivicMessage[] {
   if (!citizenDocId) return [];
   const target = citizenDocId.trim().toUpperCase();
-  return messages.filter(
-    (m) =>
+  return messages.filter((m) => {
+    const participants = (m.participants || []).map((id) =>
+      (id || '').trim().toUpperCase()
+    );
+    if (participants.includes(target)) return true;
+    return (
       (m.senderCitizenDocId || '').trim().toUpperCase() === target ||
       (m.recipientCitizenDocId || '').trim().toUpperCase() === target
-  );
+    );
+  });
 }
 
 export function sortMessagesAsc(list: CivicMessage[]): CivicMessage[] {
@@ -183,14 +223,75 @@ export function sanitizeTxInfo(raw: CivicMessageTx): CivicMessageTx {
   return out;
 }
 
+export function sanitizeMessageGroupForFirestore(
+  input: Omit<CivicMessageGroup, 'id' | 'createdAt' | 'updatedAt'>
+): Record<string, unknown> {
+  const groupId = input.groupId.trim().slice(0, 40);
+  const creatorCz = input.creatorCitizenDocId.trim().toUpperCase().slice(0, 40);
+  const memberCitizenDocIds = normalizeCzList(
+    [creatorCz, ...(input.memberCitizenDocIds || [])],
+    30
+  );
+  const memberSet = new Set(memberCitizenDocIds);
+  const adminCitizenDocIds = normalizeCzList(
+    (input.adminCitizenDocIds || []).filter((id) =>
+      memberSet.has((id || '').trim().toUpperCase())
+    ),
+    30
+  );
+  if (!adminCitizenDocIds.includes(creatorCz) && adminCitizenDocIds.length === 0) {
+    adminCitizenDocIds.push(creatorCz);
+  }
+  const memberNames: Record<string, string> = {};
+  if (input.memberNames) {
+    for (const cz of memberCitizenDocIds) {
+      const label = (input.memberNames[cz] || '').trim().slice(0, 80);
+      if (label) memberNames[cz] = label;
+    }
+  }
+  const payload: Record<string, unknown> = {
+    groupId,
+    name: input.name.trim().slice(0, 80) || 'Group Chat',
+    creatorCitizenDocId: creatorCz,
+    adminCitizenDocIds,
+    memberCitizenDocIds,
+    memberNames,
+    createdAtIso: (input.createdAtIso || new Date().toISOString()).slice(0, 40),
+  };
+  if (input.description && input.description.trim()) {
+    payload.description = input.description.trim().slice(0, 240);
+  }
+  if (input.lastMessageAtIso && input.lastMessageAtIso.trim()) {
+    payload.lastMessageAtIso = input.lastMessageAtIso.trim().slice(0, 40);
+  }
+  if (input.lastMessagePreview && input.lastMessagePreview.trim()) {
+    payload.lastMessagePreview = input.lastMessagePreview.trim().slice(0, 160);
+  }
+  return payload;
+}
+
 export function sanitizeMessageForFirestore(
   input: Omit<CivicMessage, 'id' | 'createdAt' | 'updatedAt'>
 ): Record<string, unknown> {
-  const senderCz = input.senderCitizenDocId.trim().slice(0, 40);
-  const recipientCz = input.recipientCitizenDocId.trim().slice(0, 40);
-  const participants = [senderCz, recipientCz].sort();
+  const isGroup = input.threadType === 'group' && Boolean(input.groupId?.trim());
+  const senderCz = input.senderCitizenDocId.trim().toUpperCase().slice(0, 40);
+  const groupId = isGroup ? (input.groupId || '').trim().slice(0, 40) : undefined;
+  const recipientCz = isGroup
+    ? groupId!
+    : input.recipientCitizenDocId.trim().toUpperCase().slice(0, 40);
+
+  const participants = isGroup
+    ? normalizeCzList([senderCz, ...(input.participants || [])], 30)
+    : [senderCz, recipientCz].sort();
+
+  const readByCitizenDocIds = normalizeCzList(
+    [senderCz, ...(input.readByCitizenDocIds || [])],
+    30
+  );
+
   const payload: Record<string, unknown> = {
-    threadId: makeMessageThreadId(senderCz, recipientCz),
+    threadId: isGroup ? groupId! : makeMessageThreadId(senderCz, recipientCz),
+    threadType: isGroup ? 'group' : 'dm',
     participants,
     senderCitizenDocId: senderCz,
     senderUsername: (input.senderUsername || senderCz).trim().slice(0, 80),
@@ -198,8 +299,12 @@ export function sanitizeMessageForFirestore(
     recipientUsername: (input.recipientUsername || recipientCz).trim().slice(0, 80),
     kind: input.kind,
     readByRecipient: Boolean(input.readByRecipient),
+    readByCitizenDocIds,
     createdAtIso: (input.createdAtIso || new Date().toISOString()).slice(0, 40),
   };
+  if (isGroup && groupId) {
+    payload.groupId = groupId;
+  }
   if (input.text && input.text.trim()) {
     payload.text = input.text.trim().slice(0, 1500);
   }
@@ -275,19 +380,23 @@ export async function sendPlayerTxMessage(
       ? `${(txInfo.amountIon ?? 0).toFixed(1)} ION`
       : `${(txInfo.amountEmr ?? 0).toLocaleString()} EMR`;
 
+  const fromUpper = fromCz.toUpperCase();
+  const toUpper = toCz.toUpperCase();
   const payload = sanitizeMessageForFirestore({
-    threadId: makeMessageThreadId(fromCz, toCz),
-    participants: [fromCz, toCz].sort(),
-    senderCitizenDocId: fromCz,
-    senderUsername: params.senderUsername || fromCz,
-    recipientCitizenDocId: toCz,
-    recipientUsername: params.recipientUsername || toCz,
+    threadId: makeMessageThreadId(fromUpper, toUpper),
+    threadType: 'dm',
+    participants: [fromUpper, toUpper].sort(),
+    senderCitizenDocId: fromUpper,
+    senderUsername: params.senderUsername || fromUpper,
+    recipientCitizenDocId: toUpper,
+    recipientUsername: params.recipientUsername || toUpper,
     kind: 'tx_receipt',
     text: params.note?.trim()
       ? params.note.trim().slice(0, 180)
       : `Paid ${amountSummary} (${txInfo.txId})`,
     txInfo,
     readByRecipient: false,
+    readByCitizenDocIds: [fromUpper],
     createdAtIso,
   });
 

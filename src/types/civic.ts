@@ -1271,6 +1271,8 @@ export interface LegalDocRecord {
 
 export type CivicMessageKind = 'text' | 'share' | 'tx_receipt';
 
+export type CivicMessageThreadType = 'dm' | 'group';
+
 export type CivicMessageShareType =
   | 'legal_doc'
   | 'bill'
@@ -1304,9 +1306,27 @@ export interface CivicMessageTx {
   note?: string;
 }
 
+export interface CivicMessageGroup {
+  id: string;
+  groupId: string;
+  name: string;
+  description?: string;
+  creatorCitizenDocId: string;
+  adminCitizenDocIds: string[];
+  memberCitizenDocIds: string[];
+  memberNames?: Record<string, string>;
+  lastMessageAtIso?: string;
+  lastMessagePreview?: string;
+  createdAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface CivicMessage {
   id: string;
   threadId: string;
+  threadType?: CivicMessageThreadType;
+  groupId?: string;
   participants: string[];
   senderCitizenDocId: string;
   senderUsername: string;
@@ -1317,9 +1337,9 @@ export interface CivicMessage {
   sharedItem?: CivicMessageShare;
   txInfo?: CivicMessageTx;
   readByRecipient: boolean;
+  readByCitizenDocIds?: string[];
   readAt?: string;
   createdAtIso: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
-
