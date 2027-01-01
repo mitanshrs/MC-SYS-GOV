@@ -104,24 +104,51 @@ export interface DirectPhotoSessionCallbacks {
   onError: (message: string) => void;
 }
 
+const createdSignalPaths = new Set<string>();
+
 /**
- * Updates an existing p2pSignals doc while keeping its immutable `createdAt`,
- * or creates it with `createdAt: serverTimestamp()` on first write.
+ * Safely creates or updates a `p2pSignals` doc while preserving its immutable `createdAt`.
+ * New docs MUST use `setDoc` first (calling `updateDoc` on a missing doc causes Firestore
+ * rules to reject with `permission-denied` when evaluating `existing().participants`).
  */
 async function upsertP2pSignalDoc(
   ref: ReturnType<typeof doc>,
   fields: Record<string, unknown>
 ): Promise<void> {
+  const path = ref.path;
+  if (createdSignalPaths.has(path)) {
+    try {
+      await updateDoc(ref, { ...fields, updatedAt: serverTimestamp() });
+      return;
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'not-found' || code === 'permission-denied') {
+        createdSignalPaths.delete(path);
+        await setDoc(ref, {
+          ...fields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        createdSignalPaths.add(path);
+        return;
+      }
+      throw err;
+    }
+  }
+
   try {
-    await updateDoc(ref, { ...fields, updatedAt: serverTimestamp() });
+    await setDoc(ref, {
+      ...fields,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    createdSignalPaths.add(path);
   } catch (err) {
     const code = (err as { code?: string })?.code;
-    if (code === 'not-found') {
-      await setDoc(ref, {
-        ...fields,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    if (code === 'permission-denied' || code === 'already-exists') {
+      // Stale doc already exists from a previous session — update it without altering createdAt
+      await updateDoc(ref, { ...fields, updatedAt: serverTimestamp() });
+      createdSignalPaths.add(path);
       return;
     }
     throw err;
@@ -159,6 +186,8 @@ export class DirectPhotoSession {
   private offerSent = false;
   private answerSent = false;
   private retryCount = 0;
+  private signalListenRetryTimer: number | null = null;
+  private signalListenAttempts = 0;
   private incomingHeader: PhotoHeaderPacket | null = null;
   private incomingChunks: ArrayBuffer[] = [];
   private incomingBytes = 0;
@@ -272,10 +301,30 @@ export class DirectPhotoSession {
     this.retryCount = 0;
     this.callbacks.onStateChange('waiting_peer', 'Waiting for peer to open this chat and turn on P2P...');
 
-    try {
-      await this.writeSignal('ready', this.makeReadyPayload());
-    } catch {
-      this.callbacks.onStateChange('failed', 'Could not announce ready status.');
+    let readyOk = false;
+    let lastReadyErr: unknown = null;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (!this.active) return;
+      try {
+        await this.writeSignal('ready', this.makeReadyPayload());
+        readyOk = true;
+        break;
+      } catch (err) {
+        lastReadyErr = err;
+        const code = (err as { code?: string })?.code;
+        if (code === 'permission-denied' && attempt < 3) {
+          await new Promise((r) => window.setTimeout(r, 900 * (attempt + 1)));
+          continue;
+        }
+        break;
+      }
+    }
+    if (!readyOk) {
+      const code = (lastReadyErr as { code?: string })?.code;
+      this.callbacks.onStateChange(
+        'failed',
+        code ? `Could not announce ready status (${code}).` : 'Could not announce ready status.'
+      );
       this.callbacks.onError('Could not start direct transfer signaling.');
       this.active = false;
       return;
@@ -288,6 +337,13 @@ export class DirectPhotoSession {
       });
     }, READY_HEARTBEAT_MS);
 
+    this.attachSignalListener();
+  }
+
+  private attachSignalListener(): void {
+    if (!this.active) return;
+    this.unsubSignals?.();
+    this.unsubSignals = null;
     const q = query(
       collection(db, 'registries', REGISTRY_ID, 'p2pSignals'),
       where('participants', 'array-contains', this.myCz)
@@ -296,6 +352,7 @@ export class DirectPhotoSession {
     this.unsubSignals = onSnapshot(
       q,
       (snap) => {
+        this.signalListenAttempts = 0;
         if (!this.active) return;
         const now = Date.now();
         let foundFreshPeerReady = false;
@@ -448,11 +505,22 @@ export class DirectPhotoSession {
           void this.handleIncomingIce(rec.payload);
         }
       },
-      () => {
-        if (this.active) {
-          this.clearWatchdog();
-          this.callbacks.onStateChange('failed', 'Signaling channel disconnected.');
+      (err) => {
+        if (!this.active) return;
+        const code = (err as { code?: string })?.code;
+        if (code === 'permission-denied' && this.signalListenAttempts < 8) {
+          this.signalListenAttempts += 1;
+          if (this.signalListenRetryTimer !== null) {
+            window.clearTimeout(this.signalListenRetryTimer);
+          }
+          this.signalListenRetryTimer = window.setTimeout(() => {
+            this.signalListenRetryTimer = null;
+            this.attachSignalListener();
+          }, Math.min(1000 * this.signalListenAttempts, 4000));
+          return;
         }
+        this.clearWatchdog();
+        this.callbacks.onStateChange('failed', 'Signaling channel disconnected.');
       }
     );
   }
@@ -932,6 +1000,10 @@ export class DirectPhotoSession {
       window.clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+    if (this.signalListenRetryTimer !== null) {
+      window.clearTimeout(this.signalListenRetryTimer);
+      this.signalListenRetryTimer = null;
+    }
     this.unsubSignals?.();
     this.unsubSignals = null;
     this.resetPeerConnection();
@@ -940,7 +1012,9 @@ export class DirectPhotoSession {
     const ids = Array.from(this.ownedSignalIds);
     this.ownedSignalIds.clear();
     for (const id of ids) {
-      void deleteDoc(doc(db, 'registries', REGISTRY_ID, 'p2pSignals', id)).catch(() => {
+      const sigRef = doc(db, 'registries', REGISTRY_ID, 'p2pSignals', id);
+      createdSignalPaths.delete(sigRef.path);
+      void deleteDoc(sigRef).catch(() => {
         // ignore
       });
     }
@@ -967,6 +1041,8 @@ export class ChatOpenPresence {
   private peerOpen = false;
   private unsub: (() => void) | null = null;
   private heartbeatTimer: number | null = null;
+  private retryTimer: number | null = null;
+  private listenAttempts = 0;
   private signalDocId: string;
 
   constructor(opts: {
@@ -999,20 +1075,10 @@ export class ChatOpenPresence {
     });
   }
 
-  start(): void {
-    if (this.active) return;
-    this.active = true;
-
-    void this.writeOpenHeartbeat().catch(() => {
-      // non-fatal; retry on heartbeat
-    });
-
-    this.heartbeatTimer = window.setInterval(() => {
-      if (!this.active) return;
-      void this.writeOpenHeartbeat().catch(() => {
-        // non-fatal
-      });
-    }, OPEN_HEARTBEAT_MS);
+  private attachListener(): void {
+    if (!this.active) return;
+    this.unsub?.();
+    this.unsub = null;
 
     const q = query(
       collection(db, 'registries', REGISTRY_ID, 'p2pSignals'),
@@ -1022,6 +1088,7 @@ export class ChatOpenPresence {
     this.unsub = onSnapshot(
       q,
       (snap) => {
+        this.listenAttempts = 0;
         if (!this.active) return;
         const now = Date.now();
         let found = false;
@@ -1045,9 +1112,33 @@ export class ChatOpenPresence {
         }
       },
       () => {
-        // non-fatal
+        if (!this.active || this.listenAttempts >= 10) return;
+        this.listenAttempts += 1;
+        if (this.retryTimer !== null) window.clearTimeout(this.retryTimer);
+        this.retryTimer = window.setTimeout(() => {
+          this.retryTimer = null;
+          this.attachListener();
+        }, Math.min(900 * this.listenAttempts, 4_000));
       }
     );
+  }
+
+  start(): void {
+    if (this.active) return;
+    this.active = true;
+
+    void this.writeOpenHeartbeat().catch(() => {
+      // non-fatal; retry on heartbeat
+    });
+
+    this.heartbeatTimer = window.setInterval(() => {
+      if (!this.active) return;
+      void this.writeOpenHeartbeat().catch(() => {
+        // non-fatal
+      });
+    }, OPEN_HEARTBEAT_MS);
+
+    this.attachListener();
   }
 
   stop(): void {
@@ -1057,9 +1148,15 @@ export class ChatOpenPresence {
       window.clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+    if (this.retryTimer !== null) {
+      window.clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
     this.unsub?.();
     this.unsub = null;
-    void deleteDoc(doc(db, 'registries', REGISTRY_ID, 'p2pSignals', this.signalDocId)).catch(() => {
+    const sigRef = doc(db, 'registries', REGISTRY_ID, 'p2pSignals', this.signalDocId);
+    createdSignalPaths.delete(sigRef.path);
+    void deleteDoc(sigRef).catch(() => {
       // ignore
     });
     if (this.peerOpen) {
@@ -1164,31 +1261,59 @@ export function subscribeLiveChatSignals(
     onChange({ waitingP2pByThread, typingByThread });
   };
 
-  const q = query(
-    collection(db, 'registries', REGISTRY_ID, 'p2pSignals'),
-    where('participants', 'array-contains', myCz)
-  );
+  let stopped = false;
+  let unsub: (() => void) | null = null;
+  let retryTimer: number | null = null;
+  let attempts = 0;
 
-  const unsub = onSnapshot(
-    q,
-    (snap) => {
-      lastDocs = snap.docs.map((d) => ({
-        ...(d.data() as P2pSignalRecord),
-        id: d.id,
-      }));
-      emit();
-    },
-    () => {
-      // non-fatal
-    }
-  );
+  const attach = () => {
+    if (stopped) return;
+    unsub?.();
+    unsub = null;
+
+    const q = query(
+      collection(db, 'registries', REGISTRY_ID, 'p2pSignals'),
+      where('participants', 'array-contains', myCz)
+    );
+
+    unsub = onSnapshot(
+      q,
+      (snap) => {
+        attempts = 0;
+        lastDocs = snap.docs.map((d) => ({
+          ...(d.data() as P2pSignalRecord),
+          id: d.id,
+        }));
+        emit();
+      },
+      (err) => {
+        if (stopped) return;
+        console.warn('Live chat signals listener error:', (err as { code?: string })?.code || err);
+        if (attempts >= 12) return;
+        attempts += 1;
+        if (retryTimer !== null) window.clearTimeout(retryTimer);
+        retryTimer = window.setTimeout(() => {
+          retryTimer = null;
+          attach();
+        }, Math.min(900 * attempts, 4_000));
+      }
+    );
+  };
+
+  attach();
 
   // Periodically expire stale typing/ready indicators without extra Firestore reads
   const pruneTimer = window.setInterval(emit, 3_500);
 
   return () => {
+    stopped = true;
     window.clearInterval(pruneTimer);
-    unsub();
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    unsub?.();
+    unsub = null;
   };
 }
 
@@ -1203,43 +1328,67 @@ export async function writeTypingSignal(opts: {
   myName: string;
   recipientId: string;
   typing: boolean;
-}): Promise<void> {
+}): Promise<boolean> {
   const myCz = opts.myCz.trim().toUpperCase();
   const id = makeSignalId(opts.threadId, 'typing', myCz);
   const ref = doc(db, 'registries', REGISTRY_ID, 'p2pSignals', id);
   if (!opts.typing) {
+    createdSignalPaths.delete(ref.path);
     try {
       await deleteDoc(ref);
     } catch {
       // ignore
     }
-    return;
+    return true;
   }
   const participants = Array.from(
     new Set(opts.participants.map((p) => p.trim().toUpperCase()).filter(Boolean))
   )
     .sort()
     .slice(0, 30);
-  if (participants.length < 2) return;
+  if (participants.length < 2) return false;
+  const payloadFields = {
+    threadId: opts.threadId.slice(0, 90),
+    participants,
+    senderCitizenDocId: myCz,
+    recipientCitizenDocId: opts.recipientId.slice(0, 40),
+    kind: 'typing' as const,
+    payload: JSON.stringify({ typing: true, name: opts.myName.slice(0, 60) }),
+    updatedAtIso: new Date().toISOString(),
+  };
   try {
-    await upsertP2pSignalDoc(ref, {
-      threadId: opts.threadId.slice(0, 90),
-      participants,
-      senderCitizenDocId: myCz,
-      recipientCitizenDocId: opts.recipientId.slice(0, 40),
-      kind: 'typing',
-      payload: JSON.stringify({ typing: true, name: opts.myName.slice(0, 60) }),
-      updatedAtIso: new Date().toISOString(),
-    });
-  } catch {
-    // non-fatal
+    await upsertP2pSignalDoc(ref, payloadFields);
+    return true;
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    // If a group's participant list changed since the last typing signal, recreate the doc cleanly
+    if (code === 'permission-denied') {
+      try {
+        createdSignalPaths.delete(ref.path);
+        await deleteDoc(ref).catch(() => {});
+        await setDoc(ref, {
+          ...payloadFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        createdSignalPaths.add(ref.path);
+        return true;
+      } catch (retryErr) {
+        console.warn('Could not write typing signal:', (retryErr as { code?: string })?.code || retryErr);
+        return false;
+      }
+    }
+    console.warn('Could not write typing signal:', code || err);
+    return false;
   }
 }
 
 export async function clearTypingSignal(threadId: string, myCz: string): Promise<void> {
   const id = makeSignalId(threadId, 'typing', myCz.trim().toUpperCase());
+  const ref = doc(db, 'registries', REGISTRY_ID, 'p2pSignals', id);
+  createdSignalPaths.delete(ref.path);
   try {
-    await deleteDoc(doc(db, 'registries', REGISTRY_ID, 'p2pSignals', id));
+    await deleteDoc(ref);
   } catch {
     // ignore
   }

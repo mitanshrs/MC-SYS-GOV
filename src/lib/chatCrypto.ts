@@ -316,6 +316,42 @@ export function saveLocalPreferredEncMode(citizenDocId: string, mode: ChatEncryp
   }
 }
 
+export const CHAT_THREAD_MODE_STORAGE_PREFIX = 'civic_chat_thread_enc_modes_';
+
+export function loadLocalThreadEncModes(citizenDocId: string): Record<string, ChatEncryptionMode> {
+  try {
+    const raw = localStorage.getItem(
+      `${CHAT_THREAD_MODE_STORAGE_PREFIX}${citizenDocId.trim().toUpperCase()}`
+    );
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, ChatEncryptionMode> = {};
+    for (const [tid, val] of Object.entries(parsed)) {
+      if (val === 'none' || val === 'cz' || val === 'device') {
+        out[tid] = val;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalThreadEncModes(
+  citizenDocId: string,
+  modes: Record<string, ChatEncryptionMode>
+): void {
+  try {
+    localStorage.setItem(
+      `${CHAT_THREAD_MODE_STORAGE_PREFIX}${citizenDocId.trim().toUpperCase()}`,
+      JSON.stringify(modes)
+    );
+  } catch {
+    // ignore
+  }
+}
+
 export function loadLocalMessageArchive(citizenDocId: string): CivicMessage[] {
   try {
     const raw = localStorage.getItem(`${LOCAL_ARCHIVE_STORAGE_PREFIX}${citizenDocId.trim().toUpperCase()}`);

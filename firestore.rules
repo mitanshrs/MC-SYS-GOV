@@ -1993,7 +1993,6 @@ service cloud.firestore {
         allow update: if isSignedIn() && isValidId(registryId) && isValidId(messageId)
           && activeChatCz(registryId) != ''
           && activeChatCz(registryId) in existing().participants
-          && isValidMessage(incoming())
           && incoming().threadId == existing().threadId
           && incoming().participants == existing().participants
           && incoming().senderCitizenDocId == existing().senderCitizenDocId
@@ -2003,50 +2002,61 @@ service cloud.firestore {
           && isValidImmutableCreatedAt()
           && incoming().updatedAt == request.time
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'readByRecipient', 'readAt', 'readByCitizenDocIds', 'createdAt', 'updatedAt'
-            ])
-            || (
-              // One-way upgrade from CZ Encryption -> Device Encryption+ after message is read
-              existing().get('encrypted', false) == true
-              && existing().get('encryptionMode', '') == 'cz'
-              && existing().get('upgradeToPlusPending', false) == true
-              && incoming().encrypted == true
-              && incoming().encryptionMode == 'device'
-              && incoming().encryptionLabel == 'Using Encryption+'
-              && incoming().upgradeToPlusPending == false
-              && (
-                (existing().get('threadType', 'dm') == 'dm' && incoming().readByRecipient == true)
-                || (existing().get('threadType', 'dm') == 'group' && incoming().get('readByCitizenDocIds', []).size() >= existing().participants.size())
-              )
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'encryptionMode', 'encryptionLabel', 'ciphertext', 'iv', 'wrappedKeys',
-                'upgradeToPlusPending', 'convertedToPlusAtIso',
-                'readByRecipient', 'readAt', 'readByCitizenDocIds', 'updatedAt'
-              ])
-            )
-            || (
-              // Per-participant emoji reaction (only modify own CZ ID key)
+            (
+              // Per-participant emoji reaction (only modify own CZ ID key; safe on legacy messages & missing/null maps)
               incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt'])
-              && incoming().get('reactions', {}).diff(existing().get('reactions', {})).affectedKeys().hasOnly([activeChatCz(registryId)])
+              && incoming().get('reactions', {}) is map
+              && incoming().get('reactions', {}).size() <= 30
+              && (
+                !(existing().get('reactions', null) is map)
+                ? incoming().get('reactions', {}).keys().hasOnly([activeChatCz(registryId)])
+                : incoming().get('reactions', {}).diff(existing().get('reactions', {})).affectedKeys().hasOnly([activeChatCz(registryId)])
+              )
               && (
                 !(activeChatCz(registryId) in incoming().get('reactions', {}))
                 || (
                   incoming().get('reactions', {})[activeChatCz(registryId)] is string
                   && incoming().get('reactions', {})[activeChatCz(registryId)].size() >= 1
-                  && incoming().get('reactions', {})[activeChatCz(registryId)].size() <= 16
+                  && incoming().get('reactions', {})[activeChatCz(registryId)].size() <= 32
                 )
               )
             )
             || (
-              // Delete-for-me / local-archive acknowledgement (only add own CZ ID to tracking lists)
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'deletedForCitizenDocIds', 'archivedLocallyByCitizenDocIds', 'updatedAt'
-              ])
-              && incoming().get('deletedForCitizenDocIds', []).hasAll(existing().get('deletedForCitizenDocIds', []))
-              && incoming().get('deletedForCitizenDocIds', []).removeAll(existing().get('deletedForCitizenDocIds', [])).hasOnly([activeChatCz(registryId)])
-              && incoming().get('archivedLocallyByCitizenDocIds', []).hasAll(existing().get('archivedLocallyByCitizenDocIds', []))
-              && incoming().get('archivedLocallyByCitizenDocIds', []).removeAll(existing().get('archivedLocallyByCitizenDocIds', [])).hasOnly([activeChatCz(registryId)])
+              isValidMessage(incoming())
+              && (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'readByRecipient', 'readAt', 'readByCitizenDocIds', 'createdAt', 'updatedAt'
+                ])
+                || (
+                  // One-way upgrade from CZ Encryption -> Device Encryption+ after message is read
+                  existing().get('encrypted', false) == true
+                  && existing().get('encryptionMode', '') == 'cz'
+                  && existing().get('upgradeToPlusPending', false) == true
+                  && incoming().encrypted == true
+                  && incoming().encryptionMode == 'device'
+                  && incoming().encryptionLabel == 'Using Encryption+'
+                  && incoming().upgradeToPlusPending == false
+                  && (
+                    (existing().get('threadType', 'dm') == 'dm' && incoming().readByRecipient == true)
+                    || (existing().get('threadType', 'dm') == 'group' && incoming().get('readByCitizenDocIds', []).size() >= existing().participants.size())
+                  )
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'encryptionMode', 'encryptionLabel', 'ciphertext', 'iv', 'wrappedKeys',
+                    'upgradeToPlusPending', 'convertedToPlusAtIso',
+                    'readByRecipient', 'readAt', 'readByCitizenDocIds', 'updatedAt'
+                  ])
+                )
+                || (
+                  // Delete-for-me / local-archive acknowledgement (only add own CZ ID to tracking lists)
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'deletedForCitizenDocIds', 'archivedLocallyByCitizenDocIds', 'updatedAt'
+                  ])
+                  && incoming().get('deletedForCitizenDocIds', []).hasAll(existing().get('deletedForCitizenDocIds', []))
+                  && incoming().get('deletedForCitizenDocIds', []).removeAll(existing().get('deletedForCitizenDocIds', [])).hasOnly([activeChatCz(registryId)])
+                  && incoming().get('archivedLocallyByCitizenDocIds', []).hasAll(existing().get('archivedLocallyByCitizenDocIds', []))
+                  && incoming().get('archivedLocallyByCitizenDocIds', []).removeAll(existing().get('archivedLocallyByCitizenDocIds', [])).hasOnly([activeChatCz(registryId)])
+                )
+              )
             )
           );
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(messageId)

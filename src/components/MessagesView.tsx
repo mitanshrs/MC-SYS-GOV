@@ -42,7 +42,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { deleteDoc, deleteField, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { FieldPath, deleteDoc, deleteField, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useCivic } from '../context/CivicContext';
 import type {
@@ -68,14 +68,14 @@ import {
   importRsaPrivateKey,
   loadDeviceKeyPair,
   loadLocalMessageArchive,
-  loadLocalPreferredEncMode,
+  loadLocalThreadEncModes,
   mergeCitizenDeviceKeyEntry,
   mergeMessagesWithArchive,
   RecipientKeyInfo,
   removeDeviceKeyPair,
   saveDeviceKeyPair,
   saveLocalMessageArchive,
-  saveLocalPreferredEncMode,
+  saveLocalThreadEncModes,
   StoredChatKeyPair,
 } from '../lib/chatCrypto';
 import {
@@ -223,9 +223,10 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   // Encryption Keys, Multi-Device & Local Archive State
   const myDeviceId = useMemo(() => getOrCreateLocalDeviceId(), []);
   const [showEncryptionModal, setShowEncryptionModal] = useState(false);
-  const [activeEncMode, setActiveEncMode] = useState<ChatEncryptionMode>(
-    () => loadLocalPreferredEncMode(citizen.docId) || citizen.chatEncryptionMode || 'cz'
+  const [threadEncModes, setThreadEncModes] = useState<Record<string, ChatEncryptionMode>>(
+    () => loadLocalThreadEncModes(citizen.docId)
   );
+  const activeThreadIdRef = useRef<string | null>(null);
   const [czKeyPair, setCzKeyPair] = useState<StoredChatKeyPair | null>(null);
   const [czPrivateKeyObj, setCzPrivateKeyObj] = useState<CryptoKey | null>(null);
   const [deviceKeyPair, setDeviceKeyPair] = useState<StoredChatKeyPair | null>(null);
@@ -259,11 +260,12 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   });
   const [directTypingByThread, setDirectTypingByThread] = useState<Record<string, boolean>>({});
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
+  const [pendingReactions, setPendingReactions] = useState<Record<string, string | null>>({});
   const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
   const [deletingChat, setDeletingChat] = useState(false);
   const presenceRef = useRef<ChatOpenPresence | null>(null);
   const autoUpgradedThreadsRef = useRef<Set<string>>(new Set());
-  const manualModeChoiceRef = useRef<ChatEncryptionMode | null>(null);
+  const manualThreadModeRef = useRef<Record<string, ChatEncryptionMode>>({});
   const autoDeviceKeyInFlightRef = useRef(false);
   const p2pSessionRef = useRef<DirectPhotoSession | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -380,7 +382,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     setPeerChatOpen(false);
     autoUpgradedThreadsRef.current.clear();
     convertingMsgIdsRef.current.clear();
-    manualModeChoiceRef.current = null;
+    manualThreadModeRef.current = {};
 
     void p2pSessionRef.current?.stop();
     p2pSessionRef.current = null;
@@ -410,9 +412,35 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     decCacheKeyRef.current = {};
     setDecryptedMap({});
     setArchiveMessages(loadLocalMessageArchive(myCz));
-    setActiveEncMode(loadLocalPreferredEncMode(myCz) || citizen.chatEncryptionMode || 'cz');
+    setThreadEncModes(loadLocalThreadEncModes(myCz));
     void loadLocalPhotosFresh(myCz);
   }, [myCz, revokeAllObjectUrls, loadLocalPhotosFresh]);
+
+  const setThreadEncMode = useCallback(
+    (threadId: string, mode: ChatEncryptionMode) => {
+      setThreadEncModes((prev) => {
+        if (prev[threadId] === mode) return prev;
+        const next = { ...prev, [threadId]: mode };
+        saveLocalThreadEncModes(myCz, next);
+        return next;
+      });
+    },
+    [myCz]
+  );
+
+  const clearThreadEncMode = useCallback(
+    (threadId: string) => {
+      delete manualThreadModeRef.current[threadId];
+      setThreadEncModes((prev) => {
+        if (!(threadId in prev)) return prev;
+        const next = { ...prev };
+        delete next[threadId];
+        saveLocalThreadEncModes(myCz, next);
+        return next;
+      });
+    },
+    [myCz]
+  );
 
   const buildDeviceEntry = useCallback(
     (pair: StoredChatKeyPair): CitizenDeviceKeyEntry => {
@@ -551,13 +579,13 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         {
           chatDeviceKeys: mergedDevices,
           chatDevicePublicKeyJwk: pair.publicKeyJwk,
-          chatEncryptionMode: 'device',
           chatKeyUpdatedAt: new Date().toISOString(),
         },
         false
       );
-      saveLocalPreferredEncMode(myCz, 'device');
-      setActiveEncMode('device');
+      if (activeThreadIdRef.current) {
+        setThreadEncMode(activeThreadIdRef.current, 'device');
+      }
       notify('Device Encryption+ key registered on this device.', 'success');
       return pair;
     } catch {
@@ -566,7 +594,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     } finally {
       setKeyBusy(false);
     }
-  }, [myCz, myDeviceId, citizen.id, citizen.chatDeviceKeys, buildDeviceEntry, upsertDoc, notify]);
+  }, [myCz, myDeviceId, citizen.id, citizen.chatDeviceKeys, buildDeviceEntry, setThreadEncMode, upsertDoc, notify]);
 
   const handleRenameDevice = useCallback(
     async (newLabel: string) => {
@@ -634,39 +662,32 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
 
   const handleSelectEncMode = useCallback(
     async (mode: ChatEncryptionMode) => {
-      manualModeChoiceRef.current = mode;
+      const tid = activeThreadIdRef.current;
+      if (!tid) {
+        notify('Open a chat to change its encryption mode.', 'info');
+        return;
+      }
+      manualThreadModeRef.current[tid] = mode;
       if (mode === 'device' && !deviceKeyPair) {
         await handleGenerateDeviceKey();
         return;
       }
       setKeyBusy(true);
       try {
-        saveLocalPreferredEncMode(myCz, mode);
-        setActiveEncMode(mode);
-        await upsertDoc(
-          'citizens',
-          citizen.id,
-          {
-            chatEncryptionMode: mode,
-            chatKeyUpdatedAt: new Date().toISOString(),
-          },
-          false
-        );
+        setThreadEncMode(tid, mode);
         notify(
           mode === 'none'
-            ? 'Encryption off — messages will be sent as Plain Text.'
+            ? 'This chat is now Plain Text (other chats unchanged).'
             : mode === 'device'
-              ? 'Plus active — sent via CZ first (unread-safe), auto-converts to Encryption+ once read.'
-              : 'Normal active — encrypted with your CZ ID key (multi-device).',
+              ? 'This chat is now Encryption+ — unread-safe CZ first, upgrades to device-only once read.'
+              : 'This chat is now Normal Encryption (CZ ID key, multi-device).',
           'success'
         );
-      } catch {
-        // non-fatal, local preference already saved
       } finally {
         setKeyBusy(false);
       }
     },
-    [deviceKeyPair, handleGenerateDeviceKey, myCz, citizen.id, upsertDoc, notify]
+    [deviceKeyPair, handleGenerateDeviceKey, setThreadEncMode, notify]
   );
 
   const handleImportBundle = useCallback(
@@ -687,8 +708,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         const priv = await importRsaPrivateKey(normalized.privateKeyJwk);
         setDeviceKeyPair(normalized);
         setDevicePrivateKeyObj(priv);
-        saveLocalPreferredEncMode(myCz, 'device');
-        setActiveEncMode('device');
         decCacheKeyRef.current = {};
         setDecryptedMap({});
 
@@ -715,7 +734,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           {
             chatDeviceKeys: mergedDevices,
             chatDevicePublicKeyJwk: normalized.publicKeyJwk,
-            chatEncryptionMode: 'device',
             chatKeyUpdatedAt: new Date().toISOString(),
           },
           false
@@ -761,9 +779,14 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           setDevicePrivateKeyObj(null);
           decCacheKeyRef.current = {};
           setDecryptedMap({});
-          manualModeChoiceRef.current = 'cz';
-          saveLocalPreferredEncMode(myCz, 'cz');
-          setActiveEncMode('cz');
+          setThreadEncModes((prev) => {
+            const next: Record<string, ChatEncryptionMode> = {};
+            for (const [tid, mode] of Object.entries(prev)) {
+              next[tid] = mode === 'device' ? 'cz' : mode;
+            }
+            saveLocalThreadEncModes(myCz, next);
+            return next;
+          });
           const nextList = (citizen.chatDeviceKeys || []).filter(
             (d) => !targetIds.has(d.deviceId)
           );
@@ -773,7 +796,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
             {
               chatDeviceKeys: nextList,
               chatDevicePublicKeyJwk: nextList.length > 0 ? nextList[0].publicKeyJwk : '',
-              chatEncryptionMode: 'cz',
               chatKeyUpdatedAt: new Date().toISOString(),
             },
             false
@@ -1099,6 +1121,29 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     };
   }, [activeSelection, citizen.docId, threads, citizenLookup]);
 
+  activeThreadIdRef.current = activeThread?.threadId || null;
+
+  const getThreadEncMode = useCallback(
+    (threadId: string, threadMessages?: CivicMessage[]): ChatEncryptionMode => {
+      const explicit = threadEncModes[threadId];
+      if (explicit) return explicit;
+      if (
+        threadMessages &&
+        threadMessages.some(
+          (m) => m.encrypted && (m.encryptionMode === 'device' || m.upgradeToPlusPending === true)
+        )
+      ) {
+        return 'device';
+      }
+      return 'cz';
+    },
+    [threadEncModes]
+  );
+
+  const activeEncMode: ChatEncryptionMode = activeThread
+    ? getThreadEncMode(activeThread.threadId, activeThread.messages)
+    : 'cz';
+
   const activeGroup =
     activeThread?.kind === 'group' && activeThread.group
       ? myGroupMap.get(activeThread.group.groupId) || activeThread.group
@@ -1276,7 +1321,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     };
   }, [activeThread?.threadId, activeThread?.kind, activeThread?.peerCzDocId, myCz]);
 
-  // Automatically create Device Encryption+ key & upgrade to Plus when BOTH users have this DM open
+  // Automatically create Device Encryption+ key & upgrade ONLY THIS chat to Plus when BOTH users have it open
   useEffect(() => {
     if (
       !peerChatOpen ||
@@ -1286,16 +1331,15 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     ) {
       return;
     }
-    // Respect explicit manual selection of None (plain text) or Normal (CZ)
-    if (
-      activeEncMode === 'none' ||
-      manualModeChoiceRef.current === 'none' ||
-      manualModeChoiceRef.current === 'cz'
-    ) {
+    const threadId = activeThread.threadId;
+    const threadTitle = activeThread.title;
+
+    // Respect explicit manual selection of None (plain text) or Normal (CZ) for THIS chat
+    const manualChoice = manualThreadModeRef.current[threadId];
+    if (manualChoice === 'none' || manualChoice === 'cz' || threadEncModes[threadId] === 'none') {
       return;
     }
 
-    const threadId = activeThread.threadId;
     if (autoUpgradedThreadsRef.current.has(threadId)) return;
     if (autoDeviceKeyInFlightRef.current) return;
 
@@ -1308,7 +1352,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
             d.publicKeyJwk === deviceKeyPair.publicKeyJwk
         )
     );
-    const needsModeSwitch = activeEncMode !== 'device' || citizen.chatEncryptionMode !== 'device';
+    const needsModeSwitch = threadEncModes[threadId] !== 'device';
 
     if (!needsNewKey && !needsRegistration && !needsModeSwitch) {
       autoUpgradedThreadsRef.current.add(threadId);
@@ -1333,29 +1377,32 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           setDevicePrivateKeyObj(priv);
           createdNew = true;
         }
-        saveLocalPreferredEncMode(myCz, 'device');
-        setActiveEncMode('device');
-        const mergedDevices = mergeCitizenDeviceKeyEntry(
-          citizen.chatDeviceKeys,
-          buildDeviceEntry(pair)
-        );
-        await upsertDoc(
-          'citizens',
-          citizen.id,
-          {
-            chatDeviceKeys: mergedDevices,
-            chatDevicePublicKeyJwk: pair.publicKeyJwk,
-            chatEncryptionMode: 'device',
-            chatKeyUpdatedAt: new Date().toISOString(),
-          },
-          false
-        ).catch(() => {});
-        autoUpgradedThreadsRef.current.add(threadId);
-        if (createdNew) {
-          notify('Both open — Encryption+ key auto-registered on this device.', 'success');
+        if (needsNewKey || needsRegistration) {
+          const mergedDevices = mergeCitizenDeviceKeyEntry(
+            citizen.chatDeviceKeys,
+            buildDeviceEntry(pair)
+          );
+          await upsertDoc(
+            'citizens',
+            citizen.id,
+            {
+              chatDeviceKeys: mergedDevices,
+              chatDevicePublicKeyJwk: pair.publicKeyJwk,
+              chatKeyUpdatedAt: new Date().toISOString(),
+            },
+            false
+          ).catch(() => {});
         }
+        setThreadEncMode(threadId, 'device');
+        autoUpgradedThreadsRef.current.add(threadId);
+        notifyRef.current(
+          createdNew
+            ? `Both open — "${threadTitle}" upgraded to Encryption+ and device key created.`
+            : `Both open — "${threadTitle}" upgraded to Encryption+.`,
+          'success'
+        );
       } catch {
-        // non-fatal; stays on CZ Encryption
+        // non-fatal; this chat stays on Normal CZ Encryption
       } finally {
         autoDeviceKeyInFlightRef.current = false;
       }
@@ -1365,16 +1412,16 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     activeThread?.threadId,
     activeThread?.kind,
     activeThread?.peerCzDocId,
+    activeThread?.title,
     deviceKeyPair,
-    activeEncMode,
+    threadEncModes,
     citizen.id,
     citizen.chatDeviceKeys,
-    citizen.chatEncryptionMode,
     myCz,
     myDeviceId,
     buildDeviceEntry,
+    setThreadEncMode,
     upsertDoc,
-    notify,
   ]);
 
   // Manage live WebRTC Direct Photo Session when user toggles Ready in a DM chat
@@ -2050,6 +2097,11 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         myName: citizen.username,
         recipientId,
         typing: true,
+      }).then((ok) => {
+        if (!ok && activeTypingThreadRef.current === threadId) {
+          activeTypingThreadRef.current = null;
+          lastTypingSentAtRef.current = 0;
+        }
       });
     }
 
@@ -2186,11 +2238,25 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     }
   };
 
+  const getEffectiveReactions = (m: CivicMessage): Record<string, string> => {
+    const base: Record<string, string> =
+      m.reactions && typeof m.reactions === 'object' && !Array.isArray(m.reactions)
+        ? { ...m.reactions }
+        : {};
+    if (Object.prototype.hasOwnProperty.call(pendingReactions, m.id)) {
+      const pending = pendingReactions[m.id];
+      if (pending) base[myCz] = pending;
+      else delete base[myCz];
+    }
+    return base;
+  };
+
   const handleToggleReaction = async (msg: CivicMessage, emoji: string) => {
     setReactionPickerMsgId(null);
-    const current = msg.reactions?.[myCz];
+    const effective = getEffectiveReactions(msg);
+    const current = effective[myCz];
     const nextEmoji = current === emoji ? null : emoji;
-    const nextReactions: Record<string, string> = { ...(msg.reactions || {}) };
+    const nextReactions: Record<string, string> = { ...effective };
     if (nextEmoji) nextReactions[myCz] = nextEmoji;
     else delete nextReactions[myCz];
 
@@ -2207,14 +2273,43 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       return;
     }
 
+    // Optimistic UI update immediately
+    setPendingReactions((prev) => ({ ...prev, [msg.id]: nextEmoji }));
+
+    const msgRef = doc(db, 'registries', 'main', 'messages', msg.id);
+    const hasValidReactionsMap =
+      Boolean(msg.reactions) &&
+      typeof msg.reactions === 'object' &&
+      !Array.isArray(msg.reactions);
+
     try {
-      // Atomic field-level update so concurrent reactions from other users never collide
-      await updateDoc(doc(db, 'registries', 'main', 'messages', msg.id), {
-        [`reactions.${myCz}`]: nextEmoji ?? deleteField(),
-        updatedAt: serverTimestamp(),
+      if (!hasValidReactionsMap) {
+        await updateDoc(msgRef, {
+          reactions: nextEmoji ? { [myCz]: nextEmoji } : {},
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        // Atomic field-level update using FieldPath so concurrent reactions never collide
+        await updateDoc(
+          msgRef,
+          new FieldPath('reactions', myCz),
+          nextEmoji ?? deleteField(),
+          'updatedAt',
+          serverTimestamp()
+        );
+      }
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      console.warn('Could not update reaction:', code || err);
+      setPendingReactions((prev) => {
+        const next = { ...prev };
+        delete next[msg.id];
+        return next;
       });
-    } catch {
-      notify('Could not update reaction.', 'error');
+      notify(
+        code ? `Could not update reaction (${code}).` : 'Could not update reaction.',
+        'error'
+      );
     }
   };
 
@@ -2322,6 +2417,8 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         return next;
       });
       handleClearThreadDirectPhotos(threadId);
+      clearThreadEncMode(threadId);
+      autoUpgradedThreadsRef.current.delete(threadId);
       stopMyTypingNow();
       setConfirmDeleteChat(false);
       setActiveSelection(null);
@@ -2375,6 +2472,8 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         return next;
       });
       handleClearThreadDirectPhotos(threadId);
+      clearThreadEncMode(threadId);
+      autoUpgradedThreadsRef.current.delete(threadId);
       stopMyTypingNow();
       setConfirmDeleteChat(false);
       setActiveSelection(null);
@@ -2637,6 +2736,8 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         return next;
       });
       handleClearThreadDirectPhotos(gid);
+      clearThreadEncMode(gid);
+      autoUpgradedThreadsRef.current.delete(gid);
       stopMyTypingNow();
       setShowGroupInfo(false);
       setActiveSelection(null);
@@ -2940,7 +3041,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥'];
 
   const renderReactionControls = (m: CivicMessage, isMine: boolean) => {
-    const reactions = m.reactions || {};
+    const reactions = getEffectiveReactions(m);
     const grouped = new Map<string, string[]>();
     for (const [cz, emoji] of Object.entries(reactions)) {
       if (!emoji) continue;
@@ -3122,6 +3223,35 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     return list;
   }, [activeThread, liveSignals.typingByThread, directTypingByThread]);
 
+  // Keep typing bubbles visible when someone starts typing
+  useEffect(() => {
+    if (!activeThread || activeTypingUsers.length === 0) return;
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [activeThread?.threadId, activeTypingUsers.length]);
+
+  // Clear optimistic reaction entries once Firestore snapshot matches them
+  useEffect(() => {
+    setPendingReactions((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      let changed = false;
+      const next = { ...prev };
+      for (const id of keys) {
+        const cloud = messages.find((m) => m.id === id);
+        if (!cloud) continue;
+        const actual =
+          cloud.reactions && typeof cloud.reactions === 'object'
+            ? (cloud.reactions[myCz] ?? null)
+            : null;
+        if (actual === prev[id]) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [messages, myCz]);
+
   const activePeerWaitingP2p = useMemo(() => {
     if (!activeThread || activeThread.kind !== 'dm') return null;
     return liveSignals.waitingP2pByThread[activeThread.threadId] || null;
@@ -3160,26 +3290,34 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                 type="button"
                 onClick={() => setShowEncryptionModal(true)}
                 className={`text-[11px] font-semibold truncate flex items-center gap-1 cursor-pointer hover:underline ${
-                  activeEncMode === 'device'
-                    ? 'text-indigo-700'
-                    : activeEncMode === 'none'
-                      ? 'text-slate-600'
-                      : 'text-emerald-800'
+                  activeThread
+                    ? activeEncMode === 'device'
+                      ? 'text-indigo-700'
+                      : activeEncMode === 'none'
+                        ? 'text-slate-600'
+                        : 'text-emerald-800'
+                    : 'text-emerald-800'
                 }`}
               >
-                {activeEncMode === 'device' ? (
-                  <ShieldCheck className="w-3 h-3 shrink-0" />
-                ) : activeEncMode === 'none' ? (
-                  <ShieldOff className="w-3 h-3 shrink-0" />
+                {activeThread ? (
+                  activeEncMode === 'device' ? (
+                    <ShieldCheck className="w-3 h-3 shrink-0" />
+                  ) : activeEncMode === 'none' ? (
+                    <ShieldOff className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <Lock className="w-3 h-3 shrink-0" />
+                  )
                 ) : (
                   <Lock className="w-3 h-3 shrink-0" />
                 )}
                 <span className="truncate">
-                  {activeEncMode === 'device'
-                    ? 'Plus · Encryption+'
-                    : activeEncMode === 'none'
-                      ? 'None · Plain Text'
-                      : 'Normal · CZ ID'}
+                  {activeThread
+                    ? activeEncMode === 'device'
+                      ? 'This chat · Encryption+'
+                      : activeEncMode === 'none'
+                        ? 'This chat · Plain Text'
+                        : 'This chat · Encrypted'
+                    : 'Per-chat · Encrypted default'}
                 </span>
               </button>
             </div>
@@ -3316,6 +3454,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                   Boolean(directTypingByThread[t.threadId]);
                 const peerWaiting =
                   t.kind === 'dm' && Boolean(liveSignals.waitingP2pByThread[t.threadId]);
+                const threadMode = getThreadEncMode(t.threadId, t.messages);
                 return (
                   <button
                     key={t.key}
@@ -3347,8 +3486,19 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                       </div>
                       <p className="text-[10px] font-mono text-slate-400 truncate flex items-center gap-1">
                         <span className="truncate">{t.subtitle}</span>
-                        {t.lastMessage?.encryptionLabel === 'Using Encryption+' && (
-                          <ShieldCheck className="w-2.5 h-2.5 text-indigo-600 shrink-0" />
+                        {threadMode === 'device' ? (
+                          <span className="inline-flex items-center gap-0.5 text-indigo-700 shrink-0" title="Encryption+">
+                            <ShieldCheck className="w-2.5 h-2.5" />
+                            <span className="text-[9px] font-sans font-semibold">+</span>
+                          </span>
+                        ) : threadMode === 'none' ? (
+                          <span className="inline-flex items-center gap-0.5 text-slate-500 shrink-0" title="Plain Text">
+                            <ShieldOff className="w-2.5 h-2.5" />
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-0.5 text-emerald-700 shrink-0" title="Encrypted (CZ ID)">
+                            <Lock className="w-2.5 h-2.5" />
+                          </span>
                         )}
                         {peerWaiting && (
                           <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-sans font-semibold rounded bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
@@ -3586,10 +3736,10 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                   className="text-[10px] font-medium text-slate-600 hover:text-slate-900 truncate cursor-pointer text-left"
                 >
                   {activeEncMode === 'none'
-                    ? 'Plain text stored in database'
+                    ? 'This chat: plain text stored in database'
                     : activeEncMode === 'cz'
-                      ? 'CZ ID key · Multi-device readable'
-                      : 'Unread-safe CZ → Device Encryption+ after read'}
+                      ? 'This chat: Encrypted · upgrades to + when both open'
+                      : 'This chat: Encryption+ (device-only after read)'}
                 </button>
               </div>
 

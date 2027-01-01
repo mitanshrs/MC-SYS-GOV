@@ -393,7 +393,12 @@ export function ChatEncryptionModal({
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {/* Encryption Mode Selector (None / Normal / Plus) */}
           <div className="space-y-2.5">
-            <h4 className="text-xs font-bold text-slate-900">Choose Encryption Type</h4>
+            <div>
+              <h4 className="text-xs font-bold text-slate-900">Choose Encryption Type (This Chat)</h4>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Each chat has its own encryption setting. New chats start on Normal and automatically upgrade to Plus when both people open the chat at the same time.
+              </p>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {/* None (Plain Text) */}
               <button
