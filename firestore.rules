@@ -771,8 +771,8 @@ service cloud.firestore {
         && isValidOptionalBool(data, 'upgradeToPlusPending')
         && isValidOptionalString(data, 'convertedToPlusAtIso', 40)
         && isValidOptionalString(data, 'text', 1500)
-        && (!('text' in data) || !data.text.matches('.*data:(image|video|audio|application/octet-stream)/.*'))
-        && (!('ciphertext' in data) || !data.ciphertext.matches('.*data:(image|video|audio|application/octet-stream)/.*'))
+        && (!('text' in data) || data.text == null || !data.text.matches('.*data:(image|video|audio|application/octet-stream)/.*'))
+        && (!('ciphertext' in data) || data.ciphertext == null || !data.ciphertext.matches('.*data:(image|video|audio|application/octet-stream)/.*'))
         && (!('sharedItem' in data) || isValidMessageSharedItem(data.sharedItem))
         && (!('txInfo' in data) || isValidMessageTxInfo(data.txInfo))
         && (!('photoInfo' in data) || isValidMessagePhotoInfo(data.photoInfo))
@@ -1541,14 +1541,14 @@ service cloud.firestore {
               && (
                 activeChatCz(registryId) == existing().docId.upper()
                 || (
-                  existing().get('chatCzPublicKeyJwk', '') == ''
+                  existing().get('chatCzPublicKeyJwk', '') in ['', null]
                   && incoming().diff(existing()).affectedKeys().hasOnly(['chatCzPublicKeyJwk', 'chatKeyUpdatedAt', 'updatedAt'])
                 )
               )
             )
             || (
               isValidCitizen(incoming())
-              && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'pinMode', 'otpPinDigits', 'otpPinSeed', 'otpPinLockedHash', 'otpPinLockedWindow', 'otpPinLockedUntil', 'otpPinLockedForAction', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'defaultSendSourceKey', 'defaultPayNumSourceKey', 'defaultBillsBankAccountId', 'defaultBillsTaxCurrency', 'chatEncryptionMode', 'chatCzPublicKeyJwk', 'chatDevicePublicKeyJwk', 'chatDeviceKeys', 'chatKeyUpdatedAt', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'setupCode', 'setupClaimed', 'passwordHash', 'passwordSet', 'bankPinHash', 'bankPinSet', 'pinMode', 'otpPinDigits', 'otpPinSeed', 'otpPinLockedHash', 'otpPinLockedWindow', 'otpPinLockedUntil', 'otpPinLockedForAction', 'deviceAuthEnabled', 'passkeys', 'agentAccessCode', 'authorizedAgentGrants', 'defaultBankAccountId', 'defaultPayMethod', 'defaultQuickPayCardId', 'defaultSendSourceKey', 'defaultPayNumSourceKey', 'defaultBillsBankAccountId', 'defaultBillsTaxCurrency', 'homeAreaCode', 'standing', 'bannedCityCodes', 'civicRecords', 'approvedByMark', 'approvalStatus', 'createdAt', 'updatedAt'])
             )
           );
         allow delete: if isSignedIn() && isValidId(registryId) && isValidId(citizenId) && (isRegistryMember(registryId) || isAdmin());

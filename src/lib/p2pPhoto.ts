@@ -6,6 +6,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import { db } from './firebase';
@@ -104,6 +105,30 @@ export interface DirectPhotoSessionCallbacks {
 }
 
 /**
+ * Updates an existing p2pSignals doc while keeping its immutable `createdAt`,
+ * or creates it with `createdAt: serverTimestamp()` on first write.
+ */
+async function upsertP2pSignalDoc(
+  ref: ReturnType<typeof doc>,
+  fields: Record<string, unknown>
+): Promise<void> {
+  try {
+    await updateDoc(ref, { ...fields, updatedAt: serverTimestamp() });
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'not-found') {
+      await setDoc(ref, {
+        ...fields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+    throw err;
+  }
+}
+
+/**
  * Direct browser-to-browser WebRTC DataChannel photo transfer session.
  * Firestore (`p2pSignals`) is used strictly for ephemeral SDP/ICE/ready signaling
  * — zero image bytes or base64 data ever touch the server.
@@ -157,7 +182,7 @@ export class DirectPhotoSession {
     const id = makeSignalId(this.threadId, kind, this.myCz, suffix);
     this.ownedSignalIds.add(id);
     const ref = doc(db, 'registries', REGISTRY_ID, 'p2pSignals', id);
-    await setDoc(ref, {
+    await upsertP2pSignalDoc(ref, {
       threadId: this.threadId,
       participants: this.participants,
       senderCitizenDocId: this.myCz,
@@ -165,8 +190,6 @@ export class DirectPhotoSession {
       kind,
       payload: payload.slice(0, 8000),
       updatedAtIso: new Date().toISOString(),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
     });
   }
 
@@ -694,7 +717,7 @@ export class ChatOpenPresence {
 
   private async writeOpenHeartbeat(): Promise<void> {
     const ref = doc(db, 'registries', REGISTRY_ID, 'p2pSignals', this.signalDocId);
-    await setDoc(ref, {
+    await upsertP2pSignalDoc(ref, {
       threadId: this.threadId,
       participants: this.participants,
       senderCitizenDocId: this.myCz,
@@ -702,8 +725,6 @@ export class ChatOpenPresence {
       kind: 'ready',
       payload: JSON.stringify({ chatOpen: true, photoReady: false }),
       updatedAtIso: new Date().toISOString(),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
     });
   }
 
@@ -930,7 +951,7 @@ export async function writeTypingSignal(opts: {
     .slice(0, 30);
   if (participants.length < 2) return;
   try {
-    await setDoc(ref, {
+    await upsertP2pSignalDoc(ref, {
       threadId: opts.threadId.slice(0, 90),
       participants,
       senderCitizenDocId: myCz,
@@ -938,8 +959,6 @@ export async function writeTypingSignal(opts: {
       kind: 'typing',
       payload: JSON.stringify({ typing: true, name: opts.myName.slice(0, 60) }),
       updatedAtIso: new Date().toISOString(),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
     });
   } catch {
     // non-fatal

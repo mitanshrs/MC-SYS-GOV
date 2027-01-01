@@ -68,6 +68,11 @@ interface ChatEncryptionModalProps {
     restoredKeyPair: StoredChatKeyPair | null
   ) => Promise<void>;
   onClearArchive: () => void;
+  onDeleteAllData: (opts: {
+    clearArchive: boolean;
+    clearPhotos: boolean;
+    deleteDeviceKey: boolean;
+  }) => Promise<void>;
   notify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -93,6 +98,7 @@ export function ChatEncryptionModal({
   onImportBundle,
   onRestoreCloudBackup,
   onClearArchive,
+  onDeleteAllData,
   notify,
 }: ChatEncryptionModalProps) {
   const [exportPassphrase, setExportPassphrase] = useState('');
@@ -122,6 +128,14 @@ export function ChatEncryptionModal({
   const [editingDeviceLabel, setEditingDeviceLabel] = useState(false);
   const [deviceLabelDraft, setDeviceLabelDraft] = useState(deviceKeyPair?.deviceLabel || '');
   const [confirmRemoveDeviceId, setConfirmRemoveDeviceId] = useState<string | null>(null);
+
+  // Delete Data danger zone state (inline confirmation — never window.confirm)
+  const [showDeleteDataConfirm, setShowDeleteDataConfirm] = useState(false);
+  const [delClearArchive, setDelClearArchive] = useState(true);
+  const [delClearPhotos, setDelClearPhotos] = useState(true);
+  const [delDeviceKey, setDelDeviceKey] = useState(false);
+  const [delCloudBackups, setDelCloudBackups] = useState(false);
+  const [deletingAllData, setDeletingAllData] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -221,6 +235,44 @@ export function ChatEncryptionModal({
       notify('Deleted encrypted database backup.', 'info');
     } catch {
       setCloudError('Could not delete backup.');
+    }
+  };
+
+  const handleConfirmDeleteData = async () => {
+    const nothingSelected =
+      !delClearArchive && !delClearPhotos && !delDeviceKey && !delCloudBackups;
+    if (nothingSelected || deletingAllData) return;
+    setDeletingAllData(true);
+    setCloudError('');
+    try {
+      if (delClearArchive || delClearPhotos || delDeviceKey) {
+        await onDeleteAllData({
+          clearArchive: delClearArchive,
+          clearPhotos: delClearPhotos,
+          deleteDeviceKey: delDeviceKey,
+        });
+      }
+      if (delCloudBackups && cloudBackups.length > 0) {
+        const failedIds: string[] = [];
+        for (const bk of cloudBackups) {
+          try {
+            await deleteEncryptedCloudBackup(bk.id);
+          } catch {
+            failedIds.push(bk.id);
+          }
+        }
+        setCloudBackups((prev) => prev.filter((b) => failedIds.includes(b.id)));
+        if (failedIds.length > 0) {
+          setCloudError(`Could not delete ${failedIds.length} cloud backup(s).`);
+        } else {
+          notify('Deleted saved encrypted cloud backups.', 'info');
+        }
+      }
+      setShowDeleteDataConfirm(false);
+      setDelDeviceKey(false);
+      setDelCloudBackups(false);
+    } finally {
+      setDeletingAllData(false);
     }
   };
 
@@ -920,6 +972,114 @@ export function ChatEncryptionModal({
               <p className="text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
                 {importError}
               </p>
+            )}
+          </div>
+
+          {/* Delete Data (Danger Zone — inline confirmation, no browser popups) */}
+          <div className="bg-red-50/70 border border-red-200 rounded-xl p-3.5 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h4 className="text-xs font-bold text-red-900 flex items-center gap-1.5">
+                  <Trash2 className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                  <span>Delete Data</span>
+                </h4>
+                <p className="text-[11px] text-red-800/90 mt-0.5">
+                  Clear local device archive, on-device photos, this device&apos;s Encryption+ key, or saved encrypted cloud backups.
+                </p>
+              </div>
+              {!showDeleteDataConfirm && (
+                <button
+                  type="button"
+                  disabled={busy || deletingAllData}
+                  onClick={() => setShowDeleteDataConfirm(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Data</span>
+                </button>
+              )}
+            </div>
+
+            {showDeleteDataConfirm && (
+              <div className="bg-white border border-red-200 rounded-lg p-3 space-y-2.5">
+                <p className="text-[11px] font-semibold text-slate-900">
+                  Choose what to delete permanently:
+                </p>
+                <div className="space-y-1.5 text-[11px] text-slate-700">
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={delClearArchive}
+                      onChange={(e) => setDelClearArchive(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 text-red-700 focus:ring-red-700/30"
+                    />
+                    <span>
+                      <strong>Local message archive</strong> ({archiveCount} saved message{archiveCount === 1 ? '' : 's'})
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={delClearPhotos}
+                      onChange={(e) => setDelClearPhotos(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 text-red-700 focus:ring-red-700/30"
+                    />
+                    <span>
+                      <strong>On-device direct photos</strong> ({localPhotoCount} photo{localPhotoCount === 1 ? '' : 's'} in browser storage)
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={delDeviceKey}
+                      disabled={!deviceKeyPair}
+                      onChange={(e) => setDelDeviceKey(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 text-red-700 focus:ring-red-700/30 disabled:opacity-40"
+                    />
+                    <span className={!deviceKeyPair ? 'text-slate-400' : ''}>
+                      <strong>This device&apos;s Encryption+ key</strong> — unregisters this device and wipes its private key locally. Previous Encryption+ messages will become unreadable here unless backed up or on another device.
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={delCloudBackups}
+                      disabled={cloudBackups.length === 0}
+                      onChange={(e) => setDelCloudBackups(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 text-red-700 focus:ring-red-700/30 disabled:opacity-40"
+                    />
+                    <span className={cloudBackups.length === 0 ? 'text-slate-400' : ''}>
+                      <strong>All saved encrypted cloud backups</strong> ({cloudBackups.length} backup{cloudBackups.length === 1 ? '' : 's'} in database)
+                    </span>
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={
+                      deletingAllData ||
+                      (!delClearArchive && !delClearPhotos && !delDeviceKey && !delCloudBackups)
+                    }
+                    onClick={() => void handleConfirmDeleteData()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{deletingAllData ? 'Deleting...' : 'Confirm Delete'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingAllData}
+                    onClick={() => {
+                      setShowDeleteDataConfirm(false);
+                      setDelDeviceKey(false);
+                      setDelCloudBackups(false);
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         </div>

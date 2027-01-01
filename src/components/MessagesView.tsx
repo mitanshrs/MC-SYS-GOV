@@ -72,12 +72,14 @@ import {
   mergeCitizenDeviceKeyEntry,
   mergeMessagesWithArchive,
   RecipientKeyInfo,
+  removeDeviceKeyPair,
   saveDeviceKeyPair,
   saveLocalMessageArchive,
   saveLocalPreferredEncMode,
   StoredChatKeyPair,
 } from '../lib/chatCrypto';
 import {
+  clearLocalDevicePhotosForCitizen,
   deleteLocalDevicePhotosForThread,
   ExportedDevicePhoto,
   importLocalDevicePhotosFromBase64,
@@ -716,6 +718,74 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     saveLocalMessageArchive(myCz, []);
     notify('Cleared local transferred message archive.', 'info');
   }, [myCz, notify]);
+
+  const handleDeleteAllLocalData = useCallback(
+    async (opts: {
+      clearArchive: boolean;
+      clearPhotos: boolean;
+      deleteDeviceKey: boolean;
+    }) => {
+      setKeyBusy(true);
+      const removed: string[] = [];
+      try {
+        if (opts.clearArchive) {
+          setArchiveMessages([]);
+          saveLocalMessageArchive(myCz, []);
+          removed.push('local message archive');
+        }
+        if (opts.clearPhotos) {
+          await clearLocalDevicePhotosForCitizen(myCz);
+          revokeAllObjectUrls();
+          setDirectPhotosByThread({});
+          removed.push('on-device photos');
+        }
+        if (opts.deleteDeviceKey) {
+          const targetIds = new Set<string>([myDeviceId]);
+          if (deviceKeyPair?.deviceId) targetIds.add(deviceKeyPair.deviceId);
+          removeDeviceKeyPair(myCz);
+          setDeviceKeyPair(null);
+          setDevicePrivateKeyObj(null);
+          decCacheKeyRef.current = {};
+          setDecryptedMap({});
+          manualModeChoiceRef.current = 'cz';
+          saveLocalPreferredEncMode(myCz, 'cz');
+          setActiveEncMode('cz');
+          const nextList = (citizen.chatDeviceKeys || []).filter(
+            (d) => !targetIds.has(d.deviceId)
+          );
+          await upsertDoc(
+            'citizens',
+            citizen.id,
+            {
+              chatDeviceKeys: nextList,
+              chatDevicePublicKeyJwk: nextList.length > 0 ? nextList[0].publicKeyJwk : '',
+              chatEncryptionMode: 'cz',
+              chatKeyUpdatedAt: new Date().toISOString(),
+            },
+            false
+          ).catch(() => {});
+          removed.push('device Encryption+ key');
+        }
+        if (removed.length > 0) {
+          notify(`Deleted ${removed.join(', ')}.`, 'info');
+        }
+      } catch {
+        notify('Some local data could not be deleted.', 'error');
+      } finally {
+        setKeyBusy(false);
+      }
+    },
+    [
+      myCz,
+      myDeviceId,
+      deviceKeyPair,
+      citizen.id,
+      citizen.chatDeviceKeys,
+      revokeAllObjectUrls,
+      upsertDoc,
+      notify,
+    ]
+  );
 
   const handleRestoreCloudBackup = useCallback(
     async (restoredMessages: CivicMessage[], restoredKeyPair: StoredChatKeyPair | null) => {
@@ -4093,6 +4163,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           onImportBundle={handleImportBundle}
           onRestoreCloudBackup={handleRestoreCloudBackup}
           onClearArchive={handleClearArchive}
+          onDeleteAllData={handleDeleteAllLocalData}
           notify={notify}
         />
       )}
