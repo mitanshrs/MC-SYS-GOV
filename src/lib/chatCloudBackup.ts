@@ -20,11 +20,13 @@ import type {
   ChatBackupEncryptionKind,
   ChatBackupRecord,
   CivicMessage,
+  StoredSymmetricChatKey,
 } from '../types/civic';
 
 const REGISTRY_ID = 'main';
 const PBKDF2_ITERATIONS = 150_000;
 export const MAX_BACKUP_CIPHERTEXT_CHARS = 450_000;
+export const MAX_BACKUP_MESSAGES = 100;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -78,10 +80,12 @@ async function deriveAesKeyFromPassphrase(
 }
 
 interface CloudBackupInnerPayload {
-  format: 'civic-chat-cloud-backup-v1';
+  format: 'civic-chat-cloud-backup-v1' | 'civic-chat-cloud-backup-v2';
   citizenDocId: string;
   createdAtIso: string;
   messages: CivicMessage[];
+  /** Local symmetric chat keyring (both CZ & device keys) stored strictly encrypted inside the backup blob */
+  keys?: StoredSymmetricChatKey[];
   /** Only populated inside passphrase_aes_gcm encrypted blob when user opts in */
   deviceKey?: {
     publicKeyJwk: string;
@@ -107,13 +111,16 @@ function stripMessagePlaintextForBackup(m: CivicMessage): CivicMessage {
     ...(m.readAt ? { readAt: m.readAt } : {}),
     createdAtIso: m.createdAtIso,
   };
-  if (m.encrypted && m.ciphertext && m.iv && m.wrappedKeys) {
+  if (m.encrypted && m.ciphertext && m.iv) {
     clean.encrypted = true;
     if (m.encryptionMode) clean.encryptionMode = m.encryptionMode;
     if (m.encryptionLabel) clean.encryptionLabel = m.encryptionLabel;
+    if (m.encryptionKeyId) clean.encryptionKeyId = m.encryptionKeyId;
     clean.ciphertext = m.ciphertext;
     clean.iv = m.iv;
-    clean.wrappedKeys = { ...m.wrappedKeys };
+    if (m.wrappedKeys && Object.keys(m.wrappedKeys).length > 0) {
+      clean.wrappedKeys = { ...m.wrappedKeys };
+    }
   }
   return clean;
 }
@@ -126,11 +133,14 @@ export function makeBackupDocId(): string {
 export interface SaveCloudBackupParams {
   citizenDocId: string;
   label?: string;
+  isAutoBackup?: boolean;
   encryptionKind: ChatBackupEncryptionKind;
   passphrase?: string;
   includeDeviceKey: boolean;
   deviceKeyPair: StoredChatKeyPair | null;
   messages: CivicMessage[];
+  /** All symmetric chat keys (both CZ & device) from the local keyring */
+  keys?: StoredSymmetricChatKey[];
 }
 
 export type SaveCloudBackupResult =
@@ -138,8 +148,8 @@ export type SaveCloudBackupResult =
   | { ok: false; error: string };
 
 /**
- * Encrypts Encryption+ chat messages (and optionally a passphrase-locked Device key)
- * client-side before storing the unreadable ciphertext blob in Firestore `chatBackups`.
+ * Encrypts ONLY encryption keys + the latest 100 encrypted messages client-side
+ * before storing the unreadable ciphertext blob in Firestore `chatBackups`.
  */
 export async function createEncryptedCloudBackup(
   params: SaveCloudBackupParams
@@ -147,29 +157,34 @@ export async function createEncryptedCloudBackup(
   const cz = params.citizenDocId.trim().toUpperCase();
   if (!cz) return { ok: false, error: 'Missing citizen ID.' };
 
-  // Only include encrypted envelopes — never upload plaintext chat messages in backups
-  const encryptedMessages = params.messages
-    .filter((m) => Boolean(m.encrypted && m.ciphertext && m.iv && m.wrappedKeys))
+  // Cap to latest 100 encrypted messages — never upload plaintext chat bodies or unbounded history
+  const encryptedMessages = [...params.messages]
+    .filter((m) => Boolean(m.encrypted && m.ciphertext && m.iv))
+    .sort((a, b) => (b.createdAtIso || '').localeCompare(a.createdAtIso || ''))
+    .slice(0, MAX_BACKUP_MESSAGES)
     .map(stripMessagePlaintextForBackup);
+
+  const keyringKeys = Array.isArray(params.keys) ? params.keys.slice(0, 300) : [];
 
   const includeKey =
     params.encryptionKind === 'passphrase_aes_gcm' &&
     params.includeDeviceKey &&
     Boolean(params.deviceKeyPair);
 
-  if (encryptedMessages.length === 0 && !includeKey) {
+  if (encryptedMessages.length === 0 && keyringKeys.length === 0 && !includeKey) {
     return {
       ok: false,
-      error: 'No encrypted messages found to back up yet.',
+      error: 'No encryption keys or encrypted messages found to back up yet.',
     };
   }
 
   const nowIso = new Date().toISOString();
   const inner: CloudBackupInnerPayload = {
-    format: 'civic-chat-cloud-backup-v1',
+    format: 'civic-chat-cloud-backup-v2',
     citizenDocId: cz,
     createdAtIso: nowIso,
     messages: encryptedMessages,
+    ...(keyringKeys.length > 0 ? { keys: keyringKeys } : {}),
     ...(includeKey && params.deviceKeyPair
       ? {
           deviceKey: {
@@ -254,6 +269,8 @@ export async function createEncryptedCloudBackup(
     citizenDocId: cz,
     ...(cleanLabel ? { label: cleanLabel } : {}),
     messageCount: encryptedMessages.length,
+    keyCount: keyringKeys.length,
+    ...(params.isAutoBackup ? { isAutoBackup: true } : {}),
     ...(params.deviceKeyPair?.fingerprint
       ? { deviceKeyFingerprint: params.deviceKeyPair.fingerprint.slice(0, 40) }
       : {}),
@@ -275,6 +292,11 @@ export async function createEncryptedCloudBackup(
     return { ok: false, error: 'Could not save encrypted backup to database.' };
   }
 
+  // If this is an auto-backup, prune older auto-backups so storage never fills up
+  if (params.isAutoBackup) {
+    void pruneOldAutoBackups(cz, backupId);
+  }
+
   return {
     ok: true,
     record: {
@@ -283,6 +305,8 @@ export async function createEncryptedCloudBackup(
       citizenDocId: cz,
       ...(cleanLabel ? { label: cleanLabel } : {}),
       messageCount: encryptedMessages.length,
+      keyCount: keyringKeys.length,
+      ...(params.isAutoBackup ? { isAutoBackup: true } : {}),
       ...(params.deviceKeyPair?.fingerprint
         ? { deviceKeyFingerprint: params.deviceKeyPair.fingerprint.slice(0, 40) }
         : {}),
@@ -296,6 +320,23 @@ export async function createEncryptedCloudBackup(
       createdAtIso: nowIso,
     },
   };
+}
+
+/** Keeps only the newest auto-backup for a citizen to prevent database bloat. */
+export async function pruneOldAutoBackups(
+  citizenDocId: string,
+  keepBackupId: string
+): Promise<void> {
+  try {
+    const list = await listEncryptedCloudBackups(citizenDocId);
+    for (const bk of list) {
+      if (bk.isAutoBackup && bk.id !== keepBackupId) {
+        await deleteEncryptedCloudBackup(bk.id).catch(() => {});
+      }
+    }
+  } catch {
+    // non-fatal cleanup
+  }
 }
 
 export async function listEncryptedCloudBackups(
@@ -325,6 +366,7 @@ export type RestoreCloudBackupResult =
   | {
       ok: true;
       messages: CivicMessage[];
+      keys: StoredSymmetricChatKey[];
       deviceKeyPair: StoredChatKeyPair | null;
     }
   | { ok: false; needsPassphrase?: boolean; error: string };
@@ -406,11 +448,28 @@ export async function decryptCloudBackupRecord(params: {
 
   try {
     const parsed = JSON.parse(decoder.decode(plainBuf)) as CloudBackupInnerPayload;
-    if (parsed.format !== 'civic-chat-cloud-backup-v1') {
+    if (
+      parsed.format !== 'civic-chat-cloud-backup-v1' &&
+      parsed.format !== 'civic-chat-cloud-backup-v2'
+    ) {
       return { ok: false, error: 'Unrecognized encrypted backup format.' };
     }
     const msgs = Array.isArray(parsed.messages)
-      ? parsed.messages.filter((m) => Boolean(m && m.id && m.encrypted && m.ciphertext && m.iv))
+      ? parsed.messages
+          .filter((m) => Boolean(m && m.id && m.encrypted && m.ciphertext && m.iv))
+          .slice(0, MAX_BACKUP_MESSAGES)
+      : [];
+    const keys = Array.isArray(parsed.keys)
+      ? parsed.keys.filter(
+          (k) =>
+            Boolean(
+              k &&
+                k.keyId &&
+                k.threadId &&
+                (k.scope === 'cz' || k.scope === 'device') &&
+                k.rawKeyB64
+            )
+        )
       : [];
     let restoredKey: StoredChatKeyPair | null = null;
     if (
@@ -432,6 +491,7 @@ export async function decryptCloudBackupRecord(params: {
     return {
       ok: true,
       messages: msgs,
+      keys,
       deviceKeyPair: restoredKey,
     };
   } catch {

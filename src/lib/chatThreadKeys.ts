@@ -7,6 +7,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import { db } from './firebase';
@@ -18,6 +19,11 @@ import {
   isValidRsaJwkString,
   RecipientKeyInfo,
 } from './chatCrypto';
+import {
+  generateShortKeyId,
+  keyB64ToRawBytes,
+  makeChatThreadKeyDocId,
+} from './chatKeyring';
 import type {
   ChatEncryptionMode,
   ChatThreadKeyRecord,
@@ -86,6 +92,7 @@ export function formatChatCodeForDisplay(rawBytes: Uint8Array): string {
 export interface UnwrappedChatThreadKey {
   key: CryptoKey;
   rawBytes: Uint8Array;
+  keyId: string;
   keyVersion: number;
   mode: ChatEncryptionMode;
   codeFingerprint: string;
@@ -205,9 +212,11 @@ export async function unwrapChatThreadKey(opts: {
       if (rawBytes.length !== 32) continue;
       const key = await importChatCodeKey(rawBytes);
       const codeFingerprint = record.codeFingerprint || (await computeChatCodeFingerprint(rawBytes));
+      const keyId = record.keyId || codeFingerprint.replace(/[^A-Z0-9]/g, '').slice(0, 8);
       return {
         key,
         rawBytes,
+        keyId,
         keyVersion: record.keyVersion || 1,
         mode: record.mode,
         codeFingerprint,
@@ -222,17 +231,20 @@ export async function unwrapChatThreadKey(opts: {
 
 /**
  * Encrypts a message payload using the chat's own shared AES-256-GCM encryption code.
- * Carries the active `wrappedChatKeys` copy so archived/backed-up messages remain
- * decryptable across key rotations or exports.
+ * Always stamps `encryptionKeyId` (e.g. "38362_972").
+ * When `includeWrappedKeys` is false (e.g. after key was delivered & deleted from DB),
+ * zero wrapped key material is stored inside the message doc.
  */
 export async function encryptPayloadWithChatKey(opts: {
   payload: DecryptedMessagePayload;
   chatKey: CryptoKey;
-  record: ChatThreadKeyRecord;
-}): Promise<EncryptedEnvelopeResult | null> {
-  const { payload, chatKey, record } = opts;
-  if (record.mode === 'none') return null;
-  if (record.threadType === 'group' && record.mode === 'device') return null;
+  mode: 'cz' | 'device';
+  keyId: string;
+  participantCount: number;
+  wrappedKeys?: Record<string, string>;
+  includeWrappedKeys?: boolean;
+}): Promise<EncryptedEnvelopeResult & { encryptionKeyId: string }> {
+  const { payload, chatKey, mode, keyId, participantCount, wrappedKeys, includeWrappedKeys } = opts;
 
   const iv = new Uint8Array(12);
   crypto.getRandomValues(iv);
@@ -245,12 +257,13 @@ export async function encryptPayloadWithChatKey(opts: {
 
   return {
     encrypted: true,
-    encryptionMode: record.mode === 'device' ? 'device' : 'cz',
-    encryptionLabel: record.mode === 'device' ? 'Using Encryption+' : 'Using Encryption',
+    encryptionMode: mode,
+    encryptionLabel: mode === 'device' ? 'Using Encryption+' : 'Using Encryption',
+    encryptionKeyId: keyId,
     ciphertext: bytesToBase64(new Uint8Array(cipherBuffer)),
     iv: bytesToBase64(iv),
-    wrappedKeys: { ...record.wrappedChatKeys },
-    wrappedParticipantCount: record.participants.length,
+    wrappedKeys: includeWrappedKeys && wrappedKeys ? { ...wrappedKeys } : {},
+    wrappedParticipantCount: participantCount,
     skippedCitizenDocIds: [],
     upgradeToPlusPending: false,
   };
@@ -273,6 +286,25 @@ export async function tryDecryptWithChatKey(opts: {
       toArrayBuffer(base64ToBytes(opts.ciphertext))
     );
     return JSON.parse(decoder.decode(plainBuf)) as DecryptedMessagePayload;
+  } catch {
+    return null;
+  }
+}
+
+export async function tryDecryptWithKeyringB64(opts: {
+  ciphertext: string;
+  iv: string;
+  rawKeyB64: string;
+}): Promise<DecryptedMessagePayload | null> {
+  const rawBytes = keyB64ToRawBytes(opts.rawKeyB64);
+  if (!rawBytes) return null;
+  try {
+    const key = await importChatCodeKey(rawBytes);
+    return await tryDecryptWithChatKey({
+      ciphertext: opts.ciphertext,
+      iv: opts.iv,
+      chatKey: key,
+    });
   } catch {
     return null;
   }
@@ -314,7 +346,8 @@ export function subscribeChatThreadKeys(
           if (rec.threadType === 'group' && rec.mode === 'device') {
             rec.mode = 'cz';
           }
-          next[rec.threadId || d.id] = rec;
+          // Key by doc ID (`d.id`) so split handoff docs (`<threadId>__<czId>`) never overwrite each other
+          next[d.id] = rec;
         }
         onChange(next);
       },
@@ -372,6 +405,10 @@ export async function saveChatThreadKeySetup(opts: {
   mode: 'cz' | 'device';
   recipients: RecipientKeyInfo[];
   updatedByCz: string;
+  senderDeviceId?: string;
+  keyId?: string;
+  isSplitKey?: boolean;
+  ownerCitizenDocId?: string;
   existingRecord?: ChatThreadKeyRecord | null;
   reuseRawKeyBytes?: Uint8Array | null;
   rotateKey?: boolean;
@@ -392,6 +429,9 @@ export async function saveChatThreadKeySetup(opts: {
     return { ok: false, error: 'Chat needs at least 2 participants to set up encryption.' };
   }
 
+  const ownerCz = (opts.ownerCitizenDocId || opts.updatedByCz).trim().toUpperCase().slice(0, 40);
+  const docId = makeChatThreadKeyDocId(opts.threadId, opts.isSplitKey, ownerCz);
+
   const shouldReuse = Boolean(
     opts.reuseRawKeyBytes &&
       opts.reuseRawKeyBytes.length === 32 &&
@@ -400,6 +440,9 @@ export async function saveChatThreadKeySetup(opts: {
   );
   const rawKeyBytes = shouldReuse ? opts.reuseRawKeyBytes! : generateChatCodeBytes();
   const codeFingerprint = await computeChatCodeFingerprint(rawKeyBytes);
+  const keyId =
+    opts.keyId ||
+    (shouldReuse && opts.existingRecord?.keyId ? opts.existingRecord.keyId : generateShortKeyId());
 
   const { wrappedChatKeys, missingCzIds } = await wrapChatCodeForParticipants({
     rawKeyBytes,
@@ -419,21 +462,30 @@ export async function saveChatThreadKeySetup(opts: {
   }
 
   const nowIso = new Date().toISOString();
+  const senderCz = opts.updatedByCz.trim().toUpperCase().slice(0, 40);
   const nextVersion = opts.existingRecord
     ? shouldReuse
       ? opts.existingRecord.keyVersion || 1
       : Math.min((opts.existingRecord.keyVersion || 1) + 1, 10000)
     : 1;
 
+  const ackedByCitizenDocIds = [senderCz];
+  const ackedByDeviceIds = opts.senderDeviceId ? [opts.senderDeviceId.slice(0, 64)] : [];
+
   const docData: Record<string, unknown> = {
-    threadId: opts.threadId.slice(0, 90),
+    threadId: docId,
     threadType: opts.threadType,
     participants,
     mode: opts.mode,
     keyVersion: nextVersion,
+    keyId,
     codeFingerprint,
     wrappedChatKeys,
-    updatedByCitizenDocId: opts.updatedByCz.trim().toUpperCase().slice(0, 40),
+    ackedByCitizenDocIds,
+    ackedByDeviceIds,
+    deliveryStatus: 'pending',
+    ...(opts.isSplitKey ? { isSplitKey: true, ownerCitizenDocId: ownerCz } : {}),
+    updatedByCitizenDocId: senderCz,
     createdAtIso: opts.existingRecord?.createdAtIso || nowIso,
     updatedAt: serverTimestamp(),
   };
@@ -444,21 +496,26 @@ export async function saveChatThreadKeySetup(opts: {
     docData.createdAt = serverTimestamp();
   }
 
-  const ref = doc(db, 'registries', REGISTRY_ID, 'chatThreadKeys', opts.threadId);
+  const ref = doc(db, 'registries', REGISTRY_ID, 'chatThreadKeys', docId);
   await setDoc(ref, docData, { merge: Boolean(opts.existingRecord) });
 
   const key = await importChatCodeKey(rawKeyBytes);
   const record: ChatThreadKeyRecord = {
-    id: opts.threadId,
-    threadId: opts.threadId,
+    id: docId,
+    threadId: docId,
     threadType: opts.threadType,
     ...(opts.threadType === 'group' && opts.groupId ? { groupId: opts.groupId } : {}),
     participants,
     mode: opts.mode,
     keyVersion: nextVersion,
+    keyId,
     codeFingerprint,
     wrappedChatKeys,
-    updatedByCitizenDocId: opts.updatedByCz.trim().toUpperCase(),
+    ackedByCitizenDocIds,
+    ackedByDeviceIds,
+    deliveryStatus: 'pending',
+    ...(opts.isSplitKey ? { isSplitKey: true, ownerCitizenDocId: ownerCz } : {}),
+    updatedByCitizenDocId: senderCz,
     createdAtIso: opts.existingRecord?.createdAtIso || nowIso,
   };
 
@@ -468,11 +525,62 @@ export async function saveChatThreadKeySetup(opts: {
     unwrapped: {
       key,
       rawBytes: rawKeyBytes,
+      keyId,
       keyVersion: nextVersion,
       mode: opts.mode,
       codeFingerprint,
     },
   };
+}
+
+/**
+ * Confirms that this device unwrapped & saved the shared key to its local keyring.
+ * Once every participant has received the key, immediately DELETES the ephemeral
+ * handoff doc from Firestore so no shared encryption keys linger in the database.
+ */
+export async function acknowledgeAndCleanupChatThreadKey(opts: {
+  record: ChatThreadKeyRecord;
+  myCzDocId: string;
+  myDeviceId?: string;
+}): Promise<{ deleted: boolean; ackedByCitizenDocIds: string[] }> {
+  const myCz = opts.myCzDocId.trim().toUpperCase();
+  const docId = opts.record.id || opts.record.threadId;
+  const ref = doc(db, 'registries', REGISTRY_ID, 'chatThreadKeys', docId);
+
+  const nextCzAcks = Array.from(
+    new Set([...(opts.record.ackedByCitizenDocIds || []).map((c) => c.trim().toUpperCase()), myCz])
+  ).slice(0, 30);
+  const nextDevAcks = Array.from(
+    new Set([
+      ...(opts.record.ackedByDeviceIds || []),
+      ...(opts.myDeviceId ? [opts.myDeviceId.slice(0, 64)] : []),
+    ])
+  ).slice(0, 60);
+
+  const participants = (opts.record.participants || []).map((p) => p.trim().toUpperCase());
+  const allReceived = participants.length > 0 && participants.every((p) => nextCzAcks.includes(p));
+
+  if (allReceived) {
+    try {
+      await deleteDoc(ref);
+      return { deleted: true, ackedByCitizenDocIds: nextCzAcks };
+    } catch {
+      // fall through to mark received if delete fails transiently
+    }
+  }
+
+  try {
+    await updateDoc(ref, {
+      ackedByCitizenDocIds: nextCzAcks,
+      ackedByDeviceIds: nextDevAcks,
+      deliveryStatus: allReceived ? 'received' : 'pending',
+      updatedByCitizenDocId: myCz,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // ignore transient update errors
+  }
+  return { deleted: false, ackedByCitizenDocIds: nextCzAcks };
 }
 
 export async function setChatThreadModeNone(opts: {

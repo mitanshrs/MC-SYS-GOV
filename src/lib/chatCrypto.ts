@@ -905,7 +905,7 @@ export function getThreadEncryptionPreview(
       label: 'Using Encryption+',
       tier: 'device',
       ready: true,
-      detail: 'Dedicated per-chat Encryption+ code active on verified devices',
+      detail: 'Cannot be read by anyone — even with full database access (device-only key)',
     };
   }
 
@@ -914,7 +914,7 @@ export function getThreadEncryptionPreview(
       label: 'Using Encryption',
       tier: 'cz',
       ready: true,
-      detail: 'Using per-chat Encryption while Encryption+ device keys finish setup',
+      detail: 'Cannot be read without the key while Encryption+ device key setup finishes',
     };
   }
 
@@ -922,6 +922,6 @@ export function getThreadEncryptionPreview(
     label: 'Using Encryption',
     tier: 'cz',
     ready: true,
-    detail: 'Dedicated per-chat Encryption code shared with chat members',
+    detail: 'Cannot be read by anyone without the key',
   };
 }

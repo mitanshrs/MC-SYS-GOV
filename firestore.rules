@@ -689,8 +689,10 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'threadId', 'threadType', 'groupId', 'participants', 'mode', 'keyVersion',
-          'codeFingerprint', 'wrappedChatKeys', 'updatedByCitizenDocId',
-          'createdAtIso', 'createdAt', 'updatedAt'
+          'keyId', 'codeFingerprint', 'wrappedChatKeys',
+          'ackedByCitizenDocIds', 'ackedByDeviceIds', 'deliveryStatus',
+          'isSplitKey', 'ownerCitizenDocId',
+          'updatedByCitizenDocId', 'createdAtIso', 'createdAt', 'updatedAt'
         ])
         && data.threadId is string && data.threadId.size() >= 3 && data.threadId.size() <= 90
         && data.threadType in ['dm', 'group']
@@ -704,9 +706,15 @@ service cloud.firestore {
           || (data.threadType == 'group' && 'groupId' in data && data.groupId is string && data.groupId.size() >= 4 && data.groupId.size() <= 40)
         )
         && data.keyVersion is number && data.keyVersion >= 1 && data.keyVersion <= 10000
+        && isValidOptionalString(data, 'keyId', 40)
         && isValidOptionalString(data, 'codeFingerprint', 40)
         && data.wrappedChatKeys is map && data.wrappedChatKeys.size() <= 300
         && (data.mode == 'none' || data.wrappedChatKeys.size() >= 1)
+        && (!('ackedByCitizenDocIds' in data) || (data.ackedByCitizenDocIds is list && data.ackedByCitizenDocIds.size() <= 30))
+        && (!('ackedByDeviceIds' in data) || (data.ackedByDeviceIds is list && data.ackedByDeviceIds.size() <= 60))
+        && (!('deliveryStatus' in data) || data.deliveryStatus in ['pending', 'received'])
+        && isValidOptionalBool(data, 'isSplitKey')
+        && isValidOptionalString(data, 'ownerCitizenDocId', 40)
         && data.updatedByCitizenDocId is string && data.updatedByCitizenDocId.size() >= 1 && data.updatedByCitizenDocId.size() <= 40
         && data.createdAtIso is string && data.createdAtIso.size() >= 1 && data.createdAtIso.size() <= 40
         && data.createdAt is timestamp
@@ -719,14 +727,16 @@ service cloud.firestore {
           'encryptionKind', 'iv', 'ciphertext', 'createdAtIso', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'backupId', 'citizenDocId', 'label', 'messageCount', 'deviceKeyFingerprint',
-          'includesDeviceKey', 'encryptionKind', 'salt', 'iv', 'wrappedKey',
-          'iterations', 'ciphertext', 'createdAtIso', 'createdAt', 'updatedAt'
+          'backupId', 'citizenDocId', 'label', 'messageCount', 'keyCount', 'isAutoBackup',
+          'deviceKeyFingerprint', 'includesDeviceKey', 'encryptionKind', 'salt', 'iv',
+          'wrappedKey', 'iterations', 'ciphertext', 'createdAtIso', 'createdAt', 'updatedAt'
         ])
         && data.backupId is string && data.backupId.size() >= 4 && data.backupId.size() <= 64
         && data.citizenDocId is string && data.citizenDocId.size() >= 1 && data.citizenDocId.size() <= 40
         && isValidOptionalString(data, 'label', 80)
         && data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 5000
+        && isValidOptionalNonNegNumber(data, 'keyCount')
+        && isValidOptionalBool(data, 'isAutoBackup')
         && isValidOptionalString(data, 'deviceKeyFingerprint', 40)
         && data.includesDeviceKey is bool
         && data.encryptionKind in ['passphrase_aes_gcm', 'device_hybrid']
@@ -774,7 +784,7 @@ service cloud.firestore {
           'threadId', 'threadType', 'groupId', 'participants',
           'senderCitizenDocId', 'senderUsername', 'recipientCitizenDocId',
           'recipientUsername', 'kind', 'text', 'sharedItem', 'txInfo', 'photoInfo',
-          'encrypted', 'encryptionMode', 'encryptionLabel', 'ciphertext', 'iv', 'wrappedKeys',
+          'encrypted', 'encryptionMode', 'encryptionLabel', 'encryptionKeyId', 'ciphertext', 'iv', 'wrappedKeys',
           'upgradeToPlusPending', 'convertedToPlusAtIso',
           'readByRecipient', 'readByCitizenDocIds', 'readAt',
           'reactions', 'deletedForCitizenDocIds', 'archivedLocallyByCitizenDocIds',
@@ -796,9 +806,10 @@ service cloud.firestore {
         && isValidOptionalBool(data, 'encrypted')
         && (!('encryptionMode' in data) || data.encryptionMode in ['none', 'cz', 'device', 'mixed'])
         && (!('encryptionLabel' in data) || data.encryptionLabel in ['Plain Text', 'Using Encryption', 'Using Encryption+'])
+        && isValidOptionalString(data, 'encryptionKeyId', 40)
         && isValidOptionalString(data, 'ciphertext', 12000)
         && isValidOptionalString(data, 'iv', 64)
-        && (!('wrappedKeys' in data) || (data.wrappedKeys is map && data.wrappedKeys.size() >= 1 && data.wrappedKeys.size() <= 300))
+        && (!('wrappedKeys' in data) || (data.wrappedKeys is map && data.wrappedKeys.size() <= 300))
         && isValidOptionalBool(data, 'upgradeToPlusPending')
         && isValidOptionalString(data, 'convertedToPlusAtIso', 40)
         && isValidOptionalString(data, 'text', 1500)
@@ -812,7 +823,10 @@ service cloud.firestore {
             data.get('encrypted', false) == true
             && 'ciphertext' in data && data.ciphertext is string && data.ciphertext.size() >= 1
             && 'iv' in data && data.iv is string && data.iv.size() >= 8
-            && 'wrappedKeys' in data && data.wrappedKeys is map && data.wrappedKeys.size() >= 1
+            && (
+              ('wrappedKeys' in data && data.wrappedKeys is map && data.wrappedKeys.size() >= 1)
+              || ('encryptionKeyId' in data && data.encryptionKeyId is string && data.encryptionKeyId.size() >= 3)
+            )
           )
           || (
             data.get('encrypted', false) == false

@@ -84,6 +84,24 @@ interface DirectReactPacket {
   emoji: string | null;
 }
 
+interface DirectKeySharePacket {
+  type: 'chat_key_share';
+  keyId: string;
+  threadId: string;
+  scope: 'cz' | 'device';
+  rawKeyB64: string;
+  createdAtIso: string;
+  isSplitKey?: boolean;
+  ownerCzDocId?: string;
+}
+
+interface DirectKeyAckPacket {
+  type: 'chat_key_ack';
+  keyId: string;
+  threadId: string;
+  deviceId?: string;
+}
+
 export interface DirectIncomingMessage {
   id: string;
   senderCitizenDocId: string;
@@ -91,6 +109,17 @@ export interface DirectIncomingMessage {
   text?: string;
   photoInfo?: CivicMessagePhoto;
   createdAtIso: string;
+}
+
+export interface DirectIncomingKeyShare {
+  keyId: string;
+  threadId: string;
+  scope: 'cz' | 'device';
+  rawKeyB64: string;
+  createdAtIso: string;
+  isSplitKey?: boolean;
+  ownerCzDocId?: string;
+  senderCitizenDocId: string;
 }
 
 export interface DirectPhotoSessionCallbacks {
@@ -101,6 +130,8 @@ export interface DirectPhotoSessionCallbacks {
   onDirectMessageReceived?: (msg: DirectIncomingMessage) => void;
   onDirectTypingChange?: (typing: boolean) => void;
   onDirectReactionReceived?: (info: { msgId: string; emoji: string | null; senderCitizenDocId: string }) => void;
+  onDirectKeyReceived?: (info: DirectIncomingKeyShare) => void;
+  onDirectKeyAcked?: (info: { keyId: string; threadId: string; deviceId?: string; senderCitizenDocId: string }) => void;
   onError: (message: string) => void;
 }
 
@@ -773,7 +804,9 @@ export class DirectPhotoSession {
           | PhotoDonePacket
           | DirectChatMessagePacket
           | DirectTypingPacket
-          | DirectReactPacket;
+          | DirectReactPacket
+          | DirectKeySharePacket
+          | DirectKeyAckPacket;
         if (packet.type === 'photo_start') {
           if (!packet.mimeType.startsWith('image/') || packet.sizeBytes > MAX_P2P_PHOTO_BYTES) {
             this.callbacks.onError('Rejected unsupported or oversized photo transfer.');
@@ -829,6 +862,27 @@ export class DirectPhotoSession {
           this.callbacks.onDirectReactionReceived?.({
             msgId: String(packet.msgId).slice(0, 80),
             emoji: typeof packet.emoji === 'string' ? packet.emoji.slice(0, 16) : null,
+            senderCitizenDocId: this.peerCz,
+          });
+        } else if (packet.type === 'chat_key_share') {
+          if (!packet.keyId || !packet.rawKeyB64 || !packet.threadId) return;
+          if (packet.scope !== 'cz' && packet.scope !== 'device') return;
+          this.callbacks.onDirectKeyReceived?.({
+            keyId: String(packet.keyId).slice(0, 40),
+            threadId: String(packet.threadId).slice(0, 90),
+            scope: packet.scope,
+            rawKeyB64: String(packet.rawKeyB64).slice(0, 128),
+            createdAtIso: packet.createdAtIso || new Date().toISOString(),
+            isSplitKey: Boolean(packet.isSplitKey),
+            ownerCzDocId: packet.ownerCzDocId ? String(packet.ownerCzDocId).slice(0, 40) : this.peerCz,
+            senderCitizenDocId: this.peerCz,
+          });
+        } else if (packet.type === 'chat_key_ack') {
+          if (!packet.keyId || !packet.threadId) return;
+          this.callbacks.onDirectKeyAcked?.({
+            keyId: String(packet.keyId).slice(0, 40),
+            threadId: String(packet.threadId).slice(0, 90),
+            deviceId: packet.deviceId ? String(packet.deviceId).slice(0, 64) : undefined,
             senderCitizenDocId: this.peerCz,
           });
         }
@@ -892,6 +946,50 @@ export class DirectPhotoSession {
   sendDirectReaction(msgId: string, emoji: string | null): boolean {
     if (!this.dc || this.dc.readyState !== 'open') return false;
     const packet: DirectReactPacket = { type: 'chat_react', msgId, emoji };
+    try {
+      this.dc.send(JSON.stringify(packet));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  sendDirectChatKey(opts: {
+    keyId: string;
+    threadId: string;
+    scope: 'cz' | 'device';
+    rawKeyB64: string;
+    createdAtIso: string;
+    isSplitKey?: boolean;
+    ownerCzDocId?: string;
+  }): boolean {
+    if (!this.dc || this.dc.readyState !== 'open') return false;
+    const packet: DirectKeySharePacket = {
+      type: 'chat_key_share',
+      keyId: opts.keyId,
+      threadId: opts.threadId,
+      scope: opts.scope,
+      rawKeyB64: opts.rawKeyB64,
+      createdAtIso: opts.createdAtIso,
+      ...(opts.isSplitKey ? { isSplitKey: true } : {}),
+      ...(opts.ownerCzDocId ? { ownerCzDocId: opts.ownerCzDocId } : {}),
+    };
+    try {
+      this.dc.send(JSON.stringify(packet));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  sendDirectChatKeyAck(opts: { keyId: string; threadId: string; deviceId?: string }): boolean {
+    if (!this.dc || this.dc.readyState !== 'open') return false;
+    const packet: DirectKeyAckPacket = {
+      type: 'chat_key_ack',
+      keyId: opts.keyId,
+      threadId: opts.threadId,
+      ...(opts.deviceId ? { deviceId: opts.deviceId } : {}),
+    };
     try {
       this.dc.send(JSON.stringify(packet));
       return true;

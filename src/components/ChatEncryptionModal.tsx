@@ -19,11 +19,13 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ChatAutoBackupConfig,
   ChatBackupEncryptionKind,
   ChatBackupRecord,
   ChatEncryptionMode,
   CitizenDeviceKeyEntry,
   CivicMessage,
+  StoredSymmetricChatKey,
 } from '../types/civic';
 import {
   buildDeviceTransferBundle,
@@ -48,6 +50,14 @@ interface ChatEncryptionModalProps {
   activeMode: ChatEncryptionMode;
   isGroup?: boolean;
   settingUpMode?: 'cz' | 'device' | null;
+  canUseEncryptionPlus?: boolean;
+  peerChatOpen?: boolean;
+  p2pConnected?: boolean;
+  p2pOnlyKeys?: boolean;
+  splitEnabled?: boolean;
+  activeThreadId?: string;
+  keyring?: StoredSymmetricChatKey[];
+  autoBackupConfig?: ChatAutoBackupConfig;
   chatCodeFingerprint?: string;
   chatCodeVersion?: number;
   chatCodeValue?: string;
@@ -63,6 +73,13 @@ interface ChatEncryptionModalProps {
   busy: boolean;
   onClose: () => void;
   onSelectMode: (mode: ChatEncryptionMode) => Promise<void>;
+  onToggleP2pOnlyKeys?: (enabled: boolean) => void;
+  onToggleSplitEncryption?: (enabled: boolean) => void;
+  onSendKeyViaP2p?: () => Promise<void>;
+  onRedoEncryptionPlus?: () => Promise<void>;
+  onRemoveEncryptionPlus?: () => Promise<void>;
+  onConvertAllPlusToCz?: () => Promise<void>;
+  onUpdateAutoBackupConfig?: (patch: Partial<ChatAutoBackupConfig>, sessionPassphrase?: string) => void;
   onGenerateDeviceKey: () => Promise<StoredChatKeyPair | null>;
   onRenameDevice: (label: string) => Promise<void>;
   onRemoveDevice: (deviceId: string) => Promise<void>;
@@ -73,7 +90,8 @@ interface ChatEncryptionModalProps {
   ) => Promise<void>;
   onRestoreCloudBackup: (
     messages: CivicMessage[],
-    restoredKeyPair: StoredChatKeyPair | null
+    restoredKeyPair: StoredChatKeyPair | null,
+    restoredKeys?: StoredSymmetricChatKey[]
   ) => Promise<void>;
   onClearArchive: () => void;
   onDeleteAllData: (opts: {
@@ -90,6 +108,14 @@ export function ChatEncryptionModal({
   activeMode,
   isGroup = false,
   settingUpMode = null,
+  canUseEncryptionPlus = false,
+  peerChatOpen = false,
+  p2pConnected = false,
+  p2pOnlyKeys = false,
+  splitEnabled = false,
+  activeThreadId = '',
+  keyring = [],
+  autoBackupConfig = { enabled: false, encryptionKind: 'device_hybrid' },
   chatCodeFingerprint = '',
   chatCodeVersion = 0,
   chatCodeValue = '',
@@ -105,6 +131,13 @@ export function ChatEncryptionModal({
   busy,
   onClose,
   onSelectMode,
+  onToggleP2pOnlyKeys,
+  onToggleSplitEncryption,
+  onSendKeyViaP2p,
+  onRedoEncryptionPlus,
+  onRemoveEncryptionPlus,
+  onConvertAllPlusToCz,
+  onUpdateAutoBackupConfig,
   onGenerateDeviceKey,
   onRenameDevice,
   onRemoveDevice,
@@ -151,6 +184,8 @@ export function ChatEncryptionModal({
   const [deletingAllData, setDeletingAllData] = useState(false);
   const [revealChatCode, setRevealChatCode] = useState(false);
   const [copiedChatCode, setCopiedChatCode] = useState(false);
+  const [confirmConvertAllPlus, setConfirmConvertAllPlus] = useState(false);
+  const [copiedKeyId, setCopiedKeyId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -192,6 +227,7 @@ export function ChatEncryptionModal({
         includeDeviceKey: cloudEncKind === 'passphrase_aes_gcm' && cloudIncludeDeviceKey,
         deviceKeyPair,
         messages: allMessages,
+        keys: keyring,
       });
       if (!res.ok) {
         setCloudError(res.error);
@@ -202,7 +238,7 @@ export function ChatEncryptionModal({
       setCloudPassphrase('');
       setCloudIncludeDeviceKey(false);
       notify(
-        `Saved unreadable encrypted backup (${res.record.messageCount} messages) to database.`,
+        `Saved encrypted backup (${res.record.keyCount || 0} keys, ${res.record.messageCount} latest messages).`,
         'success'
       );
     } finally {
@@ -227,13 +263,11 @@ export function ChatEncryptionModal({
         setCloudError(res.error);
         return;
       }
-      await onRestoreCloudBackup(res.messages, res.deviceKeyPair);
+      await onRestoreCloudBackup(res.messages, res.deviceKeyPair, res.keys);
       setRestoreTargetId(null);
       setRestorePassphrase('');
       notify(
-        res.deviceKeyPair
-          ? `Restored device key + ${res.messages.length} encrypted messages from backup.`
-          : `Restored ${res.messages.length} encrypted messages from backup.`,
+        `Restored ${res.keys.length} key${res.keys.length === 1 ? '' : 's'} + ${res.messages.length} encrypted messages from backup.`,
         'success'
       );
     } finally {
@@ -411,7 +445,7 @@ export function ChatEncryptionModal({
             <div>
               <h4 className="text-xs font-bold text-slate-900">Choose Encryption Type (This Chat)</h4>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Every chat starts as <strong>None</strong> and uses its own shared encryption code. While Encryption or Encryption+ is being set up, this chat keeps using its current mode until finished.
+                Every chat starts as <strong>None</strong> and uses its own shared key. <strong>Encryption</strong> keeps chats unreadable to anyone without the key. <strong>Encryption+</strong> keeps chats unreadable to anyone — even with full database access.
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -462,7 +496,7 @@ export function ChatEncryptionModal({
                   )}
                 </div>
                 <p className="text-[11px] text-slate-600 leading-snug">
-                  <strong>Per-chat code (CZ IDs)</strong>. Given to all members; readable on every device signed into their CZ ID.
+                  <strong>Cannot be read without the key.</strong> Shared with chat members and readable on every device signed into their CZ ID.
                 </p>
                 <p className="text-[10px] font-mono text-slate-500 break-all">
                   {settingUpMode === 'cz'
@@ -475,13 +509,13 @@ export function ChatEncryptionModal({
                 </p>
               </button>
 
-              {/* Plus (Device Encryption+) — DMs ONLY */}
+              {/* Plus (Device Encryption+) — DMs ONLY, locked until both open / P2P / shared key exists */}
               <button
                 type="button"
-                disabled={busy || isGroup || settingUpMode === 'device'}
+                disabled={busy || isGroup || settingUpMode === 'device' || !canUseEncryptionPlus}
                 onClick={() => void onSelectMode('device')}
                 className={`text-left p-3 rounded-xl border transition-colors space-y-1.5 ${
-                  isGroup
+                  isGroup || !canUseEncryptionPlus
                     ? 'bg-slate-50 border-slate-200 opacity-60 cursor-not-allowed'
                     : activeMode === 'device'
                       ? 'bg-indigo-50 border-indigo-400 ring-1 ring-indigo-400 cursor-pointer'
@@ -500,9 +534,11 @@ export function ChatEncryptionModal({
                 <p className="text-[11px] text-slate-600 leading-snug">
                   {isGroup ? (
                     <span>Not supported in group chats (1-to-1 chats only).</span>
+                  ) : !canUseEncryptionPlus ? (
+                    <span><strong>Unreadable even with full database access.</strong> Locked until both users open this chat (or connect P2P) to make &amp; share a device-only key.</span>
                   ) : (
                     <>
-                      <strong>Per-chat code (Device-only)</strong>. Stays on current mode until both device keys finish setup.
+                      <strong>Unreadable even with full database access.</strong> Key lives on devices only (removed from DB once shared). Plain text stays used until confirmed.
                     </>
                   )}
                 </p>
@@ -510,14 +546,172 @@ export function ChatEncryptionModal({
                   {isGroup
                     ? 'Groups use None or Encryption'
                     : settingUpMode === 'device'
-                      ? 'Setting up device code…'
-                      : activeMode === 'device' && chatCodeFingerprint
-                        ? `Active · ${chatCodeFingerprint}`
-                        : deviceKeyPair
-                          ? `Device ready · ${deviceKeyPair.fingerprint}`
-                          : 'Device key created on setup'}
+                      ? 'Sharing device key…'
+                      : !canUseEncryptionPlus
+                        ? peerChatOpen
+                          ? 'Ready when peer opens'
+                          : 'Waiting for both chats open'
+                        : activeMode === 'device'
+                          ? 'Active on this device'
+                          : 'Ready to turn on'}
                 </p>
               </button>
+            </div>
+
+            {/* Security Settings: P2P-only Keys + Split Encryption + Encryption+ Controls */}
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+              <label className="flex items-start gap-2 text-[11px] text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={p2pOnlyKeys}
+                  onChange={(e) => onToggleP2pOnlyKeys?.(e.target.checked)}
+                  className="mt-0.5 accent-emerald-700 rounded cursor-pointer"
+                />
+                <span>
+                  <strong>Only accept encryption keys through P2P</strong> — ignores database-shared keys on this device.
+                </span>
+              </label>
+
+              {!isGroup && activeThreadId && (
+                <label className="flex items-start gap-2 text-[11px] text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={splitEnabled}
+                    onChange={(e) => onToggleSplitEncryption?.(e.target.checked)}
+                    className="mt-0.5 accent-indigo-700 rounded cursor-pointer"
+                  />
+                  <span>
+                    <strong>Split encryption (this chat)</strong> — send your messages with your own mode (e.g. one player uses Normal Encryption while the other uses Encryption+).
+                  </span>
+                </label>
+              )}
+
+              <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-200">
+                {!isGroup && p2pConnected && onSendKeyViaP2p && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void onSendKeyViaP2p()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[10px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    <KeyRound className="w-3 h-3" />
+                    <span>Send Key via P2P</span>
+                  </button>
+                )}
+                {!isGroup && activeThreadId && onRedoEncryptionPlus && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void onRedoEncryptionPlus()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[10px] font-semibold text-indigo-800 bg-white hover:bg-indigo-50 border border-indigo-200 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Redo Encryption+</span>
+                  </button>
+                )}
+                {!isGroup && activeThreadId && onRemoveEncryptionPlus && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void onRemoveEncryptionPlus()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[10px] font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    <ShieldOff className="w-3 h-3" />
+                    <span>Remove Encryption+</span>
+                  </button>
+                )}
+                {onConvertAllPlusToCz && !confirmConvertAllPlus && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setConfirmConvertAllPlus(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[10px] font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    <Lock className="w-3 h-3" />
+                    <span>Make Every Encryption+ Chat → Encryption</span>
+                  </button>
+                )}
+                {onConvertAllPlusToCz && confirmConvertAllPlus && (
+                  <div className="inline-flex items-center gap-1.5 bg-amber-50 border border-amber-300 rounded-lg px-2 py-1 text-[10px]">
+                    <span className="font-semibold text-amber-900">Convert all?</span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setConfirmConvertAllPlus(false);
+                        void onConvertAllPlusToCz();
+                      }}
+                      className="px-1.5 py-0.5 font-bold text-white bg-amber-700 hover:bg-amber-800 rounded cursor-pointer"
+                    >
+                      Yes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmConvertAllPlus(false)}
+                      className="px-1.5 py-0.5 font-semibold text-slate-700 bg-white border border-slate-200 rounded cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Local Keyring (CZ + Device Keys stored on this device) */}
+            <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-[11px] font-bold text-slate-900">
+                  Local Keys on This Device ({keyring.length})
+                </h4>
+                <span className="text-[10px] text-slate-500">
+                  CZ + Device keys used to decrypt by Key ID
+                </span>
+              </div>
+              {keyring.length === 0 ? (
+                <p className="text-[11px] text-slate-500">
+                  No chat keys saved on this device yet. Plain text is used until a key is shared and received.
+                </p>
+              ) : (
+                <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                  {keyring.map((k) => {
+                    const isThisChat = Boolean(activeThreadId && k.threadId === activeThreadId);
+                    return (
+                      <div
+                        key={k.keyId}
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[10px] ${
+                          isThisChat ? 'bg-emerald-50/60 border-emerald-200' : 'bg-slate-50 border-slate-200'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="font-mono font-bold text-slate-900 truncate">
+                            Key: {k.keyId}
+                            {isThisChat ? ' · This chat' : ''}
+                          </p>
+                          <p className="text-slate-500 truncate">
+                            {k.scope === 'device' ? 'Encryption+ (Device)' : 'Encryption (CZ)'} ·{' '}
+                            {k.peerAcked ? 'Received' : 'Waiting for device'} ·{' '}
+                            {k.sharedVia.toUpperCase()}
+                            {k.isSplitKey ? ' · Split' : ''}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(k.keyId).then(() => {
+                              setCopiedKeyId(k.keyId);
+                              window.setTimeout(() => setCopiedKeyId((p) => (p === k.keyId ? null : p)), 1500);
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 font-semibold text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-100 cursor-pointer shrink-0"
+                        >
+                          <Copy className="w-2.5 h-2.5" />
+                          <span>{copiedKeyId === k.keyId ? 'Copied' : 'ID'}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Per-Chat Shared Encryption Code Panel */}
@@ -726,10 +920,10 @@ export function ChatEncryptionModal({
               <div className="min-w-0">
                 <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                   <Cloud className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                  <span>Encrypted Database Backup (Unreadable)</span>
+                  <span>Encrypted Backup (Keys + Latest 100 Messages)</span>
                 </h4>
                 <p className="text-[11px] text-slate-600 mt-0.5">
-                  Backs up your Encryption+ &amp; local encrypted messages ({encryptedMessageCount}) to the database as double-encrypted ciphertext — completely unreadable in storage.
+                  Stores your local keyring ({keyring.length} key{keyring.length === 1 ? '' : 's'}) and only the <strong>latest 100</strong> encrypted messages ({Math.min(100, encryptedMessageCount)}/{encryptedMessageCount}) as unreadable ciphertext so backups never fill up.
                 </p>
               </div>
               <button
@@ -743,6 +937,37 @@ export function ChatEncryptionModal({
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingCloudBackups ? 'animate-spin' : ''}`} />
               </button>
             </div>
+
+            {onUpdateAutoBackupConfig && (
+              <div className="bg-white/80 border border-emerald-200 rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-start gap-2 text-[11px] text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(autoBackupConfig.enabled)}
+                    onChange={(e) => {
+                      const nextEnabled = e.target.checked;
+                      if (nextEnabled && cloudEncKind === 'passphrase_aes_gcm' && cloudPassphrase.trim().length < 6) {
+                        setCloudError('Enter a passphrase (min 6 chars) or pick Device Key Locked for Auto-Backup.');
+                        return;
+                      }
+                      onUpdateAutoBackupConfig(
+                        { enabled: nextEnabled, encryptionKind: cloudEncKind },
+                        cloudEncKind === 'passphrase_aes_gcm' ? cloudPassphrase : ''
+                      );
+                    }}
+                    className="mt-0.5 accent-emerald-700 rounded cursor-pointer"
+                  />
+                  <span>
+                    <strong>Auto-Backup</strong> (replaces previous auto-backup; stores keys + latest 100 messages)
+                  </span>
+                </label>
+                {autoBackupConfig.lastBackupAtIso && (
+                  <span className="text-[10px] font-mono text-emerald-800">
+                    Last: {new Date(autoBackupConfig.lastBackupAtIso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
@@ -854,9 +1079,11 @@ export function ChatEncryptionModal({
                             {bk.label || 'Encrypted Backup'}
                           </p>
                           <p className="text-[10px] text-slate-500 break-words">
+                            {bk.keyCount ?? 0} key{(bk.keyCount ?? 0) === 1 ? '' : 's'} ·{' '}
                             {bk.messageCount} msg{bk.messageCount === 1 ? '' : 's'} ·{' '}
                             {isPass ? 'Passphrase Locked' : 'Device Key Locked'}
-                            {bk.includesDeviceKey ? ' · Includes Key' : ''}
+                            {bk.isAutoBackup ? ' · Auto' : ''}
+                            {bk.includesDeviceKey ? ' · Includes RSA Key' : ''}
                             {dateLabel ? ` · ${dateLabel}` : ''}
                           </p>
                         </div>

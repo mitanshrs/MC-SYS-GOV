@@ -1380,6 +1380,8 @@ export interface CivicMessage {
   encrypted?: boolean;
   encryptionMode?: ChatEncryptionTier;
   encryptionLabel?: ChatEncryptionLabel;
+  /** Short readable ID of the symmetric chat key used to encrypt this message (e.g. "38362_972"). */
+  encryptionKeyId?: string;
   ciphertext?: string;
   iv?: string;
   wrappedKeys?: Record<string, string>;
@@ -1411,6 +1413,8 @@ export interface ChatBackupRecord {
   citizenDocId: string;
   label?: string;
   messageCount: number;
+  keyCount?: number;
+  isAutoBackup?: boolean;
   deviceKeyFingerprint?: string;
   includesDeviceKey: boolean;
   encryptionKind: ChatBackupEncryptionKind;
@@ -1418,7 +1422,7 @@ export interface ChatBackupRecord {
   iv: string;
   wrappedKey?: string;
   iterations?: number;
-  /** Base64 AES-GCM-256 ciphertext containing only encrypted message envelopes (unreadable in DB) */
+  /** Base64 AES-GCM-256 ciphertext containing only encrypted message envelopes + keyring keys (unreadable in DB) */
   ciphertext: string;
   createdAtIso: string;
   createdAt?: unknown;
@@ -1433,12 +1437,47 @@ export interface ChatThreadKeyRecord {
   participants: string[];
   mode: ChatEncryptionMode;
   keyVersion: number;
+  /** Short readable ID of this shared symmetric key (e.g. "38362_972"). */
+  keyId?: string;
   codeFingerprint?: string;
   /** Map of czDocId (for 'cz') or czDocId#deviceId (for 'device') -> RSA-OAEP wrapped AES-256-GCM chat code. Never plaintext. */
   wrappedChatKeys: Record<string, string>;
+  /** Participants / device IDs that confirmed saving this key locally (once all confirm, DB doc is deleted). */
+  ackedByCitizenDocIds?: string[];
+  ackedByDeviceIds?: string[];
+  deliveryStatus?: 'pending' | 'received';
+  /** True when this key belongs to one sender's independent mode in a split-encrypted DM. */
+  isSplitKey?: boolean;
+  ownerCitizenDocId?: string;
   updatedByCitizenDocId: string;
   createdAtIso: string;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface StoredSymmetricChatKey {
+  keyId: string; // e.g. "38362_972"
+  threadId: string; // base threadId (DM or group)
+  scope: 'cz' | 'device';
+  rawKeyB64: string; // 32-byte AES-256-GCM key in base64 (stored ONLY locally or inside encrypted backup)
+  createdAtIso: string;
+  sharedVia: 'db' | 'p2p' | 'self';
+  /** True once at least one other device received & acknowledged this key. */
+  peerAcked: boolean;
+  /** True for sender-specific keys used in Split Encryption mode. */
+  isSplitKey?: boolean;
+  ownerCzDocId?: string;
+}
+
+export interface ChatThreadSplitSettings {
+  splitEnabled: boolean;
+  myOutgoingMode: ChatEncryptionMode;
+}
+
+export interface ChatAutoBackupConfig {
+  enabled: boolean;
+  encryptionKind: ChatBackupEncryptionKind;
+  lastBackupAtIso?: string;
+  lastMessageCount?: number;
 }
 
