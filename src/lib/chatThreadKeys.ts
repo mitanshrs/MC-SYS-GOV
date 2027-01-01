@@ -436,7 +436,7 @@ export async function saveChatThreadKeySetup(opts: {
     opts.reuseRawKeyBytes &&
       opts.reuseRawKeyBytes.length === 32 &&
       !opts.rotateKey &&
-      opts.mode === opts.existingRecord?.mode
+      (!opts.existingRecord || opts.existingRecord.mode === 'none' || opts.mode === opts.existingRecord.mode)
   );
   const rawKeyBytes = shouldReuse ? opts.reuseRawKeyBytes! : generateChatCodeBytes();
   const codeFingerprint = await computeChatCodeFingerprint(rawKeyBytes);
@@ -535,14 +535,16 @@ export async function saveChatThreadKeySetup(opts: {
 
 /**
  * Confirms that this device unwrapped & saved the shared key to its local keyring.
- * Once every participant has received the key, immediately DELETES the ephemeral
- * handoff doc from Firestore so no shared encryption keys linger in the database.
+ * Once every participant has received the key, immediately WIPES `wrappedChatKeys: {}`
+ * and marks `deliveryStatus: 'received'` instead of deleting right away so the sender's
+ * live listener reliably sees the confirmation, marks `peerAcked: true`, and then
+ * deletes the empty ack stub from Firestore.
  */
 export async function acknowledgeAndCleanupChatThreadKey(opts: {
   record: ChatThreadKeyRecord;
   myCzDocId: string;
   myDeviceId?: string;
-}): Promise<{ deleted: boolean; ackedByCitizenDocIds: string[] }> {
+}): Promise<{ wiped: boolean; deleted: boolean; ackedByCitizenDocIds: string[] }> {
   const myCz = opts.myCzDocId.trim().toUpperCase();
   const docId = opts.record.id || opts.record.threadId;
   const ref = doc(db, 'registries', REGISTRY_ID, 'chatThreadKeys', docId);
@@ -560,27 +562,20 @@ export async function acknowledgeAndCleanupChatThreadKey(opts: {
   const participants = (opts.record.participants || []).map((p) => p.trim().toUpperCase());
   const allReceived = participants.length > 0 && participants.every((p) => nextCzAcks.includes(p));
 
-  if (allReceived) {
-    try {
-      await deleteDoc(ref);
-      return { deleted: true, ackedByCitizenDocIds: nextCzAcks };
-    } catch {
-      // fall through to mark received if delete fails transiently
-    }
-  }
-
   try {
     await updateDoc(ref, {
       ackedByCitizenDocIds: nextCzAcks,
       ackedByDeviceIds: nextDevAcks,
       deliveryStatus: allReceived ? 'received' : 'pending',
+      // Wipe all wrapped key material from Firestore the instant every participant has it locally
+      ...(allReceived ? { wrappedChatKeys: {} } : {}),
       updatedByCitizenDocId: myCz,
       updatedAt: serverTimestamp(),
     });
+    return { wiped: allReceived, deleted: false, ackedByCitizenDocIds: nextCzAcks };
   } catch {
-    // ignore transient update errors
+    return { wiped: false, deleted: false, ackedByCitizenDocIds: nextCzAcks };
   }
-  return { deleted: false, ackedByCitizenDocIds: nextCzAcks };
 }
 
 export async function setChatThreadModeNone(opts: {

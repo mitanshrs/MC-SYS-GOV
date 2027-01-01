@@ -496,7 +496,7 @@ export function ChatEncryptionModal({
                   )}
                 </div>
                 <p className="text-[11px] text-slate-600 leading-snug">
-                  <strong>Cannot be read without the key.</strong> Shared with chat members and readable on every device signed into their CZ ID.
+                  <strong>Cannot be read without the key.</strong> Can be sent and wait even when the other person isn&apos;t in the chat yet. Readable on your CZ ID devices.
                 </p>
                 <p className="text-[10px] font-mono text-slate-500 break-all">
                   {settingUpMode === 'cz'
@@ -535,10 +535,10 @@ export function ChatEncryptionModal({
                   {isGroup ? (
                     <span>Not supported in group chats (1-to-1 chats only).</span>
                   ) : !canUseEncryptionPlus ? (
-                    <span><strong>Unreadable even with full database access.</strong> Locked until both users open this chat (or connect P2P) to make &amp; share a device-only key.</span>
+                    <span><strong>Unreadable even with full database access.</strong> Created automatically only when the other person has this chat open (or P2P is connected).</span>
                   ) : (
                     <>
-                      <strong>Unreadable even with full database access.</strong> Key lives on devices only (removed from DB once shared). Plain text stays used until confirmed.
+                      <strong>Unreadable even with full database access.</strong> Key lives on devices only and never changes automatically once made.
                     </>
                   )}
                 </p>

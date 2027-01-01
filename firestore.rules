@@ -709,7 +709,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'keyId', 40)
         && isValidOptionalString(data, 'codeFingerprint', 40)
         && data.wrappedChatKeys is map && data.wrappedChatKeys.size() <= 300
-        && (data.mode == 'none' || data.wrappedChatKeys.size() >= 1)
+        && (data.mode == 'none' || ('deliveryStatus' in data && data.deliveryStatus == 'received') || data.wrappedChatKeys.size() >= 1)
         && (!('ackedByCitizenDocIds' in data) || (data.ackedByCitizenDocIds is list && data.ackedByCitizenDocIds.size() <= 30))
         && (!('ackedByDeviceIds' in data) || (data.ackedByDeviceIds is list && data.ackedByDeviceIds.size() <= 60))
         && (!('deliveryStatus' in data) || data.deliveryStatus in ['pending', 'received'])

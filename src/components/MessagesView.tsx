@@ -93,6 +93,7 @@ import {
   loadLocalKeyring,
   loadP2pOnlyKeysSetting,
   loadThreadSplitSettingsMap,
+  makeChatThreadKeyDocId,
   markKeyringEntryAcked,
   mergeKeyringFromBackup,
   rawBytesToKeyB64,
@@ -120,6 +121,7 @@ import {
   acknowledgeAndCleanupChatThreadKey,
   deleteChatThreadKeyDoc,
   encryptPayloadWithChatKey,
+  fetchChatThreadKeyOnce,
   formatChatCodeForDisplay,
   generateChatCodeBytes,
   importChatCodeKey,
@@ -605,7 +607,8 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   }, [myCz]);
 
   // Unwrap active per-chat encryption codes in memory, save to local keyring,
-  // acknowledge receipt, and auto-DELETE the ephemeral DB key doc once all members receive it.
+  // acknowledge receipt (wiping wrappedChatKeys immediately so zero key material lingers),
+  // and delete the empty ack stub once the sender has observed confirmation.
   // Respects the "Only accept encryption keys through P2P" setting.
   useEffect(() => {
     const records = Object.values(chatThreadKeyRecords);
@@ -621,16 +624,43 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           ? getBaseThreadIdFromKeyDocId(rec.threadId || rec.id)
           : rec.threadId || rec.id;
         const docKey = rec.id || rec.threadId;
+        const ackTrackKey = `${docKey}::${rec.keyId || rec.keyVersion || 1}`;
         const cacheKey = `${docKey}::v${rec.keyVersion || 1}::${rec.mode}`;
         const existingAcked = (rec.ackedByCitizenDocIds || []).map((c) => c.trim().toUpperCase());
         const otherAcked = existingAcked.some((c) => c && c !== myCz);
-        const isSender = (rec.updatedByCitizenDocId || '').trim().toUpperCase() === myCz;
+        const myExistingEntry = rec.keyId
+          ? findKeyringKeyById(keyringRef.current, rec.keyId)
+          : null;
+        const wrappedCount = rec.wrappedChatKeys ? Object.keys(rec.wrappedChatKeys).length : 0;
+        const isEmptyAckStub = rec.deliveryStatus === 'received' && wrappedCount === 0;
+        const isSender =
+          Boolean(myExistingEntry && myExistingEntry.sharedVia === 'self') ||
+          (rec.updatedByCitizenDocId || '').trim().toUpperCase() === myCz;
 
-        // If sender sees another participant acknowledged receipt, mark key acked in local keyring
-        if (isSender && otherAcked && rec.keyId) {
+        // Whenever ANY other participant has acknowledged receipt of this key ID,
+        // immediately mark it acked in our local keyring (even if recipient updated updatedByCitizenDocId).
+        if (otherAcked && rec.keyId && myExistingEntry && !myExistingEntry.peerAcked) {
           const updatedList = markKeyringEntryAcked(myCz, rec.keyId);
           setKeyring(updatedList);
+          keyringRef.current = updatedList;
           decCacheKeyRef.current = {};
+        }
+
+        // Once all participants have acked and key material is wiped, the sender (or DM participant)
+        // removes the empty ack stub from Firestore.
+        if (isEmptyAckStub) {
+          if (myExistingEntry && (isSender || rec.threadType === 'dm')) {
+            await deleteChatThreadKeyDoc(docKey);
+            if (!cancelled) {
+              setChatThreadKeyRecords((prev) => {
+                if (!(docKey in prev)) return prev;
+                const copy = { ...prev };
+                delete copy[docKey];
+                return copy;
+              });
+            }
+          }
+          continue;
         }
 
         // Setting: Only accept encryption keys through P2P (skip DB-delivered keys from peers)
@@ -639,7 +669,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         }
 
         let unwrapped: UnwrappedChatThreadKey | null = unwrappedChatKeys[cacheKey] || null;
-        if (!unwrapped) {
+        if (!unwrapped && wrappedCount > 0) {
           unwrapped = await unwrapChatThreadKey({
             record: rec,
             myCzDocId: myCz,
@@ -655,38 +685,42 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
 
         if (unwrapped) {
           const keyId = rec.keyId || unwrapped.keyId;
-          const nextKeyring = upsertKeyringEntry(myCz, {
-            keyId,
-            threadId: baseThreadId,
-            scope: rec.mode,
-            rawKeyB64: rawBytesToKeyB64(unwrapped.rawBytes),
-            createdAtIso: rec.createdAtIso || new Date().toISOString(),
-            sharedVia: isSender ? 'self' : 'db',
-            peerAcked: !isSender || otherAcked,
-            ...(rec.isSplitKey
-              ? {
-                  isSplitKey: true,
-                  ownerCzDocId: rec.ownerCitizenDocId || rec.updatedByCitizenDocId,
-                }
-              : {}),
-          });
-          setKeyring(nextKeyring);
-          decCacheKeyRef.current = {};
+          const desiredAcked = !isSender || otherAcked;
+          const alreadyStoredSame =
+            myExistingEntry &&
+            myExistingEntry.keyId === keyId &&
+            Boolean(myExistingEntry.peerAcked) === Boolean(myExistingEntry.peerAcked || desiredAcked);
+          if (!alreadyStoredSame) {
+            const nextKeyring = upsertKeyringEntry(myCz, {
+              keyId,
+              threadId: baseThreadId,
+              scope: rec.mode,
+              rawKeyB64: rawBytesToKeyB64(unwrapped.rawBytes),
+              createdAtIso: rec.createdAtIso || new Date().toISOString(),
+              sharedVia: isSender ? 'self' : 'db',
+              peerAcked: desiredAcked,
+              ...(rec.isSplitKey
+                ? {
+                    isSplitKey: true,
+                    ownerCzDocId: rec.ownerCitizenDocId || rec.updatedByCitizenDocId,
+                  }
+                : {}),
+            });
+            setKeyring(nextKeyring);
+            keyringRef.current = nextKeyring;
+            decCacheKeyRef.current = {};
+          }
 
-          // If we are a recipient who hasn't acked yet, ack and delete doc from DB once everyone receives it
-          if (!isSender && !existingAcked.includes(myCz) && !ackedDocIdsRef.current.has(docKey)) {
-            ackedDocIdsRef.current.add(docKey);
+          // If we are a recipient who hasn't acked yet, write ack and wipe wrappedChatKeys
+          // so the sender immediately sees confirmation before deleting the empty stub.
+          if (!isSender && !existingAcked.includes(myCz) && !ackedDocIdsRef.current.has(ackTrackKey)) {
+            ackedDocIdsRef.current.add(ackTrackKey);
             const res = await acknowledgeAndCleanupChatThreadKey({
               record: rec,
               myCzDocId: myCz,
               myDeviceId: activeDevId,
             });
-            if (res.deleted) {
-              setChatThreadKeyRecords((prev) => {
-                const copy = { ...prev };
-                delete copy[docKey];
-                return copy;
-              });
+            if (res.wiped) {
               notifyRef.current(
                 `Received chat key ${keyId} and removed it from the database.`,
                 'success'
@@ -941,32 +975,55 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         return;
       }
 
-      const existingAckedKey = getActiveKeyringKeyForThread(keyringRef.current, tid, mode, {
-        requireAcked: true,
+      // Once a key is created for this chat & mode, NEVER change or rotate it automatically.
+      const existingAnyKey = getActiveKeyringKeyForThread(keyringRef.current, tid, mode, {
+        requireAcked: false,
         isSplit,
         ownerCzDocId: isSplit ? myCz : undefined,
       });
 
       const p2pConnected = Boolean(p2pSessionRef.current?.isConnected && thread.kind === 'dm');
 
-      // Requirement 1: Encryption+ cannot be used until BOTH chats are open (or P2P connected) OR a shared key exists
-      if (mode === 'device' && !existingAckedKey && !peerChatOpen && !p2pConnected) {
+      // Requirement 2: Encryption+ only creates a new key when the other person's chat is open
+      // (or P2P connected). Normal Encryption can be created and wait anytime.
+      if (mode === 'device' && !existingAnyKey && !peerChatOpen && !p2pConnected) {
         notify(
-          'Open this chat on both devices (or connect P2P) before creating & sharing an Encryption+ key.',
+          'Encryption+ only creates a key automatically when the other person has this chat open (or P2P is connected). Use Normal Encryption to send a key and wait.',
           'info'
         );
         return;
       }
 
-      // If we already have a received key for this mode in our local keyring, activate immediately
-      if (existingAckedKey) {
+      // If ANY key already exists for this chat & mode, reuse it — never auto-replace it!
+      if (existingAnyKey) {
         manualThreadModeRef.current[tid] = mode;
         setThreadEncMode(tid, mode);
         updateOutgoingSplitMode(mode);
-        notify(
-          `Switched to ${mode === 'device' ? 'Encryption+' : 'Encryption'} (Key: ${existingAckedKey.keyId}).`,
-          'success'
-        );
+        if (existingAnyKey.peerAcked) {
+          notify(
+            `Switched to ${mode === 'device' ? 'Encryption+' : 'Encryption'} (Key: ${existingAnyKey.keyId}).`,
+            'success'
+          );
+        } else if (p2pConnected && p2pSessionRef.current) {
+          p2pSessionRef.current.sendDirectChatKey({
+            keyId: existingAnyKey.keyId,
+            threadId: tid,
+            scope: existingAnyKey.scope,
+            rawKeyB64: existingAnyKey.rawKeyB64,
+            createdAtIso: existingAnyKey.createdAtIso,
+            isSplitKey: existingAnyKey.isSplitKey,
+            ownerCzDocId: existingAnyKey.ownerCzDocId,
+          });
+          notify(
+            `Keeping existing key ${existingAnyKey.keyId} and re-sent via P2P. Waiting for confirmation.`,
+            'info'
+          );
+        } else {
+          notify(
+            `Keeping existing key ${existingAnyKey.keyId} — waiting for the other person's device to confirm receipt.`,
+            'info'
+          );
+        }
         return;
       }
 
@@ -1017,6 +1074,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
             ...(isSplit ? { isSplitKey: true, ownerCzDocId: myCz } : {}),
           });
           setKeyring(nextRing);
+          keyringRef.current = nextRing;
           setThreadEncMode(tid, mode);
           updateOutgoingSplitMode(mode);
           notify(
@@ -1026,10 +1084,26 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           return;
         }
 
-        // Ephemeral DB handoff path (auto-deleted from database once all recipients receive it)
-        const existingRec = isSplit
-          ? chatThreadKeyRecords[`${tid}__${myCz}`] || null
-          : chatThreadKeyRecords[tid] || null;
+        // Ephemeral DB handoff path (wiped on receipt & deleted once sender sees confirmation)
+        const docId = makeChatThreadKeyDocId(tid, isSplit, isSplit ? myCz : undefined);
+        const existingRec = chatThreadKeyRecords[docId] || null;
+        // Avoid overwriting a pending handoff created moments ago by the peer
+        const remoteExisting = await fetchChatThreadKeyOnce(docId);
+        if (
+          remoteExisting &&
+          remoteExisting.mode === mode &&
+          remoteExisting.deliveryStatus !== 'received' &&
+          remoteExisting.wrappedChatKeys &&
+          Object.keys(remoteExisting.wrappedChatKeys).length > 0
+        ) {
+          setThreadEncMode(tid, mode);
+          updateOutgoingSplitMode(mode);
+          notify(
+            `Key ${remoteExisting.keyId || ''} already created for this chat — waiting to receive it.`,
+            'info'
+          );
+          return;
+        }
 
         if (mode === 'cz') {
           const resolvedRecipients: RecipientKeyInfo[] = await Promise.all(
@@ -1068,7 +1142,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
             isSplitKey: isSplit,
             ownerCitizenDocId: isSplit ? myCz : undefined,
             existingRecord: existingRec,
-            rotateKey: true,
+            rotateKey: false,
           });
 
           if (!res.ok) {
@@ -1087,11 +1161,12 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
             ...(isSplit ? { isSplitKey: true, ownerCzDocId: myCz } : {}),
           });
           setKeyring(nextRing);
+          keyringRef.current = nextRing;
           setChatThreadKeyRecords((prev) => ({ ...prev, [res.record.id]: res.record }));
           setThreadEncMode(tid, 'cz');
           updateOutgoingSplitMode('cz');
           notify(
-            `Shared key ${res.unwrapped.keyId}. Plain text stays used until a device receives it (then key deletes from DB).`,
+            `Sent Encryption key ${res.unwrapped.keyId} — waiting for the other person to open the chat.`,
             'info'
           );
           return;
@@ -1157,7 +1232,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           isSplitKey: isSplit,
           ownerCitizenDocId: isSplit ? myCz : undefined,
           existingRecord: existingRec,
-          rotateKey: true,
+          rotateKey: false,
         });
 
         if (!res.ok) {
@@ -1176,11 +1251,12 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           ...(isSplit ? { isSplitKey: true, ownerCzDocId: myCz } : {}),
         });
         setKeyring(nextRing);
+        keyringRef.current = nextRing;
         setChatThreadKeyRecords((prev) => ({ ...prev, [res.record.id]: res.record }));
         setThreadEncMode(tid, 'device');
         updateOutgoingSplitMode('device');
         notify(
-          `Shared Encryption+ key ${res.unwrapped.keyId}. Plain text stays used until a device receives it (then key deletes from DB).`,
+          `Shared Encryption+ key ${res.unwrapped.keyId}. Plain text stays used until confirmed.`,
           'info'
         );
       } finally {
@@ -1261,11 +1337,19 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     if (!thread || thread.kind !== 'dm') return;
     const tid = thread.threadId;
     const nextRing = removeThreadDeviceKeysFromKeyring(myCz, tid);
+    keyringRef.current = nextRing;
     setKeyring(nextRing);
+    autoUpgradedThreadsRef.current.delete(tid);
     decCacheKeyRef.current = {};
     setDecryptedMap({});
-    void deleteChatThreadKeyDoc(tid);
-    void deleteChatThreadKeyDoc(`${tid}__${myCz}`);
+    setChatThreadKeyRecords((prev) => {
+      const copy = { ...prev };
+      delete copy[tid];
+      delete copy[`${tid}__${myCz}`];
+      return copy;
+    });
+    await deleteChatThreadKeyDoc(tid);
+    await deleteChatThreadKeyDoc(`${tid}__${myCz}`);
     if (!peerChatOpen && !p2pSessionRef.current?.isConnected) {
       notify(
         'Cleared old Encryption+ key. Open this chat on both devices (or connect P2P) to generate a new key.',
@@ -1573,6 +1657,30 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       return !deletedFor.includes(myCz);
     });
   }, [messages, archiveMessages, citizen.docId, myCz]);
+
+  // Safety fallback: if ANY incoming encrypted message from another participant uses a keyId
+  // that is still marked unacked in our local keyring, mark it confirmed right away.
+  useEffect(() => {
+    if (!myCz || mergedMyMessages.length === 0 || keyring.length === 0) return;
+    const unackedIds = new Set(keyring.filter((k) => !k.peerAcked).map((k) => k.keyId));
+    if (unackedIds.size === 0) return;
+    const confirmedIds = new Set<string>();
+    for (const m of mergedMyMessages) {
+      if (!m.encrypted || !m.encryptionKeyId) continue;
+      if ((m.senderCitizenDocId || '').trim().toUpperCase() === myCz) continue;
+      if (unackedIds.has(m.encryptionKeyId)) {
+        confirmedIds.add(m.encryptionKeyId);
+      }
+    }
+    if (confirmedIds.size === 0) return;
+    let latest = keyringRef.current;
+    for (const keyId of confirmedIds) {
+      latest = markKeyringEntryAcked(myCz, keyId);
+    }
+    setKeyring(latest);
+    keyringRef.current = latest;
+    decCacheKeyRef.current = {};
+  }, [mergedMyMessages, keyring, myCz]);
 
   // Subscribe once to ephemeral live signals (typing bubbles + peers waiting for P2P)
   useEffect(() => {
@@ -2094,6 +2202,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   }, [activeThread?.threadId, activeThread?.kind, activeThread?.peerCzDocId, myCz]);
 
   // Automatically create & share an Encryption+ key ONLY when BOTH users open a DM simultaneously.
+  // Once ANY Encryption+ key exists for this chat (acked or pending), NEVER change or replace it automatically.
   // Plain text stays used until at least one other device receives & confirms the key.
   useEffect(() => {
     if (
@@ -2114,16 +2223,17 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       return;
     }
 
-    // Already have a confirmed Encryption+ key in local keyring for this chat
-    const existingAckedDevice = getActiveKeyringKeyForThread(keyring, threadId, 'device', {
-      requireAcked: true,
+    // Rule 1: Once ANY Encryption+ key exists for this chat (even if waiting for confirmation),
+    // never automatically create or overwrite it!
+    const existingAnyDevice = getActiveKeyringKeyForThread(keyring, threadId, 'device', {
+      requireAcked: false,
     });
-    if (existingAckedDevice) {
+    if (existingAnyDevice) {
       autoUpgradedThreadsRef.current.add(threadId);
       return;
     }
 
-    // Also skip if a handoff doc is already waiting to be received
+    // Also skip if a handoff doc is already waiting in Firestore
     const existingPending =
       chatThreadKeyRecords[threadId]?.mode === 'device' ||
       chatThreadKeyRecords[`${threadId}__${myCz}`]?.mode === 'device';
@@ -2143,6 +2253,10 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       try {
         // Prefer direct P2P key share (zero database touch) when connected
         if (p2pConnected && p2pSessionRef.current) {
+          if (getActiveKeyringKeyForThread(keyringRef.current, threadId, 'device')) {
+            autoUpgradedThreadsRef.current.add(threadId);
+            return;
+          }
           const rawBytes = generateChatCodeBytes();
           const keyId = generateShortKeyId();
           const rawKeyB64 = rawBytesToKeyB64(rawBytes);
@@ -2155,17 +2269,17 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
             createdAtIso,
           });
           if (sent) {
-            setKeyring(
-              upsertKeyringEntry(myCz, {
-                keyId,
-                threadId,
-                scope: 'device',
-                rawKeyB64,
-                createdAtIso,
-                sharedVia: 'p2p',
-                peerAcked: false,
-              })
-            );
+            const nextRing = upsertKeyringEntry(myCz, {
+              keyId,
+              threadId,
+              scope: 'device',
+              rawKeyB64,
+              createdAtIso,
+              sharedVia: 'p2p',
+              peerAcked: false,
+            });
+            setKeyring(nextRing);
+            keyringRef.current = nextRing;
             setThreadEncMode(threadId, 'device');
             autoUpgradedThreadsRef.current.add(threadId);
             notifyRef.current(
@@ -2223,6 +2337,29 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           return;
         }
 
+        // Deterministic stagger prevents two devices opening simultaneously from creating two different keys
+        if (myCz > peerCz) {
+          await new Promise((r) => window.setTimeout(r, 950));
+          if (activeThreadIdRef.current !== threadId) return;
+          if (getActiveKeyringKeyForThread(keyringRef.current, threadId, 'device')) {
+            autoUpgradedThreadsRef.current.add(threadId);
+            return;
+          }
+        }
+
+        // Re-check Firestore right before creating so we never overwrite a key the peer just created
+        const remoteExisting = await fetchChatThreadKeyOnce(threadId);
+        if (
+          remoteExisting &&
+          remoteExisting.mode === 'device' &&
+          remoteExisting.deliveryStatus !== 'received' &&
+          remoteExisting.wrappedChatKeys &&
+          Object.keys(remoteExisting.wrappedChatKeys).length > 0
+        ) {
+          autoUpgradedThreadsRef.current.add(threadId);
+          return;
+        }
+
         setSettingUpModeByThread((prev) => ({ ...prev, [threadId]: 'device' }));
         const res = await saveChatThreadKeySetup({
           threadId,
@@ -2243,20 +2380,20 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           ],
           updatedByCz: myCz,
           senderDeviceId: myDeviceId,
-          rotateKey: true,
+          rotateKey: false,
         });
         if (res.ok) {
-          setKeyring(
-            upsertKeyringEntry(myCz, {
-              keyId: res.unwrapped.keyId,
-              threadId,
-              scope: 'device',
-              rawKeyB64: rawBytesToKeyB64(res.unwrapped.rawBytes),
-              createdAtIso: res.record.createdAtIso,
-              sharedVia: 'self',
-              peerAcked: false,
-            })
-          );
+          const nextRing = upsertKeyringEntry(myCz, {
+            keyId: res.unwrapped.keyId,
+            threadId,
+            scope: 'device',
+            rawKeyB64: rawBytesToKeyB64(res.unwrapped.rawBytes),
+            createdAtIso: res.record.createdAtIso,
+            sharedVia: 'self',
+            peerAcked: false,
+          });
+          setKeyring(nextRing);
+          keyringRef.current = nextRing;
           setChatThreadKeyRecords((prev) => ({ ...prev, [res.record.id]: res.record }));
           setThreadEncMode(threadId, 'device');
           autoUpgradedThreadsRef.current.add(threadId);
@@ -5588,7 +5725,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           !isGroup &&
             (peerChatOpen ||
               directLinkState === 'connected' ||
-              Boolean(activeDeviceKey?.peerAcked))
+              Boolean(activeDeviceKey))
         );
         return (
           <ChatEncryptionModal
