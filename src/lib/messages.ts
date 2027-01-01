@@ -2,6 +2,7 @@ import type {
   Citizen,
   CivicMessage,
   CivicMessageGroup,
+  CivicMessagePhoto,
   CivicMessageShare,
   CivicMessageShareType,
   CivicMessageTx,
@@ -226,6 +227,22 @@ export function sanitizeTxInfo(raw: CivicMessageTx): CivicMessageTx {
   return out;
 }
 
+export function sanitizePhotoInfo(raw: CivicMessagePhoto): CivicMessagePhoto {
+  const out: CivicMessagePhoto = {
+    photoId: (raw.photoId || '').trim().slice(0, 80),
+    fileName: (raw.fileName || 'photo.jpg').trim().slice(0, 120) || 'photo.jpg',
+    mimeType: (raw.mimeType || 'image/jpeg').trim().slice(0, 80) || 'image/jpeg',
+    sizeBytes:
+      typeof raw.sizeBytes === 'number' && Number.isFinite(raw.sizeBytes) && raw.sizeBytes >= 0
+        ? Math.min(Math.round(raw.sizeBytes), 10485760)
+        : 0,
+  };
+  if (raw.sentAtIso && raw.sentAtIso.trim()) {
+    out.sentAtIso = raw.sentAtIso.trim().slice(0, 40);
+  }
+  return out;
+}
+
 export function sanitizeMessageGroupForFirestore(
   input: Omit<CivicMessageGroup, 'id' | 'createdAt' | 'updatedAt'>
 ): Record<string, unknown> {
@@ -334,6 +351,9 @@ export function sanitizeMessageForFirestore(
     }
     if (input.txInfo) {
       payload.txInfo = sanitizeTxInfo(input.txInfo);
+    }
+    if (input.photoInfo) {
+      payload.photoInfo = sanitizePhotoInfo(input.photoInfo);
     }
   }
 

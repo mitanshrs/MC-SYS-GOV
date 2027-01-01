@@ -636,6 +636,16 @@ service cloud.firestore {
         && isValidOptionalString(tx, 'note', 180);
     }
 
+    function isValidMessagePhotoInfo(p) {
+      return p is map
+        && p.keys().hasOnly(['photoId', 'fileName', 'mimeType', 'sizeBytes', 'sentAtIso'])
+        && p.photoId is string && p.photoId.size() >= 3 && p.photoId.size() <= 80
+        && p.fileName is string && p.fileName.size() >= 1 && p.fileName.size() <= 120
+        && p.mimeType is string && p.mimeType.size() >= 5 && p.mimeType.size() <= 80
+        && p.sizeBytes is number && p.sizeBytes >= 0 && p.sizeBytes <= 10485760
+        && isValidOptionalString(p, 'sentAtIso', 40);
+    }
+
     function isValidChatSession(data) {
       return data.keys().hasOnly(['citizenDocId', 'updatedAt'])
         && data.citizenDocId is string && data.citizenDocId.size() >= 1 && data.citizenDocId.size() <= 40
@@ -731,7 +741,7 @@ service cloud.firestore {
       return data.keys().hasOnly([
           'threadId', 'threadType', 'groupId', 'participants',
           'senderCitizenDocId', 'senderUsername', 'recipientCitizenDocId',
-          'recipientUsername', 'kind', 'text', 'sharedItem', 'txInfo',
+          'recipientUsername', 'kind', 'text', 'sharedItem', 'txInfo', 'photoInfo',
           'encrypted', 'encryptionMode', 'encryptionLabel', 'ciphertext', 'iv', 'wrappedKeys',
           'upgradeToPlusPending', 'convertedToPlusAtIso',
           'readByRecipient', 'readByCitizenDocIds', 'readAt', 'createdAtIso',
@@ -749,7 +759,7 @@ service cloud.firestore {
           (data.get('threadType', 'dm') == 'dm' && data.participants.size() == 2 && data.senderCitizenDocId != data.recipientCitizenDocId)
           || (data.get('threadType', 'dm') == 'group' && data.participants.size() >= 1 && data.participants.size() <= 30 && 'groupId' in data && data.groupId is string && data.groupId.size() >= 4 && data.groupId.size() <= 40)
         )
-        && data.kind in ['text', 'share', 'tx_receipt']
+        && data.kind in ['text', 'share', 'tx_receipt', 'photo']
         && isValidOptionalBool(data, 'encrypted')
         && (!('encryptionMode' in data) || data.encryptionMode in ['none', 'cz', 'device', 'mixed'])
         && (!('encryptionLabel' in data) || data.encryptionLabel in ['Plain Text', 'Using Encryption', 'Using Encryption+'])
@@ -763,6 +773,7 @@ service cloud.firestore {
         && (!('ciphertext' in data) || !data.ciphertext.matches('.*data:(image|video|audio|application/octet-stream)/.*'))
         && (!('sharedItem' in data) || isValidMessageSharedItem(data.sharedItem))
         && (!('txInfo' in data) || isValidMessageTxInfo(data.txInfo))
+        && (!('photoInfo' in data) || isValidMessagePhotoInfo(data.photoInfo))
         && (
           (
             data.get('encrypted', false) == true
@@ -776,6 +787,7 @@ service cloud.firestore {
               (data.kind == 'text' && 'text' in data && data.text.size() >= 1)
               || (data.kind == 'share' && 'sharedItem' in data)
               || (data.kind == 'tx_receipt' && 'txInfo' in data)
+              || (data.kind == 'photo' && 'photoInfo' in data)
             )
           )
         )

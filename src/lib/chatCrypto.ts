@@ -4,6 +4,7 @@ import type {
   ChatEncryptionTier,
   CitizenDeviceKeyEntry,
   CivicMessage,
+  CivicMessagePhoto,
   CivicMessageShare,
   CivicMessageTx,
 } from '../types/civic';
@@ -32,6 +33,7 @@ export interface DecryptedMessagePayload {
   text?: string;
   sharedItem?: CivicMessageShare;
   txInfo?: CivicMessageTx;
+  photoInfo?: CivicMessagePhoto;
 }
 
 export interface RecipientKeyInfo {
@@ -528,6 +530,7 @@ export async function decryptMessageEnvelope(opts: {
         text: message.text,
         sharedItem: message.sharedItem,
         txInfo: message.txInfo,
+        photoInfo: message.photoInfo,
       },
     };
   }

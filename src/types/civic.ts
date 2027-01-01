@@ -1274,7 +1274,7 @@ export interface LegalDocRecord {
 // Messages (WhatsApp-style Text & Site-Item Sharing + GPay-style P2P Receipts)
 // ============================================================================
 
-export type CivicMessageKind = 'text' | 'share' | 'tx_receipt';
+export type CivicMessageKind = 'text' | 'share' | 'tx_receipt' | 'photo';
 
 export type CivicMessageThreadType = 'dm' | 'group';
 
@@ -1338,6 +1338,14 @@ export interface CivicMessageTx {
   note?: string;
 }
 
+export interface CivicMessagePhoto {
+  photoId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  sentAtIso?: string;
+}
+
 export interface CivicMessageGroup {
   id: string;
   groupId: string;
@@ -1368,6 +1376,7 @@ export interface CivicMessage {
   text?: string;
   sharedItem?: CivicMessageShare;
   txInfo?: CivicMessageTx;
+  photoInfo?: CivicMessagePhoto;
   encrypted?: boolean;
   encryptionMode?: ChatEncryptionTier;
   encryptionLabel?: ChatEncryptionLabel;

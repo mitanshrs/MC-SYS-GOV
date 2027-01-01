@@ -47,6 +47,7 @@ import type {
   CitizenDeviceKeyEntry,
   CivicMessage,
   CivicMessageGroup,
+  CivicMessagePhoto,
   CivicMessageShare,
   CivicMessageShareType,
   CivicMessageTx,
@@ -795,6 +796,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       text?: string;
       sharedItem?: CivicMessageShare;
       txInfo?: CivicMessageTx;
+      photoInfo?: CivicMessagePhoto;
     } => {
       if (!m.encrypted) {
         return {
@@ -802,6 +804,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           text: m.text,
           sharedItem: m.sharedItem,
           txInfo: m.txInfo,
+          photoInfo: m.photoInfo,
         };
       }
       const res = decryptedMap[m.id];
@@ -831,6 +834,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         text: res.payload.text,
         sharedItem: res.payload.sharedItem,
         txInfo: res.payload.txInfo,
+        photoInfo: res.payload.photoInfo,
       };
     },
     [decryptedMap]
@@ -924,6 +928,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         (t.group?.description || '').toLowerCase().includes(q) ||
         (lastDecoded?.text || '').toLowerCase().includes(q) ||
         (lastDecoded?.sharedItem?.docId || '').toLowerCase().includes(q) ||
+        (lastDecoded?.photoInfo?.fileName || '').toLowerCase().includes(q) ||
         (lastDecoded?.txInfo?.txId || '').toLowerCase().includes(q)
       );
     });
@@ -1252,7 +1257,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         ...prev,
         [activeThread.threadId]: [...(prev[activeThread.threadId] || []), sent],
       }));
-      void saveLocalDevicePhoto({
+      await saveLocalDevicePhoto({
         id: sent.id,
         citizenDocId: myCz,
         threadId: activeThread.threadId,
@@ -1265,7 +1270,23 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
         isMine: true,
         blob: file,
       });
-      notify(`Sent direct photo "${sent.fileName}" (saved locally on device).`, 'success');
+      // Record as a normal message containing ONLY the photo ID & metadata (zero image bytes in DB)
+      try {
+        await postMessage({
+          kind: 'photo',
+          photoInfo: {
+            photoId: sent.id,
+            fileName: sent.fileName.slice(0, 120),
+            mimeType: (file.type || sent.mimeType || 'image/jpeg').slice(0, 80),
+            sizeBytes: file.size,
+            sentAtIso: sent.receivedAtIso,
+          },
+          createdAtIsoOverride: sent.receivedAtIso,
+        });
+      } catch {
+        // local photo already saved & displayed
+      }
+      notify(`Sent photo "${sent.fileName}" (stored on device only).`, 'success');
     }
   };
 
@@ -1446,11 +1467,59 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
 
   const activeDirectPhotos = activeThread ? directPhotosByThread[activeThread.threadId] || [] : [];
 
+  const localPhotoById = useMemo(() => {
+    const map = new Map<string, ReceivedDirectPhoto>();
+    for (const p of activeDirectPhotos) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [activeDirectPhotos]);
+
+  // Unified chronologically sorted timeline mixing normal messages (including kind='photo')
+  // and any legacy local photos that predate photo message records.
+  const timelineEntries = useMemo(() => {
+    if (!activeThread) return [];
+    const referencedPhotoIds = new Set<string>();
+    const entries: Array<
+      | { kind: 'message'; key: string; ts: string; message: CivicMessage }
+      | { kind: 'legacy_photo'; key: string; ts: string; photo: ReceivedDirectPhoto }
+    > = [];
+
+    for (const m of activeThread.messages) {
+      const content = getMessageContent(m);
+      const pid = m.photoInfo?.photoId || content.photoInfo?.photoId;
+      if (pid) referencedPhotoIds.add(pid);
+      entries.push({
+        kind: 'message',
+        key: `msg:${m.id}`,
+        ts: m.createdAtIso || '',
+        message: m,
+      });
+    }
+
+    for (const p of activeDirectPhotos) {
+      if (referencedPhotoIds.has(p.id)) continue;
+      entries.push({
+        kind: 'legacy_photo',
+        key: `photo:${p.id}`,
+        ts: p.receivedAtIso || '',
+        photo: p,
+      });
+    }
+
+    entries.sort((a, b) => {
+      const cmp = a.ts.localeCompare(b.ts);
+      if (cmp !== 0) return cmp;
+      return a.key.localeCompare(b.key);
+    });
+    return entries;
+  }, [activeThread, activeDirectPhotos, getMessageContent]);
+
   // Scroll to bottom when new message or direct photo arrives
   useEffect(() => {
     if (!activeThread) return;
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [activeThread?.threadId, activeThread?.messages.length, activeDirectPhotos.length]);
+  }, [activeThread?.threadId, timelineEntries.length]);
 
   const copyId = async (value: string, key: string) => {
     try {
@@ -1464,12 +1533,14 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
   };
 
   const postMessage = async (opts: {
-    kind: 'text' | 'share';
+    kind: 'text' | 'share' | 'photo';
     text?: string;
     sharedItem?: CivicMessageShare;
+    photoInfo?: CivicMessagePhoto;
+    createdAtIsoOverride?: string;
   }) => {
     if (!activeThread) return false;
-    const nowIso = new Date().toISOString();
+    const nowIso = opts.createdAtIsoOverride || new Date().toISOString();
 
     const isPlain = activeEncMode === 'none';
     let resolvedRecipients = activeParticipantKeyInfos;
@@ -1505,6 +1576,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           payload: {
             text: opts.text,
             sharedItem: opts.sharedItem,
+            photoInfo: opts.photoInfo,
           },
           senderMode: activeEncMode,
           recipients: resolvedRecipients,
@@ -1540,6 +1612,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       ? {
           text: opts.text,
           sharedItem: opts.sharedItem,
+          photoInfo: opts.photoInfo,
           encrypted: false,
           encryptionMode: 'none' as const,
           encryptionLabel: 'Plain Text' as const,
@@ -1577,9 +1650,19 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
       });
       await upsertDoc('messages', makeMessageDocId(), payload, true);
       const preview = isPlain
-        ? `${citizen.username}: ${opts.kind === 'share' ? `Shared ${opts.sharedItem?.docId || 'item'}` : opts.text || 'Message'}`.slice(0, 160)
+        ? `${citizen.username}: ${
+            opts.kind === 'photo'
+              ? `Photo: ${opts.photoInfo?.fileName || 'image'}`
+              : opts.kind === 'share'
+                ? `Shared ${opts.sharedItem?.docId || 'item'}`
+                : opts.text || 'Message'
+          }`.slice(0, 160)
         : `${citizen.username}: ${
-            opts.kind === 'share' ? 'Encrypted item share' : 'Encrypted message'
+            opts.kind === 'photo'
+              ? 'Encrypted photo'
+              : opts.kind === 'share'
+                ? 'Encrypted item share'
+                : 'Encrypted message'
           } (${encrypted!.encryptionLabel})`.slice(0, 160);
       void upsertDoc(
         'messageGroups',
@@ -2165,7 +2248,13 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
     const content = getMessageContent(msg);
     if (content.locked) {
       return `${senderPrefix}${
-        msg.encryptionLabel === 'Using Encryption+' ? 'Encrypted+ message' : 'Encrypted message'
+        msg.kind === 'photo'
+          ? msg.encryptionLabel === 'Using Encryption+'
+            ? 'Encrypted+ photo'
+            : 'Encrypted photo'
+          : msg.encryptionLabel === 'Using Encryption+'
+            ? 'Encrypted+ message'
+            : 'Encrypted message'
       }`;
     }
     if (msg.kind === 'tx_receipt' && content.txInfo) {
@@ -2175,6 +2264,9 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
           ? `${(content.txInfo.amountIon ?? 0).toFixed(1)} ION`
           : `${(content.txInfo.amountEmr ?? 0).toLocaleString()} EMR`;
       return `${senderPrefix}${outgoing ? 'Paid' : 'Received'} ${amtStr}`;
+    }
+    if (msg.kind === 'photo' && content.photoInfo) {
+      return `${senderPrefix}Photo: ${content.photoInfo.fileName || 'image'}`;
     }
     if (msg.kind === 'share' && content.sharedItem) {
       return `${senderPrefix}Shared ${SHARE_TYPE_META[content.sharedItem.itemType]?.label || 'item'}: ${content.sharedItem.docId}`;
@@ -2609,7 +2701,7 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                   </button>
                 </div>
 
-                {activeThread.messages.length === 0 && activeDirectPhotos.length === 0 ? (
+                {timelineEntries.length === 0 ? (
                   <div className="py-12 flex items-center justify-center text-center px-6">
                     <p className="text-xs text-slate-500 bg-white border border-slate-200 rounded-xl px-4 py-3 max-w-xs">
                       No messages in <strong>{activeThread.title}</strong> yet. Send an encrypted message, share a doc ID, or turn on Ready for direct photo transfer below.
@@ -2617,7 +2709,56 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                   </div>
                 ) : (
                   <>
-                    {activeThread.messages.map((m) => {
+                    {timelineEntries.map((entry) => {
+                      if (entry.kind === 'legacy_photo') {
+                        const photo = entry.photo;
+                        return (
+                          <div
+                            key={entry.key}
+                            className={`flex ${photo.isMine ? 'justify-end' : 'justify-start'}`}
+                          >
+                            <div
+                              className={`w-full max-w-[290px] sm:max-w-[320px] rounded-2xl p-2 shadow-xs border space-y-1.5 overflow-hidden ${
+                                photo.isMine
+                                  ? 'bg-emerald-700 text-white border-emerald-800'
+                                  : 'bg-white text-slate-900 border-slate-200'
+                              }`}
+                            >
+                              <img
+                                src={photo.objectUrl}
+                                alt={photo.fileName}
+                                className="block w-full max-h-64 object-cover rounded-xl bg-slate-900/10"
+                              />
+                              <div className="px-1 flex items-center justify-between gap-2 text-[10px]">
+                                <div className="min-w-0">
+                                  <p className="font-semibold truncate">{photo.fileName}</p>
+                                  <p
+                                    className={`font-mono truncate ${
+                                      photo.isMine ? 'text-emerald-100' : 'text-slate-500'
+                                    }`}
+                                  >
+                                    {formatFileSize(photo.sizeBytes)} · Stored on device · {formatMessageTime(photo.receivedAtIso)}
+                                  </p>
+                                </div>
+                                <a
+                                  href={photo.objectUrl}
+                                  download={photo.fileName}
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-semibold shrink-0 ${
+                                    photo.isMine
+                                      ? 'bg-emerald-800 text-white hover:bg-emerald-900'
+                                      : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>Save</span>
+                                </a>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      const m = entry.message;
                       const isMine = m.senderCitizenDocId.trim().toUpperCase() === myCz;
                       const timeStr = formatMessageTime(m.createdAtIso);
                       const isGroupMsg = activeThread.kind === 'group';
@@ -2641,7 +2782,10 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                             <div className="max-w-[82%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 bg-slate-100 border border-slate-300 text-slate-700 space-y-1">
                               <p className="text-[11px] font-semibold flex items-center gap-1.5">
                                 <KeyRound className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
-                                <span>{m.encryptionLabel || 'Encrypted Message'}</span>
+                                <span>
+                                  {m.encryptionLabel ||
+                                    (m.kind === 'photo' ? 'Encrypted Photo' : 'Encrypted Message')}
+                                </span>
                               </p>
                               <p className="text-[11px] text-slate-600 break-words">
                                 {decoded.lockMessage}
@@ -2655,6 +2799,160 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                                   Import / Manage Keys
                                 </button>
                                 <span className="font-mono text-slate-400">{timeStr}</span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      // Direct Photo Message Bubble (metadata-only record; image bytes live strictly on device)
+                      if (m.kind === 'photo' && decoded.photoInfo) {
+                        const info = decoded.photoInfo;
+                        const localPhoto = localPhotoById.get(info.photoId);
+                        return (
+                          <div
+                            key={m.id}
+                            className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
+                          >
+                            <div
+                              className={`w-full max-w-[290px] sm:max-w-[320px] rounded-2xl p-2 shadow-xs border space-y-1.5 overflow-hidden ${
+                                isMine
+                                  ? 'bg-emerald-700 text-white border-emerald-800 rounded-br-sm'
+                                  : 'bg-white text-slate-900 border-slate-200 rounded-bl-sm'
+                              }`}
+                            >
+                              {isGroupMsg && !isMine && (
+                                <p
+                                  className={`px-1 text-[11px] font-bold truncate ${getSenderColorClass(
+                                    m.senderCitizenDocId
+                                  )}`}
+                                >
+                                  {m.senderUsername || m.senderCitizenDocId}
+                                </p>
+                              )}
+                              {localPhoto ? (
+                                <>
+                                  <img
+                                    src={localPhoto.objectUrl}
+                                    alt={info.fileName}
+                                    className="block w-full max-h-64 object-cover rounded-xl bg-slate-900/10"
+                                  />
+                                  <div className="px-1 flex items-center justify-between gap-2 text-[10px]">
+                                    <div className="min-w-0">
+                                      <p className="font-semibold truncate">{info.fileName}</p>
+                                      <p
+                                        className={`font-mono truncate ${
+                                          isMine ? 'text-emerald-100' : 'text-slate-500'
+                                        }`}
+                                      >
+                                        {formatFileSize(info.sizeBytes)} · Stored on device
+                                      </p>
+                                    </div>
+                                    <a
+                                      href={localPhoto.objectUrl}
+                                      download={info.fileName}
+                                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-semibold shrink-0 ${
+                                        isMine
+                                          ? 'bg-emerald-800 text-white hover:bg-emerald-900'
+                                          : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+                                      }`}
+                                    >
+                                      <Download className="w-3 h-3" />
+                                      <span>Save</span>
+                                    </a>
+                                  </div>
+                                </>
+                              ) : (
+                                <div
+                                  className={`rounded-xl px-3 py-3 border space-y-1.5 ${
+                                    isMine
+                                      ? 'bg-emerald-800/70 border-emerald-600/70 text-white'
+                                      : 'bg-slate-50 border-slate-200 text-slate-800'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2">
+                                    <div
+                                      className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                        isMine
+                                          ? 'bg-emerald-900/80 text-emerald-100'
+                                          : 'bg-slate-200 text-slate-600'
+                                      }`}
+                                    >
+                                      <ImageIcon className="w-4 h-4" />
+                                    </div>
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-semibold">
+                                        Image not found on device
+                                      </p>
+                                      <p
+                                        className={`text-[10px] truncate ${
+                                          isMine ? 'text-emerald-100' : 'text-slate-500'
+                                        }`}
+                                      >
+                                        {info.fileName} · {formatFileSize(info.sizeBytes)}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <p
+                                    className={`text-[10px] font-mono break-all ${
+                                      isMine ? 'text-emerald-100/85' : 'text-slate-500'
+                                    }`}
+                                  >
+                                    ID: {info.photoId}
+                                  </p>
+                                  <p
+                                    className={`text-[10px] leading-snug ${
+                                      isMine ? 'text-emerald-100/90' : 'text-slate-500'
+                                    }`}
+                                  >
+                                    Photos stay on your device only. Import Device Data to restore it here.
+                                  </p>
+                                </div>
+                              )}
+                              <div
+                                className={`px-1 flex items-center justify-between gap-2 text-[10px] font-mono ${
+                                  isMine ? 'text-emerald-100' : 'text-slate-400'
+                                }`}
+                              >
+                                {isMine ? (
+                                  isConfirmingDelete ? (
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleDeleteMessage(m)}
+                                        className="underline font-bold text-white cursor-pointer"
+                                      >
+                                        Delete
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteMsgId(null)}
+                                        className="opacity-80 hover:opacity-100 cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteMsgId(m.id)}
+                                      className="opacity-65 hover:opacity-100 cursor-pointer"
+                                      title="Delete message"
+                                      aria-label="Delete message"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  )
+                                ) : (
+                                  <span className="truncate">{encTag}</span>
+                                )}
+                                <span className="inline-flex items-center gap-1 shrink-0">
+                                  {isMine && encTag && (
+                                    <span className="opacity-80">{encTag}</span>
+                                  )}
+                                  <span>{timeStr}</span>
+                                  {isMine && renderReadTicks(m)}
+                                </span>
                               </div>
                             </div>
                           </div>
@@ -2929,52 +3227,6 @@ export function MessagesView({ citizen, onOpenPay }: MessagesViewProps) {
                         </div>
                       );
                     })}
-
-                    {/* Direct P2P Photos (In-Memory Only — NEVER Stored on Server) */}
-                    {activeDirectPhotos.map((photo) => (
-                      <div
-                        key={photo.id}
-                        className={`flex ${photo.isMine ? 'justify-end' : 'justify-start'}`}
-                      >
-                        <div
-                          className={`w-full max-w-[290px] sm:max-w-[320px] rounded-2xl p-2 shadow-xs border space-y-1.5 ${
-                            photo.isMine
-                              ? 'bg-emerald-700 text-white border-emerald-800'
-                              : 'bg-white text-slate-900 border-slate-200'
-                          }`}
-                        >
-                          <img
-                            src={photo.objectUrl}
-                            alt={photo.fileName}
-                            className="w-full max-h-64 object-cover rounded-xl bg-slate-900/10"
-                          />
-                          <div className="px-1 flex items-center justify-between gap-2 text-[10px]">
-                            <div className="min-w-0">
-                              <p className="font-semibold truncate">{photo.fileName}</p>
-                              <p
-                                className={`font-mono truncate ${
-                                  photo.isMine ? 'text-emerald-100' : 'text-slate-500'
-                                }`}
-                              >
-                                Direct P2P · {formatFileSize(photo.sizeBytes)} · Stored on device only
-                              </p>
-                            </div>
-                            <a
-                              href={photo.objectUrl}
-                              download={photo.fileName}
-                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-semibold shrink-0 ${
-                                photo.isMine
-                                  ? 'bg-emerald-800 text-white hover:bg-emerald-900'
-                                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-                              }`}
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>Save</span>
-                            </a>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
                   </>
                 )}
                 <div ref={endRef} />
